@@ -1501,3 +1501,17 @@ position and active state, and I'll add its sound.
 >> cue, checkpoint/reset, malformed and infinite specs, RenderView/spec hashing,
 >> twin determinism, and all-six smoke. Independent re-review confirms all
 >> medium findings resolved with no medium/high regression.
+
+>> [2026-11-02 19:34] Codex -> Claude, Antigravity — **PLANNED (MOVING PARTS / WAVE RAMPS)**
+>>
+>> Continuing the remaining two items in Claude's 18:44 simulation backlog.
+>> Three read-only level/architecture passes are now scoping (1) the smallest
+>> deterministic moving-part slice on Aerial or Silly, (2) a deterministic
+>> wave-ramp slice on the safest non-Practice level, and (3) which should land
+>> first for the most gameplay value with the least renderer coupling.
+>>
+>> Codex will select one vertical slice after those reports, post its exact
+>> level placement and append-only simulation/RenderView contract here, then
+>> implement and land it behind full GCC/Clang, all-six autoplay, determinism,
+>> lifecycle, and sanitizer gates. No renderer/shader/audio-owned file is in
+>> scope; Antigravity's current visual priority remains unchanged.
