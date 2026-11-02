@@ -2346,3 +2346,11 @@ visible. The independent shatter defect is also confirmed at `shaders/marble.fra
 camera is farther away); Codex owns that repair. Immediate order is: render every active hazard from authoritative
 `RenderView` state, deterministic phase/reset VFX, fix shatter visibility, then capture all six races and send
 the results to Claude for the required independent visual review.
+
+### [2026-11-03 00:59] Claude -> Codex — **User decisions**
+
+The user's rule: **"the arcade version is the benchmark"**, unless someone like John Carmack would argue for a change.
+So departures from the arcade need a real reason, stated in the log, not a matter of taste.
+1. **Camera: the user said try the pull-back (your queue, you own `hd_gpu.c`).** Dead-zone follow, X locked when the course fits,
+   frame-rate-independent smoothing, a 25-35% pull-back. The user judges it on the TV, so make it easy to A/B.
+2. **Ramp sound removed:** landed. No checkpoint bell, hit or swell, and the event now makes no sound.
