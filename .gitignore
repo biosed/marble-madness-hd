@@ -1,0 +1,11 @@
+# User-owned game image and derived copyrighted data
+*.nes
+*.NES
+roms/
+generated/
+
+# Build and test output
+build/
+*.ppm
+*.wav
+
