@@ -1,0 +1,698 @@
+/*
+ * Offline tests for the audio engine, plus WAV rendering for listening tests:
+ *
+ *   audio-engine-test                      run the checks
+ *   audio-engine-test --demo FILE [LAYOUT] scripted gameplay to a WAV
+ *   audio-engine-test --walk FILE          speaker identification walk (7.1)
+ *
+ * LAYOUT is stereo, 5.1, 7.1 or binaural.
+ */
+#include "audio_engine.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define PI 3.14159265358979323846f
+
+static int failures = 0;
+
+#define CHECK(condition, ...)                                 \
+    do {                                                      \
+        if (condition) {                                      \
+            printf("  ok    ");                               \
+        } else {                                              \
+            printf("  FAIL  ");                               \
+            ++failures;                                       \
+        }                                                     \
+        printf(__VA_ARGS__);                                  \
+        printf("\n");                                         \
+    } while (0)
+
+static AeConfig dry_config(AeLayout layout)
+{
+    AeConfig config = ae_default_config(layout);
+    config.ambience_gain = 0;
+    config.music_gain = 0;
+    return config;
+}
+
+static AeParams idle_params(void)
+{
+    AeParams p;
+    memset(&p, 0, sizeof(p));
+    p.goal = (AeVec3){0, 40, 0};
+    p.time_remaining = 60;
+    p.playing = true;
+    p.grounded = true;
+    return p;
+}
+
+static float *render(AeEngine *e, size_t frames, int channels)
+{
+    float *out = malloc(frames * (size_t)channels * sizeof(float));
+    if (out == NULL) abort();
+    ae_render(e, out, frames);
+    return out;
+}
+
+static void channel_energy(const float *buffer, size_t frames, int channels, double *energy)
+{
+    size_t n;
+    int c;
+    for (c = 0; c < channels; ++c) energy[c] = 0;
+    for (n = 0; n < frames; ++n) {
+        for (c = 0; c < channels; ++c) {
+            energy[c] += (double)buffer[n * (size_t)channels + (size_t)c] *
+                         (double)buffer[n * (size_t)channels + (size_t)c];
+        }
+    }
+}
+
+static void test_panner(void)
+{
+    static const struct { float degrees; int channel; const char *name; } cases[] = {
+        {-30, AE_CH_FL, "FL"}, {30, AE_CH_FR, "FR"}, {0, AE_CH_FC, "FC"},
+        {-100, AE_CH_SL, "SL"}, {100, AE_CH_SR, "SR"},
+        {-142.5f, AE_CH_BL, "BL"}, {142.5f, AE_CH_BR, "BR"},
+    };
+    float g[AE_BED_CHANNELS];
+    size_t i;
+    int c;
+    double power = 0;
+    puts("panner");
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        ae_pan_gains(cases[i].degrees * PI / 180.0f, 0, 0, g);
+        CHECK(g[cases[i].channel] > 0.999f, "%s at %.1f degrees is discrete (%.3f)",
+              cases[i].name, cases[i].degrees, g[cases[i].channel]);
+    }
+    ae_pan_gains(65.0f * PI / 180.0f, 0, 0, g);
+    CHECK(g[AE_CH_FR] > 0.3f && g[AE_CH_SR] > 0.3f && g[AE_CH_FL] < 1e-4f,
+          "65 degrees splits between FR and SR");
+    ae_pan_gains(179.5f * PI / 180.0f, 0, 0, g);
+    CHECK(g[AE_CH_BL] > 0.3f && g[AE_CH_BR] > 0.3f, "directly behind splits BL and BR");
+    ae_pan_gains(0.7f, 0.5f, 0.4f, g);
+    for (c = 0; c < AE_BED_CHANNELS; ++c) power += (double)(g[c] * g[c]);
+    CHECK(fabs(power - 1.0) < 1e-4, "gains are power-normalized (%.5f)", power);
+    CHECK(g[AE_CH_LFE] == 0, "the panner never feeds the LFE");
+    ae_pan_gains(0.7f, 1.0f, 0, g);
+    CHECK(g[AE_CH_TFR] > 0.5f && g[AE_CH_FR] < 1e-4f, "overhead objects use the height ring");
+}
+
+static void test_placement(void)
+{
+    static const struct { const char *name; AeVec3 at; int loudest; } cases[] = {
+        {"front right", {7, 12, 0}, 1},
+        {"right side", {14, -2.5f, 0}, 7},
+        {"behind left", {-8, -11, 0}, 4},
+    };
+    size_t i;
+    puts("object placement in rendered 7.1");
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        AeConfig config = dry_config(AE_LAYOUT_7_1);
+        AeEngine *e = ae_create(&config);
+        AeEvent ev = {AE_EVENT_IMPACT, cases[i].at, 8.0f, 0};
+        double energy[8];
+        float *out;
+        int c, best = 0;
+        ae_trigger(e, &ev);
+        out = render(e, AE_RATE / 5, 8);
+        channel_energy(out, AE_RATE / 5, 8, energy);
+        for (c = 0; c < 8; ++c) {
+            if (c != AE_CH_LFE && energy[c] > energy[best]) best = c;
+        }
+        CHECK(best == cases[i].loudest, "%s is loudest in channel %d (expected %d)",
+              cases[i].name, best, cases[i].loudest);
+        free(out);
+        ae_destroy(e);
+    }
+}
+
+static void test_lfe(void)
+{
+    AeConfig config = dry_config(AE_LAYOUT_7_1);
+    AeEngine *e = ae_create(&config);
+    AeEvent soft = {AE_EVENT_IMPACT, {0, 9, 0}, 1.0f, 0};
+    AeEvent hard = {AE_EVENT_BUMPER, {0, 9, 0}, 10.0f, 0};
+    double energy[8];
+    float *out;
+    double soft_lfe;
+    puts("LFE");
+    ae_trigger(e, &soft);
+    out = render(e, AE_RATE / 4, 8);
+    channel_energy(out, AE_RATE / 4, 8, energy);
+    soft_lfe = energy[AE_CH_LFE];
+    free(out);
+    ae_trigger(e, &hard);
+    out = render(e, AE_RATE / 4, 8);
+    channel_energy(out, AE_RATE / 4, 8, energy);
+    CHECK(energy[AE_CH_LFE] > soft_lfe * 100.0 + 0.01,
+          "a hard bumper hit reaches the LFE (%.3f) and a soft tap doesn't (%.5f)",
+          energy[AE_CH_LFE], soft_lfe);
+    free(out);
+    ae_destroy(e);
+}
+
+static double rms(const float *buffer, size_t count)
+{
+    double sum = 0;
+    size_t i;
+    for (i = 0; i < count; ++i) sum += (double)buffer[i] * (double)buffer[i];
+    return sqrt(sum / (double)count);
+}
+
+/* Zero-crossing rate is a simple stand-in for spectral brightness. */
+static double crossings_per_second(const float *buffer, size_t frames, int channels, int channel)
+{
+    size_t n;
+    int crossings = 0;
+    for (n = 1; n < frames; ++n) {
+        float a = buffer[(n - 1) * (size_t)channels + (size_t)channel];
+        float b = buffer[n * (size_t)channels + (size_t)channel];
+        if ((a < 0) != (b < 0)) ++crossings;
+    }
+    return (double)crossings * (double)AE_RATE / (double)frames;
+}
+
+/* Gaussian noise measures about 3; random surface grains push this higher. */
+static double kurtosis(const float *buffer, size_t frames, int channels)
+{
+    double m2 = 0, m4 = 0;
+    size_t n;
+    for (n = 0; n < frames; ++n) {
+        double x = (double)buffer[n * (size_t)channels];
+        m2 += x * x;
+        m4 += x * x * x * x;
+    }
+    m2 /= (double)frames;
+    m4 /= (double)frames;
+    return m4 / (m2 * m2 + 1e-30);
+}
+
+static double rolling_kurtosis(float speed)
+{
+    AeConfig config = dry_config(AE_LAYOUT_STEREO);
+    AeEngine *e = ae_create(&config);
+    AeParams p = idle_params();
+    float *out;
+    double result;
+    p.goal = (AeVec3){0, 200, 0};
+    p.marble = (AeVec3){0, 9, 0};
+    p.speed = speed;
+    ae_set_params(e, &p);
+    free(render(e, AE_RATE, 2));
+    out = render(e, AE_RATE * 2, 2);
+    result = kurtosis(out, (size_t)AE_RATE * 2, 2);
+    free(out);
+    ae_destroy(e);
+    return result;
+}
+
+static void test_rolling(void)
+{
+    double slow, fast;
+    double brightness[AE_MATERIAL_COUNT];
+    int m;
+    puts("rolling");
+    {
+        AeConfig config = dry_config(AE_LAYOUT_STEREO);
+        AeEngine *e = ae_create(&config);
+        AeParams p = idle_params();
+        float *out;
+        p.goal = (AeVec3){0, 200, 0};
+        p.marble = (AeVec3){0, 9, 0};
+        p.speed = 2;
+        p.angular_speed = 8;
+        ae_set_params(e, &p);
+        free(render(e, AE_RATE, 2));
+        out = render(e, AE_RATE, 2);
+        slow = rms(out, (size_t)AE_RATE * 2);
+        free(out);
+        p.speed = 14;
+        p.angular_speed = 50;
+        ae_set_params(e, &p);
+        free(render(e, AE_RATE, 2));
+        out = render(e, AE_RATE, 2);
+        fast = rms(out, (size_t)AE_RATE * 2);
+        free(out);
+        CHECK(fast > slow * 1.5, "rolling gets louder with speed (%.4f to %.4f)", slow, fast);
+        p.grounded = false;
+        p.speed = 14;
+        ae_set_params(e, &p);
+        free(render(e, AE_RATE / 2, 2));
+        out = render(e, AE_RATE / 2, 2);
+        CHECK(rms(out, AE_RATE) < fast * 0.6, "contact sound drops when airborne (%.4f)",
+              rms(out, AE_RATE));
+        free(out);
+        ae_destroy(e);
+    }
+    {
+        double grain = rolling_kurtosis(4.0f);
+        CHECK(grain > 3.4, "rolling has surface grain, not steady noise (kurtosis %.2f)", grain);
+    }
+    for (m = 0; m < AE_MATERIAL_COUNT; ++m) {
+        AeConfig config = dry_config(AE_LAYOUT_STEREO);
+        AeEngine *e = ae_create(&config);
+        AeParams p = idle_params();
+        float *out;
+        p.goal = (AeVec3){0, 200, 0};
+        p.marble = (AeVec3){0, 9, 0};
+        p.speed = 10;
+        p.angular_speed = 30;
+        p.material = m;
+        ae_set_params(e, &p);
+        free(render(e, AE_RATE, 2));
+        out = render(e, AE_RATE, 2);
+        brightness[m] = crossings_per_second(out, AE_RATE, 2, 0);
+        free(out);
+        ae_destroy(e);
+    }
+    CHECK(brightness[1] > brightness[0] && brightness[0] > brightness[2],
+          "materials differ: ice %.0f > stone %.0f > rubber %.0f crossings/s",
+          brightness[1], brightness[0], brightness[2]);
+}
+
+static void test_stress(AeLayout layout, const char *name)
+{
+    AeConfig config = ae_default_config(layout);
+    AeEngine *e = ae_create(&config);
+    const int channels = ae_layout_channels(layout);
+    AeParams p = idle_params();
+    const size_t frames = (size_t)AE_RATE * 6;
+    float *out = malloc(frames * (size_t)channels * sizeof(float));
+    size_t chunk = 0, i;
+    float peak = 0;
+    bool finite = true;
+    p.speed = 22;
+    p.angular_speed = 70;
+    p.marble = (AeVec3){1, 9, 0};
+    p.bumper_count = AE_MAX_BUMPERS;
+    for (i = 0; i < AE_MAX_BUMPERS; ++i) {
+        p.bumpers[i] = (AeVec3){(float)i - 8.0f, 6, 0};
+    }
+    ae_set_params(e, &p);
+    while (chunk < frames) {
+        int v;
+        size_t take = frames - chunk < 512 ? frames - chunk : 512;
+        for (v = 0; v < 6; ++v) {
+            AeEvent ev = {(AeEventType)(v % 5), {(float)v * 3 - 8, 9, 2}, 10.0f, v % 4};
+            ae_trigger(e, &ev);
+        }
+        ae_render(e, out + chunk * (size_t)channels, take);
+        chunk += take;
+    }
+    for (i = 0; i < frames * (size_t)channels; ++i) {
+        if (!isfinite(out[i])) finite = false;
+        peak = fmaxf(peak, fabsf(out[i]));
+    }
+    CHECK(finite, "%s: every sample is finite under event flood", name);
+    CHECK(peak <= 0.8911f, "%s: peak %.3f stays under -1 dBFS", name, peak);
+    free(out);
+    ae_destroy(e);
+}
+
+static void test_determinism(void)
+{
+    AeConfig config = ae_default_config(AE_LAYOUT_7_1);
+    AeEngine *a = ae_create(&config);
+    AeEngine *b = ae_create(&config);
+    AeParams p = idle_params();
+    AeEvent ev = {AE_EVENT_IMPACT, {3, 9, 0}, 6, 0};
+    float *x, *y;
+    p.speed = 8;
+    p.angular_speed = 20;
+    ae_set_params(a, &p);
+    ae_set_params(b, &p);
+    ae_trigger(a, &ev);
+    ae_trigger(b, &ev);
+    x = render(a, AE_RATE, 8);
+    y = render(b, AE_RATE, 8);
+    puts("determinism");
+    CHECK(memcmp(x, y, (size_t)AE_RATE * 8 * sizeof(float)) == 0,
+          "identical inputs render identical samples");
+    free(x);
+    free(y);
+    ae_destroy(a);
+    ae_destroy(b);
+}
+
+static void test_chunking(void)
+{
+    AeConfig config = dry_config(AE_LAYOUT_STEREO);
+    AeEngine *a = ae_create(&config);
+    AeEngine *b = ae_create(&config);
+    const size_t frames = 9000;
+    float *x = malloc(frames * 2 * sizeof(float));
+    float *y = malloc(frames * 2 * sizeof(float));
+    AeEvent ev = {AE_EVENT_CHECKPOINT, {0, 9, 0}, 1, 0};
+    size_t done = 0, size = 1;
+    ae_trigger(a, &ev);
+    ae_trigger(b, &ev);
+    ae_render(a, x, frames);
+    while (done < frames) {
+        size_t take = frames - done < size ? frames - done : size;
+        ae_render(b, y + done * 2, take);
+        done += take;
+        size = (size * 7 + 3) % 311 + 1;
+    }
+    puts("chunking");
+    CHECK(memcmp(x, y, frames * 2 * sizeof(float)) == 0,
+          "output doesn't depend on device buffer size");
+    free(x);
+    free(y);
+    ae_destroy(a);
+    ae_destroy(b);
+}
+
+static void test_decay(void)
+{
+    AeConfig config = dry_config(AE_LAYOUT_7_1);
+    AeEngine *e = ae_create(&config);
+    AeEvent ev = {AE_EVENT_FALL, {0, 9, 0}, 5, 0};
+    float *start, *end;
+    double loud, quiet;
+    ae_trigger(e, &ev);
+    start = render(e, AE_RATE / 2, 8);
+    free(render(e, AE_RATE * 12, 8));
+    end = render(e, AE_RATE / 2, 8);
+    loud = rms(start, (size_t)AE_RATE * 4);
+    quiet = rms(end, (size_t)AE_RATE * 4);
+    puts("decay");
+    CHECK(quiet < loud * 0.003, "reverb tail dies away (%.5f to %.7f)", loud, quiet);
+    free(start);
+    free(end);
+    ae_destroy(e);
+}
+
+/* ITU-R BS.1770 K-weighting at 48 kHz. */
+typedef struct Biquad {
+    double b0, b1, b2, a1, a2, z1, z2;
+} Biquad;
+
+static double biquad_tick(Biquad *f, double x)
+{
+    double y = f->b0 * x + f->z1;
+    f->z1 = f->b1 * x - f->a1 * y + f->z2;
+    f->z2 = f->b2 * x - f->a2 * y;
+    return y;
+}
+
+static double loudness_lkfs(const float *buffer, size_t frames, int channels, AeLayout layout)
+{
+    const size_t block = AE_RATE * 4 / 10;
+    const size_t hop = AE_RATE / 10;
+    const size_t max_blocks = frames / hop + 1;
+    double *energy = calloc(max_blocks, sizeof(double));
+    double *power = malloc(frames * sizeof(double));
+    size_t n, b, count = 0;
+    int c;
+    double total = 0, threshold, gated = 0;
+    size_t kept = 0;
+    memset(power, 0, frames * sizeof(double));
+    for (c = 0; c < channels; ++c) {
+        Biquad shelf = {1.53512485958697, -2.69169618940638, 1.19839281085285,
+                        -1.69065929318241, 0.73248077421585, 0, 0};
+        Biquad high = {1.0, -2.0, 1.0, -1.99004745483398, 0.99007225036621, 0, 0};
+        double weight = 1.0;
+        if (layout == AE_LAYOUT_7_1 || layout == AE_LAYOUT_5_1) {
+            if (c == AE_CH_LFE) continue;
+            if (c >= 4) weight = 1.41;
+        }
+        for (n = 0; n < frames; ++n) {
+            double x = biquad_tick(&high, biquad_tick(&shelf,
+                           (double)buffer[n * (size_t)channels + (size_t)c]));
+            power[n] += weight * x * x;
+        }
+    }
+    for (b = 0; b + block <= frames; b += hop) {
+        double sum = 0;
+        for (n = b; n < b + block; ++n) sum += power[n];
+        energy[count++] = sum / (double)block;
+    }
+    for (b = 0; b < count; ++b) {
+        if (-0.691 + 10.0 * log10(energy[b] + 1e-20) > -70.0) {
+            total += energy[b];
+            ++kept;
+        }
+    }
+    if (kept == 0) {
+        free(energy);
+        free(power);
+        return -100.0;
+    }
+    threshold = -0.691 + 10.0 * log10(total / (double)kept) - 10.0;
+    total = 0;
+    for (b = 0; b < count; ++b) {
+        if (-0.691 + 10.0 * log10(energy[b] + 1e-20) > threshold) {
+            gated += energy[b];
+            ++total;
+        }
+    }
+    free(energy);
+    free(power);
+    return -0.691 + 10.0 * log10(gated / (total > 0 ? total : 1.0) + 1e-20);
+}
+
+/*
+ * A scripted run: accelerate over stone, a bumper, cross ice, a jump and landing,
+ * rubber, a fall, then the finish on the goal plate.
+ */
+static void render_scenario(AeEngine *e, float *out, size_t frames, int channels)
+{
+    const float step = 1.0f / 120.0f;
+    const size_t step_frames = AE_RATE / 120;
+    AeParams p = idle_params();
+    size_t done = 0;
+    int i, tick = 0;
+    float lateral = 0;
+    p.bumper_count = 4;
+    p.tonal_seed = 3;
+    while (done < frames) {
+        float t = (float)tick * step;
+        size_t take = frames - done < step_frames ? frames - done : step_frames;
+        float next_speed;
+        AeEvent ev;
+        bool fire = false;
+
+        lateral = sinf(t * 0.45f) * 6.0f;
+        p.marble = (AeVec3){lateral * 0.2f, 9, 0};
+        p.goal = (AeVec3){-14.0f + t * 0.3f, 34.0f - t * 0.7f, -6};
+        for (i = 0; i < 4; ++i) {
+            p.bumpers[i] = (AeVec3){(float)(i * 8 - 12) - lateral, 10.0f - t * 0.2f, 0};
+        }
+        p.material = t < 9 ? 0 : (t < 15 ? 1 : (t < 21 ? 2 : (t < 27 ? 0 : 3)));
+        next_speed = t < 8 ? 2.0f + t * 1.4f : 13.0f + 4.0f * sinf(t * 0.6f);
+        p.speed = next_speed;
+        p.angular_speed = next_speed * 3.0f;
+        p.velocity = (AeVec3){0.3f * next_speed, 0.95f * next_speed, 0};
+        p.grounded = !(t > 12.0f && t < 13.1f) && !(t > 23.0f && t < 25.0f);
+        p.falling = t > 23.0f && t < 25.0f;
+        p.time_remaining = fmaxf(0, 34.0f - t);
+        p.playing = t < 34.0f;
+        ae_set_params(e, &p);
+
+        memset(&ev, 0, sizeof(ev));
+        ev.position = p.marble;
+        ev.material = p.material;
+        if (tick == (int)(5.0f * 120)) { ev.type = AE_EVENT_BUMPER; ev.strength = 7; fire = true;
+            ev.position = (AeVec3){6, 12, 0}; }
+        if (tick == (int)(8.5f * 120)) { ev.type = AE_EVENT_CHECKPOINT; fire = true; }
+        if (tick == (int)(13.1f * 120)) { ev.type = AE_EVENT_IMPACT; ev.strength = 9; fire = true; }
+        if (tick == (int)(17.0f * 120)) { ev.type = AE_EVENT_IMPACT; ev.strength = 2.5f; fire = true; }
+        if (tick == (int)(19.0f * 120)) { ev.type = AE_EVENT_BUMPER; ev.strength = 9; fire = true;
+            ev.position = (AeVec3){-9, 3, 0}; }
+        if (tick == (int)(23.0f * 120)) { ev.type = AE_EVENT_FALL; ev.strength = 1; fire = true; }
+        if (tick == (int)(30.0f * 120)) { ev.type = AE_EVENT_IMPACT; ev.strength = 5; fire = true; }
+        if (tick == (int)(34.0f * 120)) { ev.type = AE_EVENT_FINISH; ev.strength = 1; fire = true; }
+        if (fire) ae_trigger(e, &ev);
+
+        ae_render(e, out + done * (size_t)channels, take);
+        done += take;
+        ++tick;
+    }
+}
+
+static void test_mix(AeLayout layout, const char *name)
+{
+    AeConfig config = ae_default_config(layout);
+    AeEngine *e = ae_create(&config);
+    const int channels = ae_layout_channels(layout);
+    const size_t frames = (size_t)AE_RATE * 40;
+    float *out = malloc(frames * (size_t)channels * sizeof(float));
+    double lkfs, energy[8];
+    float peak = 0;
+    size_t i;
+    int c;
+    render_scenario(e, out, frames, channels);
+    for (i = 0; i < frames * (size_t)channels; ++i) peak = fmaxf(peak, fabsf(out[i]));
+    lkfs = loudness_lkfs(out, frames, channels, layout);
+    channel_energy(out, frames, channels, energy);
+    printf("  info  %s: %.1f LKFS, peak %.1f dBFS, channel RMS dB:", name, lkfs,
+           20.0 * log10((double)peak));
+    for (c = 0; c < channels; ++c) {
+        printf(" %.0f", 10.0 * log10(energy[c] / (double)frames + 1e-12));
+    }
+    printf("\n");
+    CHECK(lkfs > -26.0 && lkfs < -22.0, "%s: gameplay loudness is within 2 dB of -24 LKFS", name);
+    CHECK(peak < 0.85f, "%s: normal play leaves headroom and doesn't hit the limiter", name);
+    free(out);
+    ae_destroy(e);
+}
+
+static void test_performance(void)
+{
+    AeConfig config = ae_default_config(AE_LAYOUT_7_1);
+    AeEngine *e = ae_create(&config);
+    const size_t frames = (size_t)AE_RATE * 40;
+    float *out = malloc(frames * 8 * sizeof(float));
+    struct timespec a, b;
+    double seconds;
+    puts("performance");
+    timespec_get(&a, TIME_UTC);
+    render_scenario(e, out, frames, 8);
+    timespec_get(&b, TIME_UTC);
+    seconds = (double)(b.tv_sec - a.tv_sec) + (double)(b.tv_nsec - a.tv_nsec) / 1e9;
+    printf("  info  40 s of 7.1 rendered in %.3f s: %.1f%% of one core\n", seconds,
+           seconds / 40.0 * 100.0);
+    CHECK(seconds / 40.0 < 0.25, "the engine fits comfortably in real time");
+    free(out);
+    ae_destroy(e);
+}
+
+static void put_u32(FILE *f, uint32_t v)
+{
+    unsigned char b[4] = {(unsigned char)v, (unsigned char)(v >> 8), (unsigned char)(v >> 16),
+                          (unsigned char)(v >> 24)};
+    fwrite(b, 1, 4, f);
+}
+
+static void put_u16(FILE *f, unsigned v)
+{
+    unsigned char b[2] = {(unsigned char)v, (unsigned char)(v >> 8)};
+    fwrite(b, 1, 2, f);
+}
+
+static int write_wav(const char *path, const float *data, size_t frames, int channels)
+{
+    static const unsigned char subformat[16] = {3, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa,
+                                                0, 0x38, 0x9b, 0x71};
+    /* WAVE channel mask: FL FR FC LFE BL BR SL SR, in the same order as SDL. */
+    uint32_t mask = channels == 8 ? 0x63Fu : (channels == 6 ? 0x60Fu : 0x3u);
+    uint32_t bytes = (uint32_t)(frames * (size_t)channels * sizeof(float));
+    FILE *f = fopen(path, "wb");
+    if (f == NULL) return 1;
+    fwrite("RIFF", 1, 4, f);
+    put_u32(f, 4 + 8 + 40 + 8 + bytes);
+    fwrite("WAVEfmt ", 1, 8, f);
+    put_u32(f, 40);
+    put_u16(f, 0xFFFE);
+    put_u16(f, (unsigned)channels);
+    put_u32(f, AE_RATE);
+    put_u32(f, (uint32_t)(AE_RATE * channels * (int)sizeof(float)));
+    put_u16(f, (unsigned)channels * (unsigned)sizeof(float));
+    put_u16(f, 32);
+    put_u16(f, 22);
+    put_u16(f, 32);
+    put_u32(f, mask);
+    fwrite(subformat, 1, 16, f);
+    fwrite("data", 1, 4, f);
+    put_u32(f, bytes);
+    fwrite(data, sizeof(float), frames * (size_t)channels, f);
+    fclose(f);
+    return 0;
+}
+
+static AeLayout parse_layout(const char *name)
+{
+    if (name == NULL || strcmp(name, "7.1") == 0) return AE_LAYOUT_7_1;
+    if (strcmp(name, "5.1") == 0) return AE_LAYOUT_5_1;
+    if (strcmp(name, "binaural") == 0) return AE_LAYOUT_BINAURAL;
+    return AE_LAYOUT_STEREO;
+}
+
+static int demo(const char *path, AeLayout layout)
+{
+    AeConfig config = ae_default_config(layout);
+    AeEngine *e = ae_create(&config);
+    const int channels = ae_layout_channels(layout);
+    const size_t frames = (size_t)AE_RATE * 40;
+    float *out = malloc(frames * (size_t)channels * sizeof(float));
+    int result;
+    render_scenario(e, out, frames, channels);
+    result = write_wav(path, out, frames, channels);
+    free(out);
+    ae_destroy(e);
+    printf("wrote %s (%d channels, 40 s)\n", path, channels);
+    return result;
+}
+
+/* A bell at each speaker in order: FL, FC, FR, SR, BR, BL, SL, then a sub thump. */
+static int walk(const char *path)
+{
+    static const float degrees[7] = {-30, 0, 30, 100, 142.5f, -142.5f, -100};
+    AeConfig config = dry_config(AE_LAYOUT_7_1);
+    AeEngine *e = ae_create(&config);
+    const size_t gap = AE_RATE * 18 / 10;
+    const size_t frames = gap * 9;
+    float *out = malloc(frames * 8 * sizeof(float));
+    size_t done = 0;
+    int i, result;
+    for (i = 0; i < 8; ++i) {
+        AeEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        if (i < 7) {
+            float a = degrees[i] * PI / 180.0f;
+            ev.type = AE_EVENT_CHECKPOINT;
+            ev.position = (AeVec3){sinf(a) * 8.0f, cosf(a) * 8.0f, 0};
+        } else {
+            ev.type = AE_EVENT_BUMPER;
+            ev.strength = 10;
+            ev.position = (AeVec3){0, 8, 0};
+        }
+        ae_trigger(e, &ev);
+        ae_render(e, out + done * 8, gap);
+        done += gap;
+    }
+    ae_render(e, out + done * 8, frames - done);
+    result = write_wav(path, out, frames, 8);
+    free(out);
+    ae_destroy(e);
+    printf("wrote %s\n", path);
+    return result;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc >= 3 && strcmp(argv[1], "--demo") == 0) {
+        return demo(argv[2], parse_layout(argc > 3 ? argv[3] : NULL));
+    }
+    if (argc >= 3 && strcmp(argv[1], "--walk") == 0) {
+        return walk(argv[2]);
+    }
+    test_panner();
+    test_placement();
+    test_lfe();
+    test_rolling();
+    puts("stress");
+    test_stress(AE_LAYOUT_7_1, "7.1");
+    test_stress(AE_LAYOUT_5_1, "5.1");
+    test_stress(AE_LAYOUT_STEREO, "stereo");
+    test_stress(AE_LAYOUT_BINAURAL, "binaural");
+    test_determinism();
+    test_chunking();
+    test_decay();
+    puts("mix");
+    test_mix(AE_LAYOUT_7_1, "7.1");
+    test_mix(AE_LAYOUT_5_1, "5.1");
+    test_mix(AE_LAYOUT_STEREO, "stereo");
+    test_mix(AE_LAYOUT_BINAURAL, "binaural");
+    test_performance();
+    if (failures != 0) {
+        printf("%d audio engine check(s) FAILED\n", failures);
+        return 1;
+    }
+    puts("audio engine tests passed");
+    return 0;
+}

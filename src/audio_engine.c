@@ -1,0 +1,1156 @@
+#include "audio_engine.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define AE_PI 3.14159265358979323846f
+#define AE_TAU (2.0f * AE_PI)
+
+enum {
+    BLOCK = 128,
+    MAX_VOICES = 32,
+    MAX_MODES = 6,
+    MAX_SCHEDULED = 32,
+    REVERB_LINES = 8,
+    REVERB_MAX_DELAY = 3800,
+    REVERB_MAX_ALLPASS = 360,
+    LIMITER_LOOKAHEAD = 96,
+    AMBIENCE_STREAMS = 5,
+    MUSIC_VOICES = 4,
+    MUSIC_PARTIALS = 3,
+    BINAURAL_SPEAKERS = 11,
+    BINAURAL_DELAY = 64,
+};
+
+/* Speaker rings in ascending azimuth order (degrees). */
+typedef struct RingSpeaker {
+    float azimuth;
+    int channel;
+} RingSpeaker;
+
+static const RingSpeaker ear_ring[] = {
+    {-142.5f, AE_CH_BL}, {-100.0f, AE_CH_SL}, {-30.0f, AE_CH_FL}, {0.0f, AE_CH_FC},
+    {30.0f, AE_CH_FR}, {100.0f, AE_CH_SR}, {142.5f, AE_CH_BR},
+};
+static const RingSpeaker top_ring[] = {
+    {-135.0f, AE_CH_TBL}, {-45.0f, AE_CH_TFL}, {45.0f, AE_CH_TFR}, {135.0f, AE_CH_TBR},
+};
+
+static const int reverb_line_channel[REVERB_LINES] = {
+    AE_CH_FL, AE_CH_FR, AE_CH_SL, AE_CH_SR, AE_CH_BL, AE_CH_BR, AE_CH_TFL, AE_CH_TFR,
+};
+static const int reverb_delays[REVERB_LINES] = {
+    1447, 1699, 1951, 2311, 2593, 2903, 3257, 3701,
+};
+static const int reverb_allpass[REVERB_LINES] = {
+    113, 149, 181, 211, 239, 277, 307, 337,
+};
+
+typedef struct ModeSpec {
+    float frequency;
+    float t60;
+    float amplitude;
+} ModeSpec;
+
+/* Stone, ice, rubber, goal: order follows SurfaceMaterial. */
+static const ModeSpec impact_modes[AE_MATERIAL_COUNT][4] = {
+    {{420, 0.12f, 1.0f}, {870, 0.08f, 0.7f}, {1530, 0.06f, 0.5f}, {2610, 0.05f, 0.3f}},
+    {{1180, 0.35f, 0.8f}, {2240, 0.28f, 0.7f}, {3720, 0.22f, 0.5f}, {5410, 0.16f, 0.3f}},
+    {{150, 0.09f, 1.0f}, {310, 0.06f, 0.35f}, {640, 0.04f, 0.12f}, {980, 0.03f, 0.05f}},
+    {{690, 0.70f, 0.8f}, {1184, 0.60f, 0.6f}, {2090, 0.50f, 0.45f}, {3310, 0.40f, 0.3f}},
+};
+static const float impact_reverb[AE_MATERIAL_COUNT] = {0.25f, 0.35f, 0.12f, 0.45f};
+static const float impact_sub[AE_MATERIAL_COUNT] = {0.8f, 0.5f, 1.0f, 0.7f};
+
+typedef struct RollingSpec {
+    float f1, f1_speed, q1, g1;
+    float f2, f2_speed, q2, g2;
+    float grit_rate;   /* Grains per second per unit of speed. */
+    float grit_gain;
+    float grit_frequency;
+    float grit_t60;
+    float rumble;
+} RollingSpec;
+
+static const RollingSpec rolling_specs[AE_MATERIAL_COUNT] = {
+    {280, 38, 1.2f, 0.55f, 1400, 160, 0.9f, 0.22f, 14, 0.30f, 2100, 0.012f, 0.80f},
+    {500, 12, 1.4f, 0.17f, 3200, 240, 0.7f, 0.30f, 3, 0.16f, 4300, 0.040f, 0.25f},
+    {120, 18, 1.0f, 0.60f, 420, 36, 1.0f, 0.10f, 8, 0.25f, 260, 0.018f, 1.00f},
+    {600, 55, 2.2f, 0.24f, 2200, 120, 3.0f, 0.13f, 5, 0.22f, 3300, 0.090f, 0.50f},
+};
+
+/* Semitone offsets for the four-voice ambient score. */
+static const float chord_table[4][MUSIC_VOICES] = {
+    {0, 7, 10, 14}, {-4, 3, 8, 12}, {-7, 0, 5, 12}, {-2, 5, 10, 15},
+};
+
+typedef struct Svf {
+    float ic1, ic2;
+    float a1, a2, a3, k;
+} Svf;
+
+typedef struct Resonator {
+    float b1, b2, y1, y2, input;
+} Resonator;
+
+/* A spatial object: a mono signal panned with ramped gains and reverb sends. */
+typedef struct Obj {
+    float gains[AE_BED_CHANNELS];
+    float gains_target[AE_BED_CHANNELS];
+    float sends[REVERB_LINES];
+    float sends_target[REVERB_LINES];
+    float lowpass, lowpass_state;
+    bool primed;
+} Obj;
+
+typedef struct Voice {
+    bool active;
+    Resonator modes[MAX_MODES];
+    int mode_count;
+    int burst_left, burst_total;
+    float burst_coef, burst_state, burst_gain;
+    float click_gain;
+    float gain, reverb;
+    Obj obj;
+    AeVec3 position;
+    float spin;
+    float sub_phase, sub_frequency, sub_end_frequency, sub_env, sub_decay;
+    float chirp_phase, chirp_frequency, chirp_env, chirp_decay;
+    int age, min_age;
+    float level;
+} Voice;
+
+typedef struct Scheduled {
+    int delay;
+    float frequency, gain, spin, reverb;
+    AeVec3 position;
+} Scheduled;
+
+typedef struct Binaural {
+    float line[BINAURAL_DELAY];
+    int delay[2];
+    float coef[2], state[2], gain[2];
+} Binaural;
+
+struct AeEngine {
+    AeConfig config;
+    AeParams params;
+    bool has_params;
+    uint32_t rng;
+
+    Voice voices[MAX_VOICES];
+    Scheduled scheduled[MAX_SCHEDULED];
+
+    float bed[AE_BED_CHANNELS][BLOCK];
+    float reverb_in[REVERB_LINES][BLOCK];
+    float mono[BLOCK];
+
+    /* Rolling */
+    Svf roll_a[AE_MATERIAL_COUNT], roll_b[AE_MATERIAL_COUNT];
+    Resonator roll_grit[AE_MATERIAL_COUNT];
+    float material_gain[AE_MATERIAL_COUNT];
+    float roll_gain, ripple_phase;
+    Svf rumble;
+    Obj roll_obj;
+
+    /* Air */
+    Svf air;
+    float air_gain;
+    Obj air_obj;
+
+    /* Goal beacon and bumper hums */
+    float beacon_phase[2], beacon_lfo, beacon_gain;
+    Obj beacon_obj;
+    float hum_phase[AE_MAX_BUMPERS], hum_gain;
+    Obj hum_obj[AE_MAX_BUMPERS];
+
+    /* Ambience */
+    Svf ambience[AMBIENCE_STREAMS];
+    float ambience_lfo[AMBIENCE_STREAMS];
+    int chime_countdown;
+
+    /* Score */
+    float music_phase[MUSIC_VOICES][MUSIC_PARTIALS];
+    float music_frequency[MUSIC_VOICES];
+    float music_gains[MUSIC_VOICES][AE_BED_CHANNELS];
+    float music_lfo;
+    int music_chord, music_countdown;
+    float root;
+    uint32_t tonal_seed;
+    float last_time;
+
+    /* Reverb */
+    float reverb_line[REVERB_LINES][REVERB_MAX_DELAY];
+    int reverb_pos[REVERB_LINES];
+    float reverb_damp[REVERB_LINES];
+    float reverb_feedback[REVERB_LINES];
+    float reverb_ap[REVERB_LINES][REVERB_MAX_ALLPASS];
+    int reverb_ap_pos[REVERB_LINES];
+
+    /* Output */
+    Binaural binaural[BINAURAL_SPEAKERS];
+    int binaural_pos;
+    float limiter_line[LIMITER_LOOKAHEAD * AE_MAX_OUTPUT_CHANNELS];
+    int limiter_pos;
+    float limiter_env1, limiter_env2;
+    float output[BLOCK * AE_MAX_OUTPUT_CHANNELS];
+    int output_available, output_read;
+    int channels;
+};
+
+static float clamp01(float v)
+{
+    return v < 0 ? 0 : (v > 1 ? 1 : v);
+}
+
+static float next_random(AeEngine *e)
+{
+    uint32_t x = e->rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    e->rng = x;
+    return (float)(int32_t)x / 2147483648.0f;
+}
+
+static void svf_set(Svf *s, float frequency, float q)
+{
+    float g = tanf(AE_PI * fminf(frequency, 20000.0f) / (float)AE_RATE);
+    s->k = 1.0f / q;
+    s->a1 = 1.0f / (1.0f + g * (g + s->k));
+    s->a2 = g * s->a1;
+    s->a3 = g * s->a2;
+}
+
+/* Returns the band-pass output and writes the low-pass output when requested. */
+static float svf_tick(Svf *s, float input, float *low)
+{
+    float v3 = input - s->ic2;
+    float v1 = s->a1 * s->ic1 + s->a2 * v3;
+    float v2 = s->ic2 + s->a2 * s->ic1 + s->a3 * v3;
+    s->ic1 = 2.0f * v1 - s->ic1;
+    s->ic2 = 2.0f * v2 - s->ic2;
+    if (low != NULL) *low = v2;
+    return v1;
+}
+
+static void resonator_set(Resonator *r, float frequency, float t60, float amplitude)
+{
+    float w = AE_TAU * fminf(frequency, 20000.0f) / (float)AE_RATE;
+    float radius = expf(-6.91f / (t60 * (float)AE_RATE));
+    r->b1 = 2.0f * radius * cosf(w);
+    r->b2 = -radius * radius;
+    r->y1 = 0;
+    r->y2 = 0;
+    r->input = amplitude * sinf(w);
+}
+
+static float resonator_tick(Resonator *r, float x)
+{
+    float y = x * r->input + r->b1 * r->y1 + r->b2 * r->y2;
+    r->y2 = r->y1;
+    r->y1 = y;
+    return y;
+}
+
+static void ring_pan(const RingSpeaker *ring, int count, float azimuth_degrees,
+                     float *gains, float weight)
+{
+    float az = azimuth_degrees;
+    int first = count - 1;
+    int second = 0;
+    float start, end, t;
+    int i;
+    while (az < -180.0f) az += 360.0f;
+    while (az >= 180.0f) az -= 360.0f;
+    for (i = 0; i + 1 < count; ++i) {
+        if (az >= ring[i].azimuth && az < ring[i + 1].azimuth) {
+            first = i;
+            second = i + 1;
+            break;
+        }
+    }
+    start = ring[first].azimuth;
+    end = ring[second].azimuth;
+    if (first == count - 1) {
+        end += 360.0f;
+        if (az < start) az += 360.0f;
+    }
+    t = clamp01((az - start) / (end - start));
+    gains[ring[first].channel] += weight * cosf(t * AE_PI * 0.5f);
+    gains[ring[second].channel] += weight * sinf(t * AE_PI * 0.5f);
+}
+
+void ae_pan_gains(float azimuth, float elevation, float spread,
+                  float gains[AE_BED_CHANNELS])
+{
+    const float degrees = azimuth * 180.0f / AE_PI;
+    float height = clamp01(elevation);
+    float ear_weight = cosf(height * AE_PI * 0.5f);
+    float top_weight = sinf(height * AE_PI * 0.5f);
+    float s = clamp01(spread);
+    float focus = sqrtf(1.0f - s);
+    float wide = sqrtf(s);
+    const int ear_count = (int)(sizeof(ear_ring) / sizeof(ear_ring[0]));
+    const int top_count = (int)(sizeof(top_ring) / sizeof(top_ring[0]));
+    float power = 0;
+    int i;
+
+    memset(gains, 0, sizeof(float) * AE_BED_CHANNELS);
+    ring_pan(ear_ring, ear_count, degrees, gains, ear_weight * focus);
+    ring_pan(top_ring, top_count, degrees, gains, top_weight * focus);
+    for (i = 0; i < ear_count; ++i) {
+        gains[ear_ring[i].channel] += ear_weight * wide / sqrtf((float)ear_count);
+    }
+    for (i = 0; i < top_count; ++i) {
+        gains[top_ring[i].channel] += top_weight * wide / sqrtf((float)top_count);
+    }
+    for (i = 0; i < AE_BED_CHANNELS; ++i) power += gains[i] * gains[i];
+    if (power > 0) {
+        float scale = 1.0f / sqrtf(power);
+        for (i = 0; i < AE_BED_CHANNELS; ++i) gains[i] *= scale;
+    }
+}
+
+static void obj_target(Obj *obj, AeVec3 p, float gain, float spread, float reverb,
+                       float reference)
+{
+    float horizontal = sqrtf(p.right * p.right + p.front * p.front);
+    float distance = sqrtf(horizontal * horizontal + p.up * p.up);
+    float azimuth = atan2f(p.right, p.front);
+    float elevation = atan2f(p.up, fmaxf(horizontal, 0.001f)) / (AE_PI * 0.5f);
+    float attenuation = 1.0f / sqrtf(1.0f + (distance / reference) * (distance / reference));
+    float cutoff = 18000.0f / (1.0f + distance / 25.0f);
+    float wet = clamp01(reverb * (0.6f + distance / 30.0f));
+    float pan[AE_BED_CHANNELS];
+    int i;
+
+    /* Sound from below loses air and treble and reads as further away. */
+    if (elevation < 0) {
+        cutoff *= 1.0f + 0.65f * elevation;
+        wet = clamp01(wet * (1.0f - 0.5f * elevation));
+    }
+    ae_pan_gains(azimuth, elevation, spread, pan);
+    for (i = 0; i < AE_BED_CHANNELS; ++i) {
+        obj->gains_target[i] = pan[i] * gain * attenuation;
+    }
+    for (i = 0; i < REVERB_LINES; ++i) {
+        float direction = pan[reverb_line_channel[i]];
+        if (i < 2) direction += pan[AE_CH_FC] * 0.707f;
+        if (i >= 6) direction += pan[i == 6 ? AE_CH_TBL : AE_CH_TBR] * 0.707f;
+        obj->sends_target[i] = direction * gain * attenuation * wet;
+    }
+    obj->lowpass = 1.0f - expf(-AE_TAU * fmaxf(cutoff, 250.0f) / (float)AE_RATE);
+    if (!obj->primed) {
+        memcpy(obj->gains, obj->gains_target, sizeof(obj->gains));
+        memcpy(obj->sends, obj->sends_target, sizeof(obj->sends));
+        obj->primed = true;
+    }
+}
+
+static void obj_mix(AeEngine *e, Obj *obj, float *mono)
+{
+    const float ramp = 1.0f / (float)BLOCK;
+    int i, n;
+    float state = obj->lowpass_state;
+    for (n = 0; n < BLOCK; ++n) {
+        state += obj->lowpass * (mono[n] - state);
+        mono[n] = state;
+    }
+    obj->lowpass_state = state;
+    for (i = 0; i < AE_BED_CHANNELS; ++i) {
+        float g = obj->gains[i];
+        float step = (obj->gains_target[i] - g) * ramp;
+        if (fabsf(g) > 1e-6f || fabsf(obj->gains_target[i]) > 1e-6f) {
+            float *out = e->bed[i];
+            for (n = 0; n < BLOCK; ++n) {
+                out[n] += mono[n] * g;
+                g += step;
+            }
+        }
+        obj->gains[i] = obj->gains_target[i];
+    }
+    for (i = 0; i < REVERB_LINES; ++i) {
+        float g = obj->sends[i];
+        float step = (obj->sends_target[i] - g) * ramp;
+        if (fabsf(g) > 1e-6f || fabsf(obj->sends_target[i]) > 1e-6f) {
+            float *out = e->reverb_in[i];
+            for (n = 0; n < BLOCK; ++n) {
+                out[n] += mono[n] * g;
+                g += step;
+            }
+        }
+        obj->sends[i] = obj->sends_target[i];
+    }
+}
+
+static Voice *voice_alloc(AeEngine *e)
+{
+    Voice *quietest = &e->voices[0];
+    int i;
+    for (i = 0; i < MAX_VOICES; ++i) {
+        Voice *v = &e->voices[i];
+        if (!v->active) {
+            memset(v, 0, sizeof(*v));
+            v->active = true;
+            return v;
+        }
+        if (v->level < quietest->level) quietest = v;
+    }
+    memset(quietest, 0, sizeof(*quietest));
+    quietest->active = true;
+    return quietest;
+}
+
+static void voice_start(Voice *v, float gain, float reverb, AeVec3 position,
+                        int burst, float burst_cutoff, float click)
+{
+    v->gain = gain;
+    v->reverb = reverb;
+    v->position = position;
+    v->burst_left = burst;
+    v->burst_total = burst;
+    v->burst_coef = 1.0f - expf(-AE_TAU * burst_cutoff / (float)AE_RATE);
+    v->burst_gain = 1.0f / sqrtf((float)burst);
+    v->click_gain = click;
+    v->min_age = AE_RATE / 8;
+    v->level = gain;
+}
+
+static void trigger_bell(AeEngine *e, float frequency, float gain, AeVec3 position,
+                         float spin, float reverb)
+{
+    static const float ratios[5] = {1.0f, 2.0f, 2.76f, 4.07f, 5.4f};
+    static const float decay[5] = {2.6f, 1.9f, 1.3f, 0.8f, 0.45f};
+    static const float amplitude[5] = {1.0f, 0.55f, 0.45f, 0.25f, 0.14f};
+    Voice *v = voice_alloc(e);
+    int i;
+    for (i = 0; i < 5; ++i) {
+        resonator_set(&v->modes[i], frequency * ratios[i], decay[i], amplitude[i]);
+    }
+    v->mode_count = 5;
+    v->spin = spin;
+    voice_start(v, gain, reverb, position, 24, 6500.0f, 0.05f);
+}
+
+static void schedule_bell(AeEngine *e, int delay, float frequency, float gain,
+                          AeVec3 position, float spin, float reverb)
+{
+    int i;
+    for (i = 0; i < MAX_SCHEDULED; ++i) {
+        Scheduled *s = &e->scheduled[i];
+        if (s->delay <= 0) {
+            s->delay = delay > 0 ? delay : 1;
+            s->frequency = frequency;
+            s->gain = gain;
+            s->spin = spin;
+            s->reverb = reverb;
+            s->position = position;
+            return;
+        }
+    }
+}
+
+static void trigger_impact(AeEngine *e, const AeEvent *ev)
+{
+    int material = ev->material < 0 || ev->material >= AE_MATERIAL_COUNT ? 0 : ev->material;
+    /* The physics reports impacts up to about 18 and bumper hits up to about 21. */
+    float s = clamp01(ev->strength / 14.0f);
+    Voice *v;
+    int i;
+    if (ev->strength < 0.15f) return;
+    v = voice_alloc(e);
+    for (i = 0; i < 4; ++i) {
+        const ModeSpec *m = &impact_modes[material][i];
+        float detune = 1.0f + 0.02f * next_random(e);
+        float length = 1.0f + 0.1f * next_random(e);
+        resonator_set(&v->modes[i], m->frequency * detune, m->t60 * length,
+                      m->amplitude * (0.4f + 0.6f * s));
+    }
+    /* The glass marble's own clack grows with impact force. */
+    resonator_set(&v->modes[4], 3100.0f * (1.0f + 0.02f * next_random(e)), 0.035f, 0.5f * s);
+    resonator_set(&v->modes[5], 5400.0f * (1.0f + 0.02f * next_random(e)), 0.025f, 0.3f * s);
+    v->mode_count = 6;
+    if (s > 0.35f) {
+        v->sub_frequency = 78.0f;
+        v->sub_end_frequency = 42.0f;
+        v->sub_env = (s - 0.35f) * impact_sub[material] * 1.4f;
+        v->sub_decay = expf(-1.0f / (0.09f * (float)AE_RATE));
+    }
+    voice_start(v, 0.5f * (0.08f + 0.92f * powf(s, 1.2f)), impact_reverb[material], ev->position,
+                12 + (int)((1.0f - s) * 100.0f), 1200.0f + 10000.0f * s, 0.25f);
+}
+
+static void trigger_bumper(AeEngine *e, const AeEvent *ev)
+{
+    static const ModeSpec modes[4] = {
+        {520, 0.9f, 1.0f}, {1434, 0.7f, 0.7f}, {2808, 0.45f, 0.5f}, {4230, 0.3f, 0.3f},
+    };
+    float s = clamp01(ev->strength / 20.0f);
+    Voice *v = voice_alloc(e);
+    int i;
+    for (i = 0; i < 4; ++i) {
+        float detune = 1.0f + 0.015f * next_random(e);
+        resonator_set(&v->modes[i], modes[i].frequency * detune, modes[i].t60, modes[i].amplitude);
+    }
+    v->mode_count = 4;
+    v->sub_frequency = 92.0f;
+    v->sub_end_frequency = 44.0f;
+    v->sub_env = 0.55f + 0.55f * s;
+    v->sub_decay = expf(-1.0f / (0.16f * (float)AE_RATE));
+    v->chirp_frequency = 300.0f;
+    v->chirp_env = 0.30f;
+    v->chirp_decay = expf(-1.0f / (0.10f * (float)AE_RATE));
+    voice_start(v, 0.55f * (0.45f + 0.55f * s), 0.42f, ev->position, 18, 9000.0f, 0.2f);
+}
+
+static void trigger_fall(AeEngine *e, const AeEvent *ev)
+{
+    Voice *v = voice_alloc(e);
+    AeVec3 below = ev->position;
+    below.up -= 14.0f;
+    resonator_set(&v->modes[0], 120.0f, 1.0f, 1.0f);
+    resonator_set(&v->modes[1], 210.0f, 0.8f, 0.6f);
+    v->mode_count = 2;
+    v->sub_frequency = 60.0f;
+    v->sub_end_frequency = 28.0f;
+    v->sub_env = 1.0f;
+    v->sub_decay = expf(-1.0f / (0.50f * (float)AE_RATE));
+    voice_start(v, 0.7f, 0.9f, below, 48, 900.0f, 0.0f);
+}
+
+static void trigger_finish(AeEngine *e, const AeEvent *ev)
+{
+    static const float steps[5] = {0, 2, 4, 7, 9};
+    Voice *thump = voice_alloc(e);
+    int i;
+    resonator_set(&thump->modes[0], 150.0f, 0.5f, 0.5f);
+    thump->mode_count = 1;
+    thump->sub_frequency = 70.0f;
+    thump->sub_end_frequency = 36.0f;
+    thump->sub_env = 0.9f;
+    thump->sub_decay = expf(-1.0f / (0.45f * (float)AE_RATE));
+    voice_start(thump, 0.5f, 0.6f, ev->position, 32, 2000.0f, 0.0f);
+    for (i = 0; i < 5; ++i) {
+        AeVec3 at = {sinf((float)i * 1.26f) * 9.0f, cosf((float)i * 1.26f) * 9.0f,
+                     2.0f + (float)i * 1.5f};
+        schedule_bell(e, i * (AE_RATE * 13 / 100),
+                      e->root * 8.0f * powf(2.0f, steps[i] / 12.0f),
+                      0.16f, at, 1.4f, 0.75f);
+    }
+}
+
+void ae_trigger(AeEngine *e, const AeEvent *ev)
+{
+    switch (ev->type) {
+    case AE_EVENT_IMPACT:
+        trigger_impact(e, ev);
+        break;
+    case AE_EVENT_BUMPER:
+        trigger_bumper(e, ev);
+        break;
+    case AE_EVENT_CHECKPOINT:
+        trigger_bell(e, e->root * 8.0f, 0.20f, ev->position, 0, 0.60f);
+        schedule_bell(e, AE_RATE * 12 / 100, e->root * 12.0f, 0.18f, ev->position, 0, 0.60f);
+        break;
+    case AE_EVENT_FALL:
+        trigger_fall(e, ev);
+        break;
+    case AE_EVENT_FINISH:
+        trigger_finish(e, ev);
+        break;
+    }
+}
+
+void ae_set_params(AeEngine *e, const AeParams *params)
+{
+    if (params->tonal_seed != e->tonal_seed) {
+        static const float roots[6] = {55.0f, 49.0f, 61.74f, 46.25f, 65.41f, 41.2f};
+        e->tonal_seed = params->tonal_seed;
+        e->root = roots[params->tonal_seed % 6u];
+    }
+    /* A quiet tick marks each of the last ten seconds. */
+    if (params->playing && params->time_remaining < 10.0f && params->time_remaining > 0 &&
+        floorf(params->time_remaining) < floorf(e->last_time)) {
+        AeVec3 front = {0, 6, 1};
+        trigger_bell(e, e->root * 16.0f, 0.10f, front, 0, 0.20f);
+    }
+    e->last_time = params->time_remaining;
+    e->params = *params;
+    e->has_params = true;
+}
+
+static void render_voices(AeEngine *e)
+{
+    const float dt = 1.0f / (float)AE_RATE;
+    int vi, n, m;
+    for (vi = 0; vi < MAX_VOICES; ++vi) {
+        Voice *v = &e->voices[vi];
+        float peak = 0;
+        AeVec3 p;
+        if (!v->active) continue;
+        p = v->position;
+        if (v->spin != 0) {
+            float angle = v->spin * (float)v->age * dt;
+            float c = cosf(angle);
+            float s = sinf(angle);
+            p.right = v->position.right * c - v->position.front * s;
+            p.front = v->position.right * s + v->position.front * c;
+        }
+        obj_target(&v->obj, p, v->gain, 0.12f, v->reverb, 22.0f);
+        for (n = 0; n < BLOCK; ++n) {
+            float x = 0;
+            float y = 0;
+            float out;
+            if (v->burst_left > 0) {
+                v->burst_state += v->burst_coef * (next_random(e) - v->burst_state);
+                x = v->burst_state * v->burst_gain * 6.0f;
+                --v->burst_left;
+            }
+            for (m = 0; m < v->mode_count; ++m) {
+                y += resonator_tick(&v->modes[m], x);
+            }
+            out = y + x * v->click_gain;
+            if (v->chirp_env > 1e-4f) {
+                v->chirp_phase += AE_TAU * v->chirp_frequency * dt;
+                if (v->chirp_phase > AE_TAU) v->chirp_phase -= AE_TAU;
+                v->chirp_frequency = fminf(v->chirp_frequency * 1.00006f, 1500.0f);
+                out += sinf(v->chirp_phase) * v->chirp_env;
+                v->chirp_env *= v->chirp_decay;
+            }
+            if (v->sub_env > 1e-4f) {
+                v->sub_phase += AE_TAU * v->sub_frequency * dt;
+                if (v->sub_phase > AE_TAU) v->sub_phase -= AE_TAU;
+                v->sub_frequency += (v->sub_end_frequency - v->sub_frequency) * 0.0002f;
+                e->bed[AE_CH_LFE][n] += sinf(v->sub_phase) * v->sub_env * 0.5f;
+                v->sub_env *= v->sub_decay;
+            }
+            e->mono[n] = out;
+            peak = fmaxf(peak, fabsf(out));
+        }
+        obj_mix(e, &v->obj, e->mono);
+        v->age += BLOCK;
+        v->level = peak * v->gain;
+        if (v->age >= v->min_age && peak < 2e-4f && v->sub_env <= 1e-4f &&
+            v->chirp_env <= 1e-4f) {
+            v->active = false;
+        }
+    }
+}
+
+static void render_rolling(AeEngine *e)
+{
+    const AeParams *p = &e->params;
+    const float speed = p->speed;
+    const float ramp = 1.0f / (float)BLOCK;
+    float target = (p->playing && p->grounded)
+                       ? powf(clamp01(speed / 14.0f), 0.8f) * clamp01(speed / 0.25f) : 0;
+    float gain_start = e->roll_gain;
+    float gain_end;
+    float ripple_rate = p->angular_speed / AE_TAU;
+    float material_start[AE_MATERIAL_COUNT];
+    float material_step[AE_MATERIAL_COUNT];
+    float rumble_amount = 0;
+    int m, n;
+
+    gain_end = gain_start + (target - gain_start) * (target > gain_start ? 0.10f : 0.07f);
+    e->roll_gain = gain_end;
+    for (m = 0; m < AE_MATERIAL_COUNT; ++m) {
+        float goal = m == p->material ? 1.0f : 0.0f;
+        float next = e->material_gain[m] + (goal - e->material_gain[m]) * 0.08f;
+        const RollingSpec *r = &rolling_specs[m];
+        material_start[m] = e->material_gain[m];
+        material_step[m] = (next - e->material_gain[m]) * ramp;
+        e->material_gain[m] = next;
+        rumble_amount += next * r->rumble;
+        svf_set(&e->roll_a[m], r->f1 + r->f1_speed * speed, r->q1);
+        svf_set(&e->roll_b[m], r->f2 + r->f2_speed * speed, r->q2);
+    }
+    svf_set(&e->rumble, 55.0f + 3.0f * speed, 0.8f);
+
+    for (n = 0; n < BLOCK; ++n) {
+        float noise = next_random(e);
+        float gain = gain_start + (gain_end - gain_start) * (float)n * ramp;
+        float ripple;
+        float sum = 0;
+        float low = 0;
+        e->ripple_phase += ripple_rate / (float)AE_RATE;
+        if (e->ripple_phase > 1.0f) e->ripple_phase -= 1.0f;
+        ripple = 1.0f + 0.18f * sinf(AE_TAU * e->ripple_phase);
+        for (m = 0; m < AE_MATERIAL_COUNT; ++m) {
+            const RollingSpec *r = &rolling_specs[m];
+            float mg = material_start[m] + material_step[m] * (float)n;
+            float excite = 0;
+            if (mg < 0.002f) {
+                svf_tick(&e->roll_a[m], 0, NULL);
+                svf_tick(&e->roll_b[m], 0, NULL);
+                continue;
+            }
+            /* Surface grains arrive at random, faster as the marble speeds up. */
+            if (next_random(e) * 0.5f + 0.5f < r->grit_rate * speed / (float)AE_RATE) {
+                excite = (next_random(e) * 0.5f + 1.0f) * r->grit_gain;
+            }
+            sum += mg * (r->g1 * svf_tick(&e->roll_a[m], noise, NULL) +
+                         r->g2 * svf_tick(&e->roll_b[m], noise, NULL) +
+                         resonator_tick(&e->roll_grit[m], excite));
+        }
+        svf_tick(&e->rumble, noise, &low);
+        e->mono[n] = sum * gain * ripple;
+        e->bed[AE_CH_LFE][n] += low * gain * rumble_amount * 0.35f;
+    }
+    obj_target(&e->roll_obj, p->marble, 1.0f, 0.04f + 0.25f * clamp01(speed / 20.0f),
+               0.10f, 30.0f);
+    obj_mix(e, &e->roll_obj, e->mono);
+}
+
+static void render_air(AeEngine *e)
+{
+    const AeParams *p = &e->params;
+    const float speed = p->speed;
+    float amount = powf(clamp01((speed - 5.0f) / 18.0f), 1.6f) * 0.5f;
+    float target = p->playing ? amount : 0;
+    float start = e->air_gain;
+    float end;
+    float norm = fmaxf(speed, 0.001f);
+    AeVec3 ahead = {p->velocity.right / norm * 8.0f, p->velocity.front / norm * 8.0f,
+                    p->velocity.up / norm * 8.0f};
+    int n;
+    if (p->playing && p->falling) {
+        /* The ground recedes below, so rushing air wraps from overhead. */
+        target = fmaxf(target, 0.55f);
+        ahead.up = 10.0f;
+    }
+    end = start + (target - start) * 0.05f;
+    e->air_gain = end;
+    svf_set(&e->air, 420.0f + 95.0f * speed, 0.8f);
+    for (n = 0; n < BLOCK; ++n) {
+        float gain = start + (end - start) * (float)n / (float)BLOCK;
+        e->mono[n] = svf_tick(&e->air, next_random(e), NULL) * gain;
+    }
+    obj_target(&e->air_obj, ahead, 1.0f, 0.70f, 0.12f, 40.0f);
+    obj_mix(e, &e->air_obj, e->mono);
+}
+
+static void render_world_objects(AeEngine *e)
+{
+    const AeParams *p = &e->params;
+    const float dt = 1.0f / (float)AE_RATE;
+    float beacon_target = p->playing ? 0.05f : 0;
+    float hum_target = p->playing ? 0.07f : 0;
+    float beacon_step = (beacon_target - e->beacon_gain) * 0.02f;
+    float hum_start = e->hum_gain;
+    float hum_end = hum_start + (hum_target - hum_start) * 0.02f;
+    float f1 = e->root * 4.0f;
+    int i, n;
+
+    e->beacon_gain += beacon_step;
+    if (e->beacon_gain > 1e-4f) {
+        for (n = 0; n < BLOCK; ++n) {
+            float lfo;
+            e->beacon_lfo += 0.4f * dt;
+            if (e->beacon_lfo > 1.0f) e->beacon_lfo -= 1.0f;
+            e->beacon_phase[0] += AE_TAU * f1 * dt;
+            e->beacon_phase[1] += AE_TAU * f1 * 1.5f * dt;
+            if (e->beacon_phase[0] > AE_TAU) e->beacon_phase[0] -= AE_TAU;
+            if (e->beacon_phase[1] > AE_TAU) e->beacon_phase[1] -= AE_TAU;
+            lfo = 0.5f + 0.5f * sinf(AE_TAU * e->beacon_lfo);
+            e->mono[n] = (sinf(e->beacon_phase[0]) + 0.5f * sinf(e->beacon_phase[1])) *
+                         lfo * e->beacon_gain;
+        }
+        obj_target(&e->beacon_obj, p->goal, 1.0f, 0.10f, 0.55f, 26.0f);
+        obj_mix(e, &e->beacon_obj, e->mono);
+    }
+
+    e->hum_gain = hum_end;
+    if (hum_end > 1e-4f) {
+        int count = p->bumper_count > AE_MAX_BUMPERS ? AE_MAX_BUMPERS : p->bumper_count;
+        for (i = 0; i < count; ++i) {
+            AeVec3 at = p->bumpers[i];
+            float distance = sqrtf(at.right * at.right + at.front * at.front + at.up * at.up);
+            float near = 1.0f / (1.0f + distance * distance * 0.02f);
+            float frequency = e->root * (4.0f + (float)(i % 5) * 0.5f);
+            float sum;
+            if (near < 0.02f) {
+                e->hum_obj[i].primed = false;
+                continue;
+            }
+            for (n = 0; n < BLOCK; ++n) {
+                e->hum_phase[i] += AE_TAU * frequency * dt;
+                if (e->hum_phase[i] > AE_TAU) e->hum_phase[i] -= AE_TAU;
+                sum = sinf(e->hum_phase[i]) + 0.3f * sinf(3.0f * e->hum_phase[i]);
+                e->mono[n] = sum * hum_end * near;
+            }
+            obj_target(&e->hum_obj[i], at, 1.0f, 0.08f, 0.25f, 30.0f);
+            obj_mix(e, &e->hum_obj[i], e->mono);
+        }
+    }
+}
+
+static void render_ambience(AeEngine *e)
+{
+    static const float frequency[AMBIENCE_STREAMS] = {140, 190, 260, 340, 520};
+    static const float rate[AMBIENCE_STREAMS] = {0.031f, 0.047f, 0.023f, 0.067f, 0.041f};
+    static const int pair[AMBIENCE_STREAMS][2] = {
+        {AE_CH_FL, AE_CH_SL}, {AE_CH_FR, AE_CH_SR}, {AE_CH_BL, AE_CH_BR},
+        {AE_CH_TFL, AE_CH_TFR}, {AE_CH_TBL, AE_CH_TBR},
+    };
+    const float gain = e->config.ambience_gain;
+    int i, n;
+    if (gain <= 0) return;
+    for (i = 0; i < AMBIENCE_STREAMS; ++i) {
+        float *a = e->bed[pair[i][0]];
+        float *b = e->bed[pair[i][1]];
+        float level;
+        e->ambience_lfo[i] += rate[i] * (float)BLOCK / (float)AE_RATE;
+        if (e->ambience_lfo[i] > 1.0f) e->ambience_lfo[i] -= 1.0f;
+        level = gain * (0.55f + 0.45f * sinf(AE_TAU * e->ambience_lfo[i]));
+        svf_set(&e->ambience[i], frequency[i], 0.7f);
+        for (n = 0; n < BLOCK; ++n) {
+            float s = svf_tick(&e->ambience[i], next_random(e), NULL) * level;
+            a[n] += s;
+            b[n] += s * 0.7f;
+        }
+    }
+    e->chime_countdown -= BLOCK;
+    if (e->chime_countdown <= 0) {
+        static const float ratio[4] = {1.0f, 1.5f, 2.0f, 3.0f};
+        float angle = next_random(e) * AE_PI;
+        float radius = 24.0f + 14.0f * fabsf(next_random(e));
+        AeVec3 at = {sinf(angle) * radius, cosf(angle) * radius, 3.0f + 16.0f * fabsf(next_random(e))};
+        int pick = (int)(fabsf(next_random(e)) * 3.999f);
+        trigger_bell(e, e->root * 4.0f * ratio[pick], 3.0f * gain, at, 0, 0.95f);
+        e->chime_countdown = AE_RATE * 6 + (int)(fabsf(next_random(e)) * (float)(AE_RATE * 8));
+    }
+}
+
+static void render_music(AeEngine *e)
+{
+    const float gain = e->config.music_gain;
+    const float dt = 1.0f / (float)AE_RATE;
+    static const float partial_gain[MUSIC_PARTIALS] = {0.60f, 0.25f, 0.10f};
+    float target[MUSIC_VOICES];
+    int v, h, n;
+    if (gain <= 0) return;
+    e->music_countdown -= BLOCK;
+    if (e->music_countdown <= 0) {
+        e->music_countdown = AE_RATE * 12;
+        e->music_chord = (e->music_chord + 1) % 4;
+    }
+    for (v = 0; v < MUSIC_VOICES; ++v) {
+        target[v] = e->root * 2.0f * powf(2.0f, chord_table[e->music_chord][v] / 12.0f);
+        e->music_frequency[v] += (target[v] - e->music_frequency[v]) * 0.002f;
+    }
+    e->music_lfo += 0.05f * (float)BLOCK * dt;
+    if (e->music_lfo > 1.0f) e->music_lfo -= 1.0f;
+    for (v = 0; v < MUSIC_VOICES; ++v) {
+        float level = gain * (0.7f + 0.3f * sinf(AE_TAU * (e->music_lfo + (float)v * 0.25f)));
+        int ch;
+        for (n = 0; n < BLOCK; ++n) {
+            float s = 0;
+            for (h = 0; h < MUSIC_PARTIALS; ++h) {
+                e->music_phase[v][h] += AE_TAU * e->music_frequency[v] * (float)(h + 1) * dt;
+                if (e->music_phase[v][h] > AE_TAU) e->music_phase[v][h] -= AE_TAU;
+                s += sinf(e->music_phase[v][h]) * partial_gain[h];
+            }
+            e->mono[n] = s * level;
+        }
+        for (ch = 0; ch < AE_BED_CHANNELS; ++ch) {
+            float g = e->music_gains[v][ch];
+            if (g != 0) {
+                for (n = 0; n < BLOCK; ++n) e->bed[ch][n] += e->mono[n] * g;
+            }
+        }
+        for (n = 0; n < BLOCK; ++n) {
+            e->reverb_in[v * 2][n] += e->mono[n] * 0.25f;
+        }
+    }
+}
+
+static void render_reverb(AeEngine *e)
+{
+    int n, i;
+    for (n = 0; n < BLOCK; ++n) {
+        float out[REVERB_LINES];
+        float sum = 0;
+        for (i = 0; i < REVERB_LINES; ++i) {
+            float y = e->reverb_line[i][e->reverb_pos[i]];
+            e->reverb_damp[i] += 0.32f * (y - e->reverb_damp[i]);
+            out[i] = e->reverb_damp[i] * e->reverb_feedback[i];
+            sum += out[i];
+        }
+        sum *= 2.0f / (float)REVERB_LINES;
+        for (i = 0; i < REVERB_LINES; ++i) {
+            /* A short all-pass per line raises echo density straight away. */
+            int ap = e->reverb_ap_pos[i];
+            float delayed = e->reverb_ap[i][ap];
+            float input = e->reverb_in[i][n] + 1e-18f;
+            float diffused = delayed - 0.6f * input;
+            int size = reverb_allpass[i];
+            e->reverb_ap[i][ap] = input + 0.6f * diffused;
+            e->reverb_ap_pos[i] = ap + 1 >= size ? 0 : ap + 1;
+
+            e->reverb_line[i][e->reverb_pos[i]] = out[i] - sum + diffused;
+            e->reverb_pos[i] = e->reverb_pos[i] + 1 >= reverb_delays[i] ? 0 : e->reverb_pos[i] + 1;
+
+            e->bed[reverb_line_channel[i]][n] += out[i];
+        }
+        /* The rear height channels take decorrelated mixes of the tail. */
+        e->bed[AE_CH_TBL][n] += (out[4] - out[6]) * 0.707f;
+        e->bed[AE_CH_TBR][n] += (out[5] - out[7]) * 0.707f;
+    }
+}
+
+static void binaural_init(AeEngine *e)
+{
+    static const struct { float azimuth, elevation; } speakers[BINAURAL_SPEAKERS] = {
+        {-30, 0}, {30, 0}, {0, 0}, {-142.5f, 0}, {142.5f, 0},
+        {-100, 0}, {100, 0}, {-45, 45}, {45, 45}, {-135, 45}, {135, 45},
+    };
+    int i;
+    for (i = 0; i < BINAURAL_SPEAKERS; ++i) {
+        Binaural *b = &e->binaural[i];
+        float az = speakers[i].azimuth * AE_PI / 180.0f;
+        float el = speakers[i].elevation * AE_PI / 180.0f;
+        float lateral = sinf(az) * cosf(el);
+        float itd = 0.00068f * fabsf(lateral) * (float)AE_RATE;
+        int far_ear = lateral >= 0 ? 0 : 1; /* Sound on the right reaches the left ear late. */
+        float near_cut = cosf(az) < 0 ? 9000.0f : 18000.0f;
+        float far_cut = fmaxf(1400.0f, near_cut * (1.0f - 0.85f * fabsf(lateral)));
+        b->delay[far_ear] = (int)(itd + 0.5f);
+        b->delay[1 - far_ear] = 0;
+        b->coef[far_ear] = 1.0f - expf(-AE_TAU * far_cut / (float)AE_RATE);
+        b->coef[1 - far_ear] = 1.0f - expf(-AE_TAU * near_cut / (float)AE_RATE);
+        b->gain[far_ear] = 0.72f - 0.22f * fabsf(lateral);
+        b->gain[1 - far_ear] = 0.72f + 0.10f * fabsf(lateral);
+    }
+}
+
+static void fold_binaural(AeEngine *e, float *out)
+{
+    static const int source[BINAURAL_SPEAKERS] = {
+        AE_CH_FL, AE_CH_FR, AE_CH_FC, AE_CH_BL, AE_CH_BR, AE_CH_SL, AE_CH_SR,
+        AE_CH_TFL, AE_CH_TFR, AE_CH_TBL, AE_CH_TBR,
+    };
+    int n, i;
+    for (n = 0; n < BLOCK; ++n) {
+        float l = e->bed[AE_CH_LFE][n] * 0.5f;
+        float r = l;
+        int pos = e->binaural_pos;
+        for (i = 0; i < BINAURAL_SPEAKERS; ++i) {
+            Binaural *b = &e->binaural[i];
+            int read_l = (pos - b->delay[0] + BINAURAL_DELAY) % BINAURAL_DELAY;
+            int read_r = (pos - b->delay[1] + BINAURAL_DELAY) % BINAURAL_DELAY;
+            b->line[pos] = e->bed[source[i]][n];
+            b->state[0] += b->coef[0] * (b->line[read_l] - b->state[0]);
+            b->state[1] += b->coef[1] * (b->line[read_r] - b->state[1]);
+            l += b->state[0] * b->gain[0];
+            r += b->state[1] * b->gain[1];
+        }
+        e->binaural_pos = (pos + 1) % BINAURAL_DELAY;
+        out[n * 2] = l;
+        out[n * 2 + 1] = r;
+    }
+}
+
+static void fold_output(AeEngine *e, float *out)
+{
+    /* Height channels fold to their nearest ear-level neighbours at equal power. */
+    const float near = 0.8f;
+    const float far = 0.6f;
+    int n;
+    if (e->config.layout == AE_LAYOUT_BINAURAL) {
+        fold_binaural(e, out);
+        return;
+    }
+    for (n = 0; n < BLOCK; ++n) {
+        float fl = e->bed[AE_CH_FL][n] + e->bed[AE_CH_TFL][n] * near;
+        float fr = e->bed[AE_CH_FR][n] + e->bed[AE_CH_TFR][n] * near;
+        float sl = e->bed[AE_CH_SL][n] + (e->bed[AE_CH_TFL][n] + e->bed[AE_CH_TBL][n]) * far;
+        float sr = e->bed[AE_CH_SR][n] + (e->bed[AE_CH_TFR][n] + e->bed[AE_CH_TBR][n]) * far;
+        float bl = e->bed[AE_CH_BL][n] + e->bed[AE_CH_TBL][n] * near;
+        float br = e->bed[AE_CH_BR][n] + e->bed[AE_CH_TBR][n] * near;
+        float fc = e->bed[AE_CH_FC][n];
+        float lfe = e->bed[AE_CH_LFE][n];
+        switch (e->config.layout) {
+        case AE_LAYOUT_7_1:
+            out[n * 8 + 0] = fl;
+            out[n * 8 + 1] = fr;
+            out[n * 8 + 2] = fc;
+            out[n * 8 + 3] = lfe;
+            out[n * 8 + 4] = bl;
+            out[n * 8 + 5] = br;
+            out[n * 8 + 6] = sl;
+            out[n * 8 + 7] = sr;
+            break;
+        case AE_LAYOUT_5_1:
+            out[n * 6 + 0] = fl;
+            out[n * 6 + 1] = fr;
+            out[n * 6 + 2] = fc;
+            out[n * 6 + 3] = lfe;
+            out[n * 6 + 4] = bl + sl;
+            out[n * 6 + 5] = br + sr;
+            break;
+        case AE_LAYOUT_STEREO:
+        case AE_LAYOUT_BINAURAL:
+            out[n * 2 + 0] = fl + 0.707f * (fc + sl + bl) + 0.5f * lfe;
+            out[n * 2 + 1] = fr + 0.707f * (fc + sr + br) + 0.5f * lfe;
+            break;
+        }
+    }
+}
+
+static void apply_limiter(AeEngine *e, float *block)
+{
+    const float ceiling = 0.891f; /* -1 dBFS */
+    const float release = 1.0f - expf(-1.0f / (0.15f * (float)AE_RATE));
+    const float attack = 1.0f - expf(-3.0f / (float)LIMITER_LOOKAHEAD);
+    const int channels = e->channels;
+    int n, c;
+    for (n = 0; n < BLOCK; ++n) {
+        float *frame = block + n * channels;
+        float *delayed = e->limiter_line + e->limiter_pos * channels;
+        float peak = 0;
+        float target;
+        for (c = 0; c < channels; ++c) {
+            frame[c] *= e->config.master_gain;
+            peak = fmaxf(peak, fabsf(frame[c]));
+        }
+        target = peak > ceiling ? ceiling / peak : 1.0f;
+        e->limiter_env1 = target < e->limiter_env1
+                              ? target
+                              : e->limiter_env1 + (target - e->limiter_env1) * release;
+        e->limiter_env2 += (e->limiter_env1 - e->limiter_env2) * attack;
+        for (c = 0; c < channels; ++c) {
+            float x = delayed[c] * e->limiter_env2;
+            delayed[c] = frame[c];
+            /* The ballistics catch nearly everything; this is the safety net. */
+            if (x > ceiling) x = ceiling;
+            if (x < -ceiling) x = -ceiling;
+            frame[c] = x;
+        }
+        e->limiter_pos = e->limiter_pos + 1 >= LIMITER_LOOKAHEAD ? 0 : e->limiter_pos + 1;
+    }
+}
+
+static void render_block(AeEngine *e)
+{
+    int i;
+    memset(e->bed, 0, sizeof(e->bed));
+    memset(e->reverb_in, 0, sizeof(e->reverb_in));
+    for (i = 0; i < MAX_SCHEDULED; ++i) {
+        Scheduled *s = &e->scheduled[i];
+        if (s->delay > 0) {
+            s->delay -= BLOCK;
+            if (s->delay <= 0) {
+                trigger_bell(e, s->frequency, s->gain, s->position, s->spin, s->reverb);
+            }
+        }
+    }
+    render_ambience(e);
+    render_music(e);
+    render_voices(e);
+    if (e->has_params) {
+        render_rolling(e);
+        render_air(e);
+        render_world_objects(e);
+    }
+    render_reverb(e);
+    fold_output(e, e->output);
+    apply_limiter(e, e->output);
+    e->output_available = BLOCK;
+    e->output_read = 0;
+}
+
+void ae_render(AeEngine *e, float *interleaved, size_t frames)
+{
+    const int channels = e->channels;
+    while (frames > 0) {
+        size_t take;
+        if (e->output_available == 0) render_block(e);
+        take = frames < (size_t)e->output_available ? frames : (size_t)e->output_available;
+        memcpy(interleaved, e->output + e->output_read * channels,
+               take * (size_t)channels * sizeof(float));
+        interleaved += take * (size_t)channels;
+        e->output_read += (int)take;
+        e->output_available -= (int)take;
+        frames -= take;
+    }
+}
+
+int ae_layout_channels(AeLayout layout)
+{
+    switch (layout) {
+    case AE_LAYOUT_7_1:
+        return 8;
+    case AE_LAYOUT_5_1:
+        return 6;
+    case AE_LAYOUT_STEREO:
+    case AE_LAYOUT_BINAURAL:
+        return 2;
+    }
+    return 2;
+}
+
+AeConfig ae_default_config(AeLayout layout)
+{
+    AeConfig config;
+    config.layout = layout;
+    config.seed = UINT32_C(0x6d2b79f5);
+    /* Calibrated so scripted gameplay measures about -24 LKFS in each layout,
+     * which leaves the hardest impacts headroom instead of limiting them. */
+    switch (layout) {
+    case AE_LAYOUT_7_1:
+        config.master_gain = 0.32f;
+        break;
+    case AE_LAYOUT_5_1:
+        config.master_gain = 0.29f;
+        break;
+    case AE_LAYOUT_STEREO:
+    case AE_LAYOUT_BINAURAL:
+        config.master_gain = 0.25f;
+        break;
+    }
+    config.ambience_gain = 0.03f;
+    config.music_gain = 0.05f;
+    return config;
+}
+
+AeEngine *ae_create(const AeConfig *config)
+{
+    static const float music_azimuth[MUSIC_VOICES] = {-60.0f, 60.0f, -125.0f, 125.0f};
+    static const float music_elevation[MUSIC_VOICES] = {0.1f, 0.1f, 0.25f, 0.25f};
+    AeEngine *e = calloc(1, sizeof(*e));
+    int i;
+    if (e == NULL) return NULL;
+    e->config = *config;
+    e->channels = ae_layout_channels(config->layout);
+    e->rng = config->seed != 0 ? config->seed : 1u;
+    e->root = 55.0f;
+    e->limiter_env1 = 1.0f;
+    e->limiter_env2 = 1.0f;
+    e->chime_countdown = AE_RATE * 3;
+    e->music_countdown = AE_RATE * 12;
+    e->last_time = 1000.0f;
+    for (i = 0; i < AE_MATERIAL_COUNT; ++i) {
+        resonator_set(&e->roll_grit[i], rolling_specs[i].grit_frequency,
+                      rolling_specs[i].grit_t60, 1.0f);
+    }
+    for (i = 0; i < REVERB_LINES; ++i) {
+        /* A 2.2 second decay suits the large architectural hall in the art direction. */
+        e->reverb_feedback[i] = powf(10.0f, -3.0f * (float)reverb_delays[i] /
+                                                ((float)AE_RATE * 2.2f));
+    }
+    for (i = 0; i < MUSIC_VOICES; ++i) {
+        ae_pan_gains(music_azimuth[i] * AE_PI / 180.0f, music_elevation[i], 0.35f,
+                     e->music_gains[i]);
+        e->music_frequency[i] = e->root * 2.0f * powf(2.0f, chord_table[0][i] / 12.0f);
+    }
+    binaural_init(e);
+    return e;
+}
+
+void ae_destroy(AeEngine *e)
+{
+    free(e);
+}

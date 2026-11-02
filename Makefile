@@ -1,19 +1,20 @@
 CC ?= cc
-CPPFLAGS += $(shell pkg-config --cflags sdl3 sdl3-mixer) -Isrc
+CPPFLAGS += $(shell pkg-config --cflags sdl3) -Isrc
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -Werror -ffp-contract=off
 LDFLAGS += -Wl,-rpath,'$$ORIGIN/lib'
-LDLIBS += $(shell pkg-config --libs sdl3 sdl3-mixer) -lm
+LDLIBS += $(shell pkg-config --libs sdl3) -lm
 
 BUILD := build
 DIST_ROOT ?= $(CURDIR)/dist/marble-hd-$(shell uname -m)
 DIST_ARCHIVE ?= $(DIST_ROOT).tar.gz
 NATIVE_OBJECTS := $(BUILD)/native_main.o $(BUILD)/native_game.o $(BUILD)/native_render.o \
-	$(BUILD)/audio.o \
+	$(BUILD)/audio.o $(BUILD)/audio_engine.o \
 	$(BUILD)/levels.o $(BUILD)/levels_beginner_intermediate.o \
 	$(BUILD)/levels_aerial_silly.o $(BUILD)/levels_ultimate.o
 AUDIO_SMOKE_OBJECTS := $(BUILD)/audio_smoke_test.o $(BUILD)/audio.o \
-	$(BUILD)/native_game.o
+	$(BUILD)/audio_engine.o $(BUILD)/native_game.o
+AUDIO_ENGINE_TEST_OBJECTS := $(BUILD)/audio_engine_test.o $(BUILD)/audio_engine.o
 
 .PHONY: all clean check dist dist-core
 
@@ -28,15 +29,28 @@ $(BUILD)/%.o: src/%.c src/native_game.h | $(BUILD)
 $(BUILD)/audio_smoke_test.o: tests/audio_smoke.c src/audio.h src/native_game.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/audio_engine.o: src/audio_engine.c src/audio_engine.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/audio.o: src/audio.c src/audio.h src/audio_engine.h src/native_game.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/audio_engine_test.o: tests/audio_engine_test.c src/audio_engine.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/marble-hd: $(NATIVE_OBJECTS) Makefile
 	$(CC) $(LDFLAGS) $(NATIVE_OBJECTS) $(LDLIBS) -o $@
 
 $(BUILD)/audio-smoke: $(AUDIO_SMOKE_OBJECTS)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
-check: $(BUILD)/marble-hd $(BUILD)/audio-smoke
+$(BUILD)/audio-engine-test: $(AUDIO_ENGINE_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -lm -o $@
+
+check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test
 	sh tests/native_smoke.sh ./$(BUILD)/marble-hd
 	SDL_AUDIODRIVER=dummy ./$(BUILD)/audio-smoke
+	./$(BUILD)/audio-engine-test
 
 dist: CFLAGS := $(filter-out -Werror,$(CFLAGS))
 dist: dist-core

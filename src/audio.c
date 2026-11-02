@@ -1,211 +1,134 @@
 #include "audio.h"
 
+#include "audio_engine.h"
+
 #include <SDL3/SDL.h>
-#include <SDL3_mixer/SDL_mixer.h>
 
 #include <math.h>
-#include <stdint.h>
+#include <string.h>
 
-enum { AUDIO_MATERIAL_COUNT = 4, AUDIO_VOICE_COUNT = 8 };
+/*
+ * Game-to-engine bridge. Messages cross from the game thread to SDL's audio
+ * thread over a single-producer, single-consumer ring, so the audio thread never
+ * waits on the game and the simulation never reads anything back from audio.
+ */
 
-struct NativeAudio {
-    MIX_Mixer *mixer;
-    MIX_Audio *rolling_audio[AUDIO_MATERIAL_COUNT];
-    MIX_Audio *impact_audio[AUDIO_MATERIAL_COUNT];
-    MIX_Audio *bumper_audio;
-    MIX_Audio *checkpoint_audio;
-    MIX_Audio *fall_audio;
-    MIX_Audio *finish_audio;
-    MIX_Track *rolling_track[AUDIO_MATERIAL_COUNT];
-    MIX_Track *voices[AUDIO_VOICE_COUNT];
-    float rolling_gain[AUDIO_MATERIAL_COUNT];
-    float rolling_ratio[AUDIO_MATERIAL_COUNT];
-    size_t next_voice;
-    bool mixer_initialized;
-    bool audio_initialized;
+enum {
+    MESSAGE_CAPACITY = 512,
+    RENDER_CHUNK_FRAMES = 512,
+    DEVICE_BUFFER_FRAMES = 256,
 };
 
-static const float pi = 3.14159265358979323846f;
+/* The listener sits behind the screen plane, so the marble reads as front
+ * centre and anything below the bottom of the screen moves into the rears. */
+static const float listener_setback = 9.0f;
 
-static float clampf(float value, float low, float high)
+typedef enum MessageType {
+    MESSAGE_PARAMS,
+    MESSAGE_EVENT,
+} MessageType;
+
+typedef struct Message {
+    MessageType type;
+    union {
+        AeParams params;
+        AeEvent event;
+    } data;
+} Message;
+
+struct NativeAudio {
+    SDL_AudioStream *stream;
+    AeEngine *engine;
+    int channels;
+    bool audio_initialized;
+    SDL_AtomicInt read_index;
+    SDL_AtomicInt write_index;
+    Message messages[MESSAGE_CAPACITY];
+    float buffer[RENDER_CHUNK_FRAMES * AE_MAX_OUTPUT_CHANNELS];
+};
+
+static void push_message(NativeAudio *audio, const Message *message)
 {
-    return fmaxf(low, fminf(high, value));
+    int write = SDL_GetAtomicInt(&audio->write_index);
+    int next = (write + 1) % MESSAGE_CAPACITY;
+    /* A full ring means the device has stalled; dropping is the safe choice. */
+    if (next == SDL_GetAtomicInt(&audio->read_index)) return;
+    audio->messages[write] = *message;
+    SDL_SetAtomicInt(&audio->write_index, next);
 }
 
-static float random_signed(uint32_t *state)
+static void SDLCALL audio_callback(void *userdata, SDL_AudioStream *stream,
+                                   int additional_amount, int total_amount)
 {
-    *state ^= *state << 13;
-    *state ^= *state >> 17;
-    *state ^= *state << 5;
-    return ((float)(*state & UINT32_C(0xffff)) / 32767.5f) - 1.0f;
-}
+    NativeAudio *audio = userdata;
+    const int frame_bytes = audio->channels * (int)sizeof(float);
+    int read = SDL_GetAtomicInt(&audio->read_index);
+    int write = SDL_GetAtomicInt(&audio->write_index);
+    int frames = additional_amount / frame_bytes;
+    (void)total_amount;
 
-static MIX_Audio *load_samples(NativeAudio *audio, float *samples, size_t count)
-{
-    const SDL_AudioSpec spec = {SDL_AUDIO_F32, 1, 48000};
-    MIX_Audio *result = MIX_LoadRawAudio(audio->mixer, samples,
-                                         count * sizeof(*samples), &spec);
-    SDL_free(samples);
-    return result;
-}
-
-static MIX_Audio *make_rolling_audio(NativeAudio *audio,
-                                     SurfaceMaterial material)
-{
-    const size_t count = 24000;
-    const float base[AUDIO_MATERIAL_COUNT] = {54, 174, 38, 82};
-    const float brightness[AUDIO_MATERIAL_COUNT] = {0.28f, 0.44f, 0.16f, 0.32f};
-    float *samples = SDL_malloc(count * sizeof(*samples));
-    size_t i;
-    if (samples == NULL) return NULL;
-    for (i = 0; i < count; ++i) {
-        float t = (float)i / 48000.0f;
-        float frequency = base[material];
-        samples[i] = 0.34f * sinf(2.0f * pi * frequency * t) +
-                     brightness[material] * sinf(2.0f * pi * frequency * 2.0f * t) +
-                     0.12f * sinf(2.0f * pi * frequency * 5.0f * t);
-    }
-    return load_samples(audio, samples, count);
-}
-
-static MIX_Audio *make_impact_audio(NativeAudio *audio,
-                                    SurfaceMaterial material)
-{
-    const size_t count = 12000;
-    const float base[AUDIO_MATERIAL_COUNT] = {210, 510, 105, 280};
-    const float noise_mix[AUDIO_MATERIAL_COUNT] = {0.35f, 0.16f, 0.12f, 0.24f};
-    uint32_t random = UINT32_C(0x9e3779b9) + (uint32_t)material * 7919u;
-    float *samples = SDL_malloc(count * sizeof(*samples));
-    size_t i;
-    if (samples == NULL) return NULL;
-    for (i = 0; i < count; ++i) {
-        float t = (float)i / 48000.0f;
-        float envelope = expf(-22.0f * t);
-        float tone = sinf(2.0f * pi * base[material] * t) +
-                     0.35f * sinf(2.0f * pi * base[material] * 2.7f * t);
-        samples[i] = envelope * (0.45f * tone +
-                                 noise_mix[material] * random_signed(&random));
-    }
-    return load_samples(audio, samples, count);
-}
-
-static MIX_Audio *make_bumper_audio(NativeAudio *audio)
-{
-    const size_t count = 14400;
-    float *samples = SDL_malloc(count * sizeof(*samples));
-    float phase = 0;
-    size_t i;
-    if (samples == NULL) return NULL;
-    for (i = 0; i < count; ++i) {
-        float t = (float)i / 48000.0f;
-        float envelope = expf(-10.0f * t);
-        float frequency = 310.0f + 680.0f * t;
-        phase += 2.0f * pi * frequency / 48000.0f;
-        samples[i] = envelope * (0.52f * sinf(phase) +
-                                 0.18f * sinf(phase * 2.03f));
-    }
-    return load_samples(audio, samples, count);
-}
-
-static MIX_Audio *make_chime_audio(NativeAudio *audio, bool finish)
-{
-    const size_t count = finish ? 36000 : 12000;
-    float *samples = SDL_malloc(count * sizeof(*samples));
-    size_t i;
-    if (samples == NULL) return NULL;
-    for (i = 0; i < count; ++i) {
-        float t = (float)i / 48000.0f;
-        float envelope = expf(-(finish ? 3.8f : 8.0f) * t);
-        if (finish) {
-            samples[i] = envelope *
-                (0.28f * sinf(2.0f * pi * 523.25f * t) +
-                 0.24f * sinf(2.0f * pi * 659.25f * t) +
-                 0.22f * sinf(2.0f * pi * 783.99f * t));
+    while (read != write) {
+        const Message *message = &audio->messages[read];
+        if (message->type == MESSAGE_PARAMS) {
+            ae_set_params(audio->engine, &message->data.params);
         } else {
-            float frequency = t < 0.11f ? 659.25f : 880.0f;
-            samples[i] = envelope * 0.46f * sinf(2.0f * pi * frequency * t);
+            ae_trigger(audio->engine, &message->data.event);
         }
+        read = (read + 1) % MESSAGE_CAPACITY;
     }
-    return load_samples(audio, samples, count);
+    SDL_SetAtomicInt(&audio->read_index, read);
+
+    while (frames > 0) {
+        int take = frames < RENDER_CHUNK_FRAMES ? frames : RENDER_CHUNK_FRAMES;
+        ae_render(audio->engine, audio->buffer, (size_t)take);
+        SDL_PutAudioStreamData(stream, audio->buffer, take * frame_bytes);
+        frames -= take;
+    }
 }
 
-static MIX_Audio *make_fall_audio(NativeAudio *audio)
+static AeLayout choose_layout(int device_channels)
 {
-    const size_t count = 24000;
-    float *samples = SDL_malloc(count * sizeof(*samples));
-    float phase = 0;
-    size_t i;
-    if (samples == NULL) return NULL;
-    for (i = 0; i < count; ++i) {
-        float t = (float)i / 48000.0f;
-        float frequency = 260.0f - 360.0f * t;
-        float envelope = expf(-3.2f * t);
-        phase += 2.0f * pi * fmaxf(70.0f, frequency) / 48000.0f;
-        samples[i] = envelope * (0.38f * sinf(phase) +
-                                 0.12f * sinf(phase * 0.5f));
+    const char *mode = SDL_getenv("MARBLE_AUDIO_MODE");
+    if (mode != NULL) {
+        if (SDL_strcmp(mode, "stereo") == 0) return AE_LAYOUT_STEREO;
+        if (SDL_strcmp(mode, "5.1") == 0) return AE_LAYOUT_5_1;
+        if (SDL_strcmp(mode, "7.1") == 0) return AE_LAYOUT_7_1;
+        if (SDL_strcmp(mode, "binaural") == 0) return AE_LAYOUT_BINAURAL;
     }
-    return load_samples(audio, samples, count);
-}
-
-static bool create_audio_objects(NativeAudio *audio)
-{
-    size_t i;
-    for (i = 0; i < AUDIO_MATERIAL_COUNT; ++i) {
-        audio->rolling_audio[i] = make_rolling_audio(audio, (SurfaceMaterial)i);
-        audio->impact_audio[i] = make_impact_audio(audio, (SurfaceMaterial)i);
-        if (audio->rolling_audio[i] == NULL || audio->impact_audio[i] == NULL) {
-            return false;
-        }
-    }
-    audio->bumper_audio = make_bumper_audio(audio);
-    audio->checkpoint_audio = make_chime_audio(audio, false);
-    audio->fall_audio = make_fall_audio(audio);
-    audio->finish_audio = make_chime_audio(audio, true);
-    return audio->bumper_audio != NULL && audio->checkpoint_audio != NULL &&
-           audio->fall_audio != NULL && audio->finish_audio != NULL;
-}
-
-static bool create_tracks(NativeAudio *audio)
-{
-    SDL_PropertiesID looping = SDL_CreateProperties();
-    size_t i;
-    if (looping == 0 ||
-        !SDL_SetNumberProperty(looping, MIX_PROP_PLAY_LOOPS_NUMBER, -1)) {
-        SDL_DestroyProperties(looping);
-        return false;
-    }
-    for (i = 0; i < AUDIO_MATERIAL_COUNT; ++i) {
-        audio->rolling_track[i] = MIX_CreateTrack(audio->mixer);
-        if (audio->rolling_track[i] == NULL ||
-            !MIX_SetTrackAudio(audio->rolling_track[i], audio->rolling_audio[i]) ||
-            !MIX_SetTrackGain(audio->rolling_track[i], 0) ||
-            !MIX_PlayTrack(audio->rolling_track[i], looping)) {
-            SDL_DestroyProperties(looping);
-            return false;
-        }
-        audio->rolling_ratio[i] = 1.0f;
-    }
-    SDL_DestroyProperties(looping);
-    for (i = 0; i < AUDIO_VOICE_COUNT; ++i) {
-        audio->voices[i] = MIX_CreateTrack(audio->mixer);
-        if (audio->voices[i] == NULL) return false;
-    }
-    return true;
+    if (device_channels >= 8) return AE_LAYOUT_7_1;
+    if (device_channels >= 6) return AE_LAYOUT_5_1;
+    return AE_LAYOUT_STEREO;
 }
 
 NativeAudio *native_audio_create(void)
 {
     NativeAudio *audio = SDL_calloc(1, sizeof(*audio));
+    SDL_AudioSpec device_spec;
+    SDL_AudioSpec spec;
+    AeConfig config;
+    int device_frames = 0;
+
     if (audio == NULL) return NULL;
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) goto failure;
     audio->audio_initialized = true;
-    if (!MIX_Init()) goto failure;
-    audio->mixer_initialized = true;
-    audio->mixer = MIX_CreateMixerDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
-    if (audio->mixer == NULL || !create_audio_objects(audio) ||
-        !create_tracks(audio)) {
-        goto failure;
+
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "256");
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_STREAM_ROLE, "Game");
+    if (!SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &device_spec,
+                                  &device_frames)) {
+        device_spec.channels = 2;
     }
+    config = ae_default_config(choose_layout(device_spec.channels));
+    audio->channels = ae_layout_channels(config.layout);
+    audio->engine = ae_create(&config);
+    if (audio->engine == NULL) goto failure;
+
+    spec.format = SDL_AUDIO_F32;
+    spec.channels = audio->channels;
+    spec.freq = AE_RATE;
+    audio->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec,
+                                              audio_callback, audio);
+    if (audio->stream == NULL || !SDL_ResumeAudioStreamDevice(audio->stream)) goto failure;
     return audio;
 
 failure:
@@ -213,99 +136,113 @@ failure:
     return NULL;
 }
 
-static void play_event(NativeAudio *audio, const NativeGame *game,
-                       const NativeGameEvent *event)
+/* Matches the renderer's camera: the eye sits at target + (31, 31, 36.5). */
+static AeVec3 to_listener(const NativeGame *game, Vec3 position, float reference_z)
 {
-    MIX_Audio *sound = NULL;
-    MIX_Track *track;
-    MIX_StereoGains stereo;
-    float gain = 0.35f;
-    float pan;
+    const float axis = 0.70710678f;
+    float x = position.x - game->camera_x;
+    float y = position.y - game->camera_y;
+    AeVec3 result;
+    result.right = (y - x) * axis;
+    result.front = -(x + y) * axis + listener_setback;
+    result.up = position.z - reference_z;
+    return result;
+}
 
-    switch (event->type) {
-    case GAME_EVENT_IMPACT:
-        sound = audio->impact_audio[event->material];
-        gain = clampf(0.15f + event->strength * 0.055f, 0.15f, 0.85f);
-        break;
-    case GAME_EVENT_BUMPER_HIT:
-        sound = audio->bumper_audio;
-        gain = clampf(0.25f + event->strength * 0.05f, 0.25f, 0.85f);
-        break;
-    case GAME_EVENT_CHECKPOINT:
-        sound = audio->checkpoint_audio;
-        gain = 0.28f;
-        break;
-    case GAME_EVENT_FALL:
-        sound = audio->fall_audio;
-        gain = 0.55f;
-        break;
-    case GAME_EVENT_FINISH:
-        sound = audio->finish_audio;
-        gain = 0.62f;
-        break;
-    case GAME_EVENT_SURFACE_CHANGE:
-        return;
+static AeVec3 direction_to_listener(Vec3 v)
+{
+    const float axis = 0.70710678f;
+    AeVec3 result;
+    result.right = (v.y - v.x) * axis;
+    result.front = -(v.x + v.y) * axis;
+    result.up = v.z;
+    return result;
+}
+
+static uint32_t hash_name(const char *name)
+{
+    uint32_t hash = UINT32_C(2166136261);
+    while (name != NULL && *name != '\0') {
+        hash = (hash ^ (uint8_t)*name++) * UINT32_C(16777619);
     }
-
-    track = audio->voices[audio->next_voice++ % AUDIO_VOICE_COUNT];
-    pan = clampf(0.5f + ((event->position.x - game->camera_x) -
-                        (event->position.y - game->camera_y)) * 0.025f,
-                 0.05f, 0.95f);
-    stereo.left = sqrtf(1.0f - pan);
-    stereo.right = sqrtf(pan);
-    MIX_SetTrackAudio(track, sound);
-    MIX_SetTrackGain(track, gain);
-    MIX_SetTrackFrequencyRatio(track, 1.0f);
-    MIX_SetTrackStereo(track, &stereo);
-    MIX_PlayTrack(track, 0);
+    return hash;
 }
 
 void native_audio_update(NativeAudio *audio, const NativeGame *game)
 {
-    float speed;
-    float gain;
-    float ratio;
+    const NativeLevel *level;
+    const float marble_z = game != NULL ? game->marble_position.z : 0;
+    Message message;
+    AeParams *p = &message.data.params;
+    Vec3 v;
     size_t i;
-    if (audio == NULL || game == NULL) return;
 
-    speed = sqrtf(game->marble_velocity.x * game->marble_velocity.x +
-                  game->marble_velocity.y * game->marble_velocity.y +
-                  game->marble_velocity.z * game->marble_velocity.z);
-    gain = game->mode == GAME_PLAYING && game->grounded
-               ? clampf(speed * 0.014f, 0, 0.20f) : 0;
-    ratio = clampf(0.60f + speed * 0.10f, 0.60f, 2.30f);
-    for (i = 0; i < AUDIO_MATERIAL_COUNT; ++i) {
-        float target_gain = i == game->level->surfaces[game->current_surface].material
-                                ? gain : 0;
-        if (fabsf(target_gain - audio->rolling_gain[i]) > 0.002f) {
-            MIX_SetTrackGain(audio->rolling_track[i], target_gain);
-            audio->rolling_gain[i] = target_gain;
-        }
-        if (i == game->level->surfaces[game->current_surface].material &&
-            fabsf(ratio - audio->rolling_ratio[i]) > 0.01f) {
-            MIX_SetTrackFrequencyRatio(audio->rolling_track[i], ratio);
-            audio->rolling_ratio[i] = ratio;
-        }
+    if (audio == NULL || game == NULL || game->level == NULL) return;
+    level = game->level;
+    v = game->marble_velocity;
+
+    memset(&message, 0, sizeof(message));
+    message.type = MESSAGE_PARAMS;
+    p->marble = to_listener(game, game->marble_position, marble_z);
+    p->velocity = direction_to_listener(v);
+    p->goal = to_listener(game, level->goal, marble_z);
+    p->bumper_count = level->bumper_count < AE_MAX_BUMPERS ? (int)level->bumper_count
+                                                           : AE_MAX_BUMPERS;
+    for (i = 0; i < (size_t)p->bumper_count; ++i) {
+        Vec3 at = {level->bumpers[i].x, level->bumpers[i].y, marble_z};
+        p->bumpers[i] = to_listener(game, at, marble_z);
     }
+    p->speed = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+    {
+        Vec3 w = game->marble_angular_velocity;
+        p->angular_speed = sqrtf(w.x * w.x + w.y * w.y + w.z * w.z);
+    }
+    p->time_remaining = game->time_remaining;
+    p->material = game->current_surface < level->surface_count
+                      ? (int)level->surfaces[game->current_surface].material : 0;
+    p->tonal_seed = hash_name(level->name);
+    p->grounded = game->grounded;
+    p->playing = game->mode == GAME_PLAYING;
+    p->falling = game->mode == GAME_PLAYING && !game->grounded && v.z < -6.0f;
+    push_message(audio, &message);
+
     for (i = 0; i < game->event_count; ++i) {
-        play_event(audio, game, &game->events[i]);
+        const NativeGameEvent *event = &game->events[i];
+        Message out;
+        memset(&out, 0, sizeof(out));
+        out.type = MESSAGE_EVENT;
+        out.data.event.position = to_listener(game, event->position, marble_z);
+        out.data.event.strength = event->strength;
+        out.data.event.material = (int)event->material;
+        switch (event->type) {
+        case GAME_EVENT_IMPACT:
+            out.data.event.type = AE_EVENT_IMPACT;
+            break;
+        case GAME_EVENT_BUMPER_HIT:
+            out.data.event.type = AE_EVENT_BUMPER;
+            break;
+        case GAME_EVENT_CHECKPOINT:
+            out.data.event.type = AE_EVENT_CHECKPOINT;
+            break;
+        case GAME_EVENT_FALL:
+            out.data.event.type = AE_EVENT_FALL;
+            break;
+        case GAME_EVENT_FINISH:
+            out.data.event.type = AE_EVENT_FINISH;
+            break;
+        case GAME_EVENT_SURFACE_CHANGE:
+            continue;
+        }
+        push_message(audio, &out);
     }
 }
 
 void native_audio_destroy(NativeAudio *audio)
 {
-    size_t i;
     if (audio == NULL) return;
-    if (audio->mixer != NULL) MIX_DestroyMixer(audio->mixer);
-    for (i = 0; i < AUDIO_MATERIAL_COUNT; ++i) {
-        MIX_DestroyAudio(audio->rolling_audio[i]);
-        MIX_DestroyAudio(audio->impact_audio[i]);
-    }
-    MIX_DestroyAudio(audio->bumper_audio);
-    MIX_DestroyAudio(audio->checkpoint_audio);
-    MIX_DestroyAudio(audio->fall_audio);
-    MIX_DestroyAudio(audio->finish_audio);
-    if (audio->mixer_initialized) MIX_Quit();
+    /* Destroying the stream stops the callback before the engine goes away. */
+    if (audio->stream != NULL) SDL_DestroyAudioStream(audio->stream);
+    ae_destroy(audio->engine);
     if (audio->audio_initialized) SDL_QuitSubSystem(SDL_INIT_AUDIO);
     SDL_free(audio);
 }

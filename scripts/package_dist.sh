@@ -39,7 +39,6 @@ copy_runtime_library()
 }
 
 copy_runtime_library libSDL3.so.0
-copy_runtime_library libSDL3_mixer.so.0
 
 if [ -d "$workspace/assets/hd" ]; then
     cp -R -- "$workspace/assets/hd" "$dist_root/assets/hd"
