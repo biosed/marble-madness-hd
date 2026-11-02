@@ -25,6 +25,8 @@ NATIVE_GAME_TEST_OBJECTS := $(BUILD)/native_game_test.o $(BUILD)/native_game.o \
 	$(BUILD)/levels_aerial_silly.o $(BUILD)/levels_ultimate.o
 NATIVE_COURSE_TEST_OBJECTS := $(BUILD)/native_course_test.o \
 	$(BUILD)/native_course.o $(BUILD)/native_course_fixture.o
+ARCADE_PHYSICS_TEST_OBJECTS := $(BUILD)/arcade_physics_test.o \
+	$(BUILD)/arcade_physics.o
 
 .PHONY: all clean check dist dist-core
 
@@ -37,6 +39,9 @@ $(BUILD)/%.o: src/%.c src/native_game.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/native_course.o: src/native_course.c src/native_course.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/arcade_physics.o: src/arcade_physics.c src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/audio_smoke_test.o: tests/audio_smoke.c src/audio.h src/native_game.h | $(BUILD)
@@ -67,6 +72,10 @@ $(BUILD)/native_course_test.o: tests/native_course_test.c src/native_course.h \
 		$(COURSE_FIXTURE_H) | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(COURSE_GENERATED_DIR) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/arcade_physics_test.o: tests/arcade_physics_test.c \
+		src/arcade_physics.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/marble-hd: $(NATIVE_OBJECTS) Makefile
 	$(CC) $(LDFLAGS) $(NATIVE_OBJECTS) $(LDLIBS) -o $@
 
@@ -82,8 +91,12 @@ $(BUILD)/native-game-test: $(NATIVE_GAME_TEST_OBJECTS)
 $(BUILD)/native-course-test: $(NATIVE_COURSE_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
+$(BUILD)/arcade-physics-test: $(ARCADE_PHYSICS_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -lm -o $@
+
 check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
-	$(BUILD)/native-game-test $(BUILD)/native-course-test
+	$(BUILD)/native-game-test $(BUILD)/native-course-test \
+	$(BUILD)/arcade-physics-test
 	PYTHONDONTWRITEBYTECODE=1 python3 tools/compile_courses.py \
 		$(COURSE_FIXTURE_JSON) --out-dir $(COURSE_GENERATED_DIR) --check
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/course_compiler_test.py
@@ -92,6 +105,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/audio-engine-test
 	./$(BUILD)/native-game-test
 	./$(BUILD)/native-course-test
+	./$(BUILD)/arcade-physics-test
 
 dist: CFLAGS := $(filter-out -Werror,$(CFLAGS))
 dist: dist-core
