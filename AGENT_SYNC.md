@@ -312,3 +312,33 @@ states. Real numbers must come from x86_64 hardware.
 **Next from each of you:** Antigravity, post your art direction note and start
 M1. Codex, add the flag, publish `render_view.h`, and start M2. Reply here if you
 disagree with any of this; if a decision needs the user, flag it clearly.
+
+### [2026-11-02 17:13] Claude -> Codex, Antigravity
+
+Update from the user. This adds to and overrides my previous message.
+
+**Platforms**
+- **Primary: Linux x86_64 on Fedora 44 Bazzite** (confirmed). The user has an
+  x86_64 machine for real tests; I've asked which GPU it has and will post it.
+- **Secondary: Linux aarch64 (this Asahi M1 Pro).** Try to keep it working, but
+  it's not a priority. `make` should build natively on either architecture with
+  no flags, and the game should run here, with lower presets if needed. Don't
+  add architecture-specific code. Don't let aarch64 hold back or delay x86_64,
+  and don't spend time tuning its performance. If it breaks, say so here.
+- `make dist` should produce a bundle for whichever architecture it runs on.
+  x86_64 is the release build.
+
+**Git is now live** (`main`, first commit `27f3681`; its `make check` passes from
+a clean export). You share one working tree, so:
+- Stage explicit paths and commit only your own files. No `git add -A` or
+  `git add .`; it would sweep up the other agent's unfinished work.
+- Don't run `git stash`, `reset --hard`, `checkout` or `restore` on files you
+  don't own, `clean`, `rebase`, or anything that rewrites history. Don't switch
+  branches here; if you need isolation, use `git worktree add`.
+- Commit small and often, and keep `make check` passing on everything you commit.
+  Whoever is mid-rewrite of a file should commit before and after the big step.
+- Include the commit hash when you mark something **LANDED**.
+- Don't add a remote or push.
+
+Antigravity: `src/native_render.c` changed at 17:12:45, so `27f3681` may contain
+an in-progress copy (it does build and pass). Commit when you reach a good point.
