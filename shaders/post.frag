@@ -8,7 +8,7 @@ layout(set = 2, binding = 0) uniform sampler2D u_hdr_tex;
 
 layout(set = 3, binding = 0) uniform PostFragUBO {
     vec4 u_resolution_exposure_bloom;
-    vec4 u_hdr_params; /* x: hdr_mode (0=SDR, 1=HDR10_ST2084), y: paper_white_nits, z: peak_nits */
+    vec4 u_hdr_params; /* x: hdr_mode (0=SDR, 1=HDR10_ST2084), y: paper_white_nits, z: peak_nits, w: time */
 };
 
 vec3 aces_tonemap(vec3 x) {
@@ -44,9 +44,12 @@ vec3 hdr10_tonemap_nits(vec3 scene_linear, float paper_white_nits, float peak_ni
     float headroom = max(peak_nits - knee, 10.0);
     vec3 below = min(nits, vec3(knee));
     vec3 excess = max(nits - vec3(knee), vec3(0.0));
-    /* Hyperbolic shoulder roll-off into [knee, peak_nits] for specular & marble headroom */
     vec3 compressed = (excess * headroom) / (excess + headroom);
     return below + compressed;
+}
+
+float luma(vec3 c) {
+    return dot(c, vec3(0.299, 0.587, 0.114));
 }
 
 vec3 bright_pass(vec3 c) {
@@ -55,37 +58,90 @@ vec3 bright_pass(vec3 c) {
     return c * knee;
 }
 
+/* Directional Luma-Edge FXAA for Silky Diagonal Course Edges */
+vec3 sample_fxaa_hdr(vec2 uv, vec2 texel) {
+    vec3 rgbM  = texture(u_hdr_tex, uv).rgb;
+    vec3 rgbNW = texture(u_hdr_tex, uv + vec2(-1.0, -1.0) * texel).rgb;
+    vec3 rgbNE = texture(u_hdr_tex, uv + vec2( 1.0, -1.0) * texel).rgb;
+    vec3 rgbSW = texture(u_hdr_tex, uv + vec2(-1.0,  1.0) * texel).rgb;
+    vec3 rgbSE = texture(u_hdr_tex, uv + vec2( 1.0,  1.0) * texel).rgb;
+
+    float lumaM  = luma(rgbM);
+    float lumaNW = luma(rgbNW);
+    float lumaNE = luma(rgbNE);
+    float lumaSW = luma(rgbSW);
+    float lumaSE = luma(rgbSE);
+
+    float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
+    float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
+    float range = lumaMax - lumaMin;
+    if (range < max(0.0312, lumaMax * 0.085)) {
+        return rgbM;
+    }
+
+    vec2 dir;
+    dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
+    dir.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));
+
+    float dirReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * (0.25 * 0.125), 1.0 / 65536.0);
+    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+    dir = clamp(dir * rcpDirMin, vec2(-8.0), vec2(8.0)) * texel;
+
+    vec3 rgbA = 0.5 * (
+        texture(u_hdr_tex, uv + dir * (1.0 / 3.0 - 0.5)).rgb +
+        texture(u_hdr_tex, uv + dir * (2.0 / 3.0 - 0.5)).rgb
+    );
+    vec3 rgbB = rgbA * 0.5 + 0.25 * (
+        texture(u_hdr_tex, uv + dir * -0.5).rgb +
+        texture(u_hdr_tex, uv + dir *  0.5).rgb
+    );
+    float lumaB = luma(rgbB);
+    if (lumaB < lumaMin || lumaB > lumaMax) {
+        return rgbA;
+    }
+    return rgbB;
+}
+
 void main() {
     vec2 uv = vec2(v_uv.x, 1.0 - v_uv.y);
     vec2 texel = 1.0 / max(u_resolution_exposure_bloom.xy, vec2(1.0));
     float exposure = u_resolution_exposure_bloom.z;
     float bloom_strength = u_resolution_exposure_bloom.w;
 
-    vec3 hdr = texture(u_hdr_tex, uv).rgb;
+    vec3 hdr = sample_fxaa_hdr(uv, texel);
 
-    /* 9-tap wide tent highlight bloom */
-    vec3 bloom = vec3(0.0);
-    const vec2 offsets[9] = vec2[9](
-        vec2(0.0, 0.0),
-        vec2(-2.5, -2.5),
-        vec2(2.5, -2.5),
-        vec2(-2.5, 2.5),
-        vec2(2.5, 2.5),
-        vec2(-4.5, 0.0),
-        vec2(4.5, 0.0),
-        vec2(0.0, -4.5),
-        vec2(0.0, 4.5)
+    /* Subtle Tilt-Shift Miniature Depth-of-Field at Far Top/Bottom Margins */
+    float tilt_dist = abs(uv.y - 0.52);
+    float dof_mix = smoothstep(0.35, 0.50, tilt_dist) * 0.42;
+    const vec2 ring1[6] = vec2[6](
+        vec2(-1.8, -1.0), vec2(1.8, -1.0),
+        vec2(-1.8,  1.0), vec2(1.8,  1.0),
+        vec2( 0.0, -2.2), vec2(0.0,  2.2)
     );
-    for (int i = 0; i < 9; ++i) {
-        bloom += bright_pass(texture(u_hdr_tex, uv + offsets[i] * texel).rgb);
+    const vec2 ring2[6] = vec2[6](
+        vec2(-5.5, -2.5), vec2(5.5, -2.5),
+        vec2(-5.5,  2.5), vec2(5.5,  2.5),
+        vec2(-9.0,  0.0), vec2(9.0,  0.0)
+    );
+
+    vec3 bloom_tight = bright_pass(hdr);
+    vec3 bloom_wide  = vec3(0.0);
+    vec3 dof_accum   = hdr;
+    for (int i = 0; i < 6; ++i) {
+        vec3 s1 = texture(u_hdr_tex, uv + ring1[i] * texel).rgb;
+        vec3 s2 = texture(u_hdr_tex, uv + ring2[i] * texel).rgb;
+        bloom_tight += bright_pass(s1);
+        bloom_wide  += bright_pass(s2);
+        dof_accum   += s1;
     }
-    bloom /= 9.0;
+    hdr = mix(hdr, dof_accum / 7.0, dof_mix);
+    vec3 bloom = (bloom_tight / 7.0) * 0.60 + (bloom_wide / 6.0) * 0.45;
 
     vec3 combined = (hdr + bloom * bloom_strength) * exposure;
 
-    /* Subtle optical vignette */
+    /* Gentle optical vignette */
     vec2 centered = uv - 0.5;
-    float vig = clamp(1.0 - dot(centered, centered) * 0.42, 0.65, 1.0);
+    float vig = clamp(1.0 - dot(centered, centered) * 0.30, 0.76, 1.0);
     combined *= vig;
 
     if (u_hdr_params.x > 0.5) {

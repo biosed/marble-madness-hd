@@ -2,13 +2,14 @@
 #include "shaders_embedded.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define PI_F 3.14159265359f
-#define TAU_F 6.28318530718f
+#define PI_F 3.14159265358979323846f
+#define TAU_F 6.28318530717958647692f
 
 typedef struct CourseVertex {
     float x, y, z;
@@ -23,7 +24,9 @@ typedef struct MarbleVertex {
 
 typedef struct UiVertex {
     float x, y;
+    float u, v;
     float r, g, b, a;
+    float px, py, pz, pw;
 } UiVertex;
 
 typedef struct ShadowVertUBO {
@@ -38,8 +41,12 @@ typedef struct CourseVertUBO {
 typedef struct SceneFragUBO {
     float camera_pos_time[4];
     float marble_pos_radius[4];
-    float light_dir_pad[4];
+    float light_dir_speed[4];
     float goal_pos_radius[4];
+    float bumper_pos_rad[4][4];
+    float bumper_col_int[4][4];
+    float trail_pos_age[4][4];
+    float shockwave_pos_rad[4][4];
 } SceneFragUBO;
 
 typedef struct MarbleVertUBO {
@@ -52,7 +59,7 @@ typedef struct MarbleFragUBO {
     float camera_pos_time[4];
     float marble_pos_radius[4];
     float marble_quat[4];
-    float light_dir_pad[4];
+    float light_dir_speed[4];
 } MarbleFragUBO;
 
 typedef struct PostFragUBO {
@@ -65,8 +72,8 @@ typedef struct UiVertUBO {
 } UiVertUBO;
 
 enum {
-    MAX_COURSE_VERTS = 131072,
-    MAX_COURSE_INDICES = 262144,
+    MAX_COURSE_VERTS = 262144,
+    MAX_COURSE_INDICES = 524288,
     MAX_UI_VERTS = 65536,
 };
 
@@ -123,10 +130,6 @@ typedef struct HdGpuState {
     SDL_GPUBuffer *ib_marble_box;
     uint32_t marble_box_index_count;
 
-    SDL_GPUBuffer *vb_marble_shadow;
-    SDL_GPUBuffer *ib_marble_shadow;
-    uint32_t marble_shadow_index_count;
-
     SDL_GPUBuffer *vb_ui;
     SDL_GPUTransferBuffer *tb_ui;
 
@@ -135,6 +138,14 @@ typedef struct HdGpuState {
     float cam_smooth_z;
     float cam_shake;
     bool cam_initialized;
+
+    Vec3 trail_pos[4];
+    float trail_strength[4];
+    float last_trail_time;
+
+    Vec3 shock_pos[4];
+    float shock_radius[4];
+    unsigned next_shock_slot;
 
     uint64_t last_frame_ns;
     float smooth_frame_ms;
@@ -199,7 +210,6 @@ static void mat4_look_at(float m[16], Vec3 eye, Vec3 center, Vec3 up)
     m[2] = -fx; m[6] = -fy; m[10] = -fz; m[14] =  (fx * eye.x + fy * eye.y + fz * eye.z);
 }
 
-/* Vulkan/SDL_GPU [0, 1] depth perspective matrix */
 static void mat4_perspective_vk(float m[16], float fov_y_rad, float aspect,
                                 float z_near, float z_far)
 {
@@ -212,7 +222,6 @@ static void mat4_perspective_vk(float m[16], float fov_y_rad, float aspect,
     m[14] = (z_near * z_far) / (z_near - z_far);
 }
 
-/* Vulkan/SDL_GPU [0, 1] depth orthographic matrix */
 static void mat4_ortho_vk(float m[16], float left, float right,
                           float bottom, float top, float z_near, float z_far)
 {
@@ -255,34 +264,40 @@ static Quaternion nlerp_quat(Quaternion a, Quaternion b, float t)
     return r;
 }
 
-/* Convert design sRGB color into tactile mineral linear sRGB palette */
+/*
+ * Luxury Architectural Stone & Mineral Palette:
+ * Replaces flat pastel colors with high-contrast Calacatta marble, Nero Marquina
+ * obsidian-slate, burnished terracotta porphyry, and warm Roman travertine.
+ */
 static void mineral_palette_linear(Rgb design, SurfaceMaterial mat,
                                    float *out_r, float *out_g, float *out_b)
 {
     float sr = (float)design.r / 255.0f;
     float sg = (float)design.g / 255.0f;
     float sb = (float)design.b / 255.0f;
-    float lum = 0.299f * sr + 0.587f * sg + 0.114f * sb;
 
     if (mat == SURFACE_STONE) {
-        /* Desaturate neon hues toward warm honed limestone/travertine & slate ceramic */
-        float warm_r = 0.82f, warm_g = 0.77f, warm_b = 0.69f;
-        sr = sr * 0.42f + lum * 0.26f + warm_r * 0.32f;
-        sg = sg * 0.42f + lum * 0.26f + warm_g * 0.32f;
-        sb = sb * 0.42f + lum * 0.26f + warm_b * 0.32f;
+        if (sb > sr && sb > sg * 0.95f) {
+            /* Deep Imperial Slate & Sapphire-Veined Calacatta Marble */
+            sr = 0.24f; sg = 0.34f; sb = 0.48f;
+        } else if (sr > 0.80f && sg < 0.55f && sb > 0.50f) {
+            /* Burnished Porphyry & Rose-Copper Travertine (replaces flat pastel pink) */
+            sr = 0.48f; sg = 0.28f; sb = 0.26f;
+        } else if (sr > 0.80f && sg > 0.60f) {
+            /* Warm Honed Roman Travertine & Gold Sandstone */
+            sr = 0.78f; sg = 0.66f; sb = 0.48f;
+        } else {
+            /* Nero Marquina & Warm Basalt-Limestone */
+            sr = 0.36f + sr * 0.28f;
+            sg = 0.34f + sg * 0.25f;
+            sb = 0.32f + sb * 0.22f;
+        }
     } else if (mat == SURFACE_RUBBER) {
-        /* Deep charcoal-emerald vulcanized elastomer */
-        sr = 0.22f;
-        sg = 0.42f;
-        sb = 0.36f;
+        sr = 0.14f; sg = 0.36f; sb = 0.28f;
     } else if (mat == SURFACE_ICE) {
-        sr = 0.72f;
-        sg = 0.88f;
-        sb = 0.96f;
+        sr = 0.55f; sg = 0.82f; sb = 0.96f;
     } else if (mat == SURFACE_GOAL) {
-        sr = 0.90f;
-        sg = 0.88f;
-        sb = 0.82f;
+        sr = 0.90f; sg = 0.86f; sb = 0.78f;
     }
     *out_r = powf(clamp_f(sr, 0.02f, 1.0f), 2.2f);
     *out_g = powf(clamp_f(sg, 0.02f, 1.0f), 2.2f);
@@ -435,6 +450,28 @@ static void mb_add_quad(MeshBuilder *mb,
     mb->indices[mb->icount++] = base + 3;
 }
 
+static void mb_add_smooth_quad(MeshBuilder *mb,
+                               Vec3 p0, Vec3 p1, Vec3 p2, Vec3 p3,
+                               Vec3 n0, Vec3 n1, Vec3 n2, Vec3 n3,
+                               float u0, float v0, float u1, float v1,
+                               float r, float g, float b, float mat)
+{
+    uint32_t base = mb->vcount;
+    if (mb->vcount + 4 > MAX_COURSE_VERTS || mb->icount + 6 > MAX_COURSE_INDICES) {
+        return;
+    }
+    mb->verts[mb->vcount++] = (CourseVertex){p0.x, p0.y, p0.z, n0.x, n0.y, n0.z, u0, v0, r, g, b, mat};
+    mb->verts[mb->vcount++] = (CourseVertex){p1.x, p1.y, p1.z, n1.x, n1.y, n1.z, u1, v0, r, g, b, mat};
+    mb->verts[mb->vcount++] = (CourseVertex){p2.x, p2.y, p2.z, n2.x, n2.y, n2.z, u1, v1, r, g, b, mat};
+    mb->verts[mb->vcount++] = (CourseVertex){p3.x, p3.y, p3.z, n3.x, n3.y, n3.z, u0, v1, r, g, b, mat};
+    mb->indices[mb->icount++] = base + 0;
+    mb->indices[mb->icount++] = base + 1;
+    mb->indices[mb->icount++] = base + 2;
+    mb->indices[mb->icount++] = base + 0;
+    mb->indices[mb->icount++] = base + 2;
+    mb->indices[mb->icount++] = base + 3;
+}
+
 static float surface_z(const CourseSurface *s, float x, float y)
 {
     return s->z + s->slope_x * (x - s->x0) + s->slope_y * (y - s->y0);
@@ -449,16 +486,175 @@ static Vec3 surface_norm(const CourseSurface *s)
     return (Vec3){nx / len, ny / len, nz / len};
 }
 
+static void mb_add_box(MeshBuilder *mb,
+                       float x0, float y0, float z0,
+                       float x1, float y1, float z1,
+                       float r, float g, float b, float mat)
+{
+    /* +Z top */
+    mb_add_quad(mb,
+                (Vec3){x0, y0, z1}, (Vec3){x1, y0, z1},
+                (Vec3){x1, y1, z1}, (Vec3){x0, y1, z1},
+                (Vec3){0.0f, 0.0f, 1.0f}, x0, y0, x1, y1, r, g, b, mat);
+    /* -Z bottom */
+    mb_add_quad(mb,
+                (Vec3){x0, y1, z0}, (Vec3){x1, y1, z0},
+                (Vec3){x1, y0, z0}, (Vec3){x0, y0, z0},
+                (Vec3){0.0f, 0.0f, -1.0f}, x0, y0, x1, y1, r * 0.75f, g * 0.75f, b * 0.75f, mat);
+    /* +X face */
+    mb_add_quad(mb,
+                (Vec3){x1, y0, z1}, (Vec3){x1, y1, z1},
+                (Vec3){x1, y1, z0}, (Vec3){x1, y0, z0},
+                (Vec3){1.0f, 0.0f, 0.0f}, y0, 0.0f, y1, z1 - z0, r, g, b, mat);
+    /* -X face */
+    mb_add_quad(mb,
+                (Vec3){x0, y1, z1}, (Vec3){x0, y0, z1},
+                (Vec3){x0, y0, z0}, (Vec3){x0, y1, z0},
+                (Vec3){-1.0f, 0.0f, 0.0f}, y0, 0.0f, y1, z1 - z0, r, g, b, mat);
+    /* +Y face */
+    mb_add_quad(mb,
+                (Vec3){x1, y1, z1}, (Vec3){x0, y1, z1},
+                (Vec3){x0, y1, z0}, (Vec3){x1, y1, z0},
+                (Vec3){0.0f, 1.0f, 0.0f}, x0, 0.0f, x1, z1 - z0, r, g, b, mat);
+    /* -Y face */
+    mb_add_quad(mb,
+                (Vec3){x0, y0, z1}, (Vec3){x1, y0, z1},
+                (Vec3){x1, y0, z0}, (Vec3){x0, y0, z0},
+                (Vec3){0.0f, -1.0f, 0.0f}, x0, 0.0f, x1, z1 - z0, r, g, b, mat);
+}
+
+static void mb_add_monumental_pier(MeshBuilder *mb, float cx, float cy,
+                                   float z_top, float z_bot, float radius)
+{
+    enum { SEGMENTS = 16 };
+    int i;
+    float height = z_top - z_bot;
+    float base_h = 1.05f;
+    float cap_h  = 0.78f;
+    float shaft_bot = z_bot + base_h;
+    float shaft_top = z_top - cap_h;
+    if (height < 1.8f) return;
+
+    /* 1. Stepped Roman Travertine & Bronze Plinth Base in the Sunken Courtyard */
+    {
+        float w1 = radius * 1.65f;
+        float w2 = radius * 1.32f;
+        float w3 = radius * 1.14f;
+        mb_add_box(mb, cx - w1, cy - w1, z_bot,         cx + w1, cy + w1, z_bot + 0.48f,
+                   0.52f, 0.45f, 0.36f, 6.0f);
+        mb_add_box(mb, cx - w2, cy - w2, z_bot + 0.48f, cx + w2, cy + w2, z_bot + 0.88f,
+                   0.58f, 0.50f, 0.40f, 6.0f);
+        mb_add_box(mb, cx - w3, cy - w3, z_bot + 0.88f, cx + w3, cy + w3, shaft_bot,
+                   0.76f, 0.58f, 0.28f, 4.0f);
+    }
+
+    /* 2. Classical Abacus Slab + 4 Cantilevered Stone Corbel Brackets Supporting the Deck */
+    {
+        float ab_w = radius * 1.48f;
+        float cb_len = radius * 2.15f;
+        float cb_thick = radius * 0.48f;
+        mb_add_box(mb, cx - ab_w, cy - ab_w, z_top - 0.32f, cx + ab_w, cy + ab_w, z_top,
+                   0.58f, 0.50f, 0.40f, 6.0f);
+        /* X-axis & Y-axis stepped corbel brackets under the deck */
+        mb_add_box(mb, cx - cb_len, cy - cb_thick, z_top - 0.56f, cx + cb_len, cy + cb_thick, z_top - 0.28f,
+                   0.52f, 0.44f, 0.35f, 6.0f);
+        mb_add_box(mb, cx - cb_thick, cy - cb_len, z_top - 0.56f, cx + cb_thick, cy + cb_len, z_top - 0.28f,
+                   0.52f, 0.44f, 0.35f, 6.0f);
+    }
+
+    /* 3. Fluted Cylindrical Column Shaft (mat_id = 10) + Flared Bronze Echinus Capital */
+    for (i = 0; i < SEGMENTS; ++i) {
+        float u0 = (float)i / (float)SEGMENTS;
+        float u1 = (float)(i + 1) / (float)SEGMENTS;
+        float a0 = u0 * TAU_F;
+        float a1 = u1 * TAU_F;
+        Vec3 n0 = {cosf(a0), sinf(a0), 0.0f};
+        Vec3 n1 = {cosf(a1), sinf(a1), 0.0f};
+
+        /* Flared Echinus Capital */
+        {
+            float r_top  = radius * 1.36f;
+            float r_neck = radius * 1.02f;
+            Vec3 p0 = {cx + n0.x * r_top,  cy + n0.y * r_top,  z_top - 0.32f};
+            Vec3 p1 = {cx + n1.x * r_top,  cy + n1.y * r_top,  z_top - 0.32f};
+            Vec3 p2 = {cx + n1.x * r_neck, cy + n1.y * r_neck, shaft_top};
+            Vec3 p3 = {cx + n0.x * r_neck, cy + n0.y * r_neck, shaft_top};
+            mb_add_smooth_quad(mb, p0, p1, p2, p3, n0, n1, n1, n0,
+                               u0, 0.0f, u1, 1.0f, 0.78f, 0.60f, 0.28f, 4.0f);
+        }
+
+        /* Classical Concave Fluted Stone Column Shaft */
+        if (shaft_top > shaft_bot + 0.1f) {
+            Vec3 p0 = {cx + n0.x * radius, cy + n0.y * radius, shaft_top};
+            Vec3 p1 = {cx + n1.x * radius, cy + n1.y * radius, shaft_top};
+            Vec3 p2 = {cx + n1.x * radius, cy + n1.y * radius, shaft_bot};
+            Vec3 p3 = {cx + n0.x * radius, cy + n0.y * radius, shaft_bot};
+            mb_add_smooth_quad(mb, p0, p1, p2, p3, n0, n1, n1, n0,
+                               u0, 0.0f, u1, shaft_top - shaft_bot,
+                               0.56f, 0.49f, 0.40f, 10.0f);
+        }
+    }
+}
+
+/* Spans a 3D segmented Classical stone arch between two adjacent support piers */
+static void mb_add_stone_arch(MeshBuilder *mb,
+                              float x0, float y0, float z0,
+                              float x1, float y1, float z1,
+                              float floor_z, float thickness)
+{
+    enum { ARCH_SEGS = 10 };
+    float dx = x1 - x0;
+    float dy = y1 - y0;
+    float span = hypotf(dx, dy);
+    float z_top = fminf(z0, z1);
+    float arch_rise = fminf(1.65f, span * 0.30f);
+    float z_spring = z_top - arch_rise - 0.35f;
+    float nx = (span > 0.001f) ? (-dy / span) : 0.0f;
+    float ny = (span > 0.001f) ? ( dx / span) : 1.0f;
+    int s;
+    if (fabsf(z0 - z1) > 0.25f || span < 2.5f || span > 9.2f || z_spring <= floor_z + 2.0f) {
+        return;
+    }
+
+    for (s = 0; s < ARCH_SEGS; ++s) {
+        float t0 = (float)s / (float)ARCH_SEGS;
+        float t1 = (float)(s + 1) / (float)ARCH_SEGS;
+        float sx0 = x0 + dx * t0;
+        float sy0 = y0 + dy * t0;
+        float sx1 = x0 + dx * t1;
+        float sy1 = y0 + dy * t1;
+        float bot0 = z_spring + sinf(t0 * PI_F) * arch_rise;
+        float bot1 = z_spring + sinf(t1 * PI_F) * arch_rise;
+
+        Vec3 f0 = {sx0 + nx * thickness, sy0 + ny * thickness, z_top};
+        Vec3 f1 = {sx1 + nx * thickness, sy1 + ny * thickness, z_top};
+        Vec3 f2 = {sx1 + nx * thickness, sy1 + ny * thickness, bot1};
+        Vec3 f3 = {sx0 + nx * thickness, sy0 + ny * thickness, bot0};
+
+        Vec3 b0 = {sx1 - nx * thickness, sy1 - ny * thickness, z_top};
+        Vec3 b1 = {sx0 - nx * thickness, sy0 - ny * thickness, z_top};
+        Vec3 b2 = {sx0 - nx * thickness, sy0 - ny * thickness, bot0};
+        Vec3 b3 = {sx1 - nx * thickness, sy1 - ny * thickness, bot1};
+
+        mb_add_quad(mb, f0, f1, f2, f3, (Vec3){nx, ny, 0.0f},
+                    t0 * span, 0.0f, t1 * span, z_top - bot0, 0.48f, 0.41f, 0.33f, 6.0f);
+        mb_add_quad(mb, b0, b1, b2, b3, (Vec3){-nx, -ny, 0.0f},
+                    t0 * span, 0.0f, t1 * span, z_top - bot0, 0.48f, 0.41f, 0.33f, 6.0f);
+        mb_add_quad(mb, f3, f2, b3, b2, (Vec3){0.0f, 0.0f, -1.0f},
+                    t0 * span, 0.0f, t1 * span, thickness * 2.0f, 0.36f, 0.31f, 0.25f, 6.0f);
+    }
+}
+
 static void mb_add_curb_rail(MeshBuilder *mb, const NativeLevel *level,
                              size_t self_index, const CourseSurface *s,
                              float ax, float ay, float bx, float by,
                              float out_nx, float out_ny)
 {
-    const float w = 0.14f;
+    const float w = 0.16f;
     float span = hypotf(bx - ax, by - ay);
     int steps = (int)ceilf(fmaxf(1.0f, span));
     int i;
-    float r = 0.68f, g = 0.54f, b = 0.26f;
+    float r = 0.76f, g = 0.58f, b = 0.26f;
 
     for (i = 0; i < steps; ++i) {
         float t0 = (float)i / (float)steps;
@@ -475,7 +671,6 @@ static void mb_add_curb_rail(MeshBuilder *mb, const NativeLevel *level,
         float adj_z = -1000.0f;
         unsigned adj_idx = (unsigned)self_index;
         bool is_portal = false;
-        float h;
 
         if (native_level_height(level, mx + out_nx * 0.30f, my + out_ny * 0.30f,
                                 &adj_z, &adj_idx) &&
@@ -483,49 +678,55 @@ static void mb_add_curb_rail(MeshBuilder *mb, const NativeLevel *level,
             fabsf(adj_z - zm) < 0.75f) {
             is_portal = true;
         }
-        /* Flush inlaid brass threshold across portals; raised curb on drop-off ledges */
-        h = is_portal ? 0.008f : 0.13f;
 
-        {
+        if (is_portal) {
+            /* Flush inlaid brushed-bronze transition threshold strip between connected slabs */
+            float h = 0.008f;
+            Vec3 p0 = {x0 - out_nx * 0.06f, y0 - out_ny * 0.06f, za + h};
+            Vec3 p1 = {x1 - out_nx * 0.06f, y1 - out_ny * 0.06f, zb + h};
+            Vec3 p2 = {x1 + out_nx * 0.02f, y1 + out_ny * 0.02f, zb + h};
+            Vec3 p3 = {x0 + out_nx * 0.02f, y0 + out_ny * 0.02f, za + h};
+            mb_add_quad(mb, p0, p1, p2, p3, (Vec3){0.0f, 0.0f, 1.0f},
+                        (float)i, 0.0f, (float)(i + 1), 1.0f,
+                        r, g, b, 4.0f);
+        } else {
+            /* 3D beveled architectural bronze & stone curb rail */
+            float h = 0.16f;
             Vec3 a_in_bot  = {x0 - out_nx * w, y0 - out_ny * w, za};
             Vec3 b_in_bot  = {x1 - out_nx * w, y1 - out_ny * w, zb};
-            Vec3 a_in_top  = {x0 - out_nx * w * 0.82f, y0 - out_ny * w * 0.82f, za + h};
-            Vec3 b_in_top  = {x1 - out_nx * w * 0.82f, y1 - out_ny * w * 0.82f, zb + h};
-            Vec3 a_out_top = {x0 + out_nx * 0.02f, y0 + out_ny * 0.02f, za + h};
-            Vec3 b_out_top = {x1 + out_nx * 0.02f, y1 + out_ny * 0.02f, zb + h};
-            Vec3 a_out_bot = {x0 + out_nx * 0.02f, y0 + out_ny * 0.02f, za};
-            Vec3 b_out_bot = {x1 + out_nx * 0.02f, y1 + out_ny * 0.02f, zb};
+            Vec3 a_in_top  = {x0 - out_nx * w * 0.72f, y0 - out_ny * w * 0.72f, za + h};
+            Vec3 b_in_top  = {x1 - out_nx * w * 0.72f, y1 - out_ny * w * 0.72f, zb + h};
+            Vec3 a_out_top = {x0 + out_nx * 0.05f, y0 + out_ny * 0.05f, za + h};
+            Vec3 b_out_top = {x1 + out_nx * 0.05f, y1 + out_ny * 0.05f, zb + h};
+            Vec3 a_out_bot = {x0 + out_nx * 0.05f, y0 + out_ny * 0.05f, za};
+            Vec3 b_out_bot = {x1 + out_nx * 0.05f, y1 + out_ny * 0.05f, zb};
 
             mb_add_quad(mb, a_in_top, b_in_top, b_out_top, a_out_top,
                         (Vec3){0.0f, 0.0f, 1.0f}, (float)i, 0.0f, (float)(i + 1), 1.0f,
                         r, g, b, 4.0f);
-            if (!is_portal) {
-                mb_add_quad(mb, a_in_bot, b_in_bot, b_in_top, a_in_top,
-                            (Vec3){-out_nx, -out_ny, 0.25f}, (float)i, 0.0f, (float)(i + 1), 1.0f,
-                            r * 0.85f, g * 0.85f, b * 0.85f, 4.0f);
-                mb_add_quad(mb, a_out_top, b_out_top, b_out_bot, a_out_bot,
-                            (Vec3){out_nx, out_ny, 0.1f}, (float)i, 0.0f, (float)(i + 1), 1.0f,
-                            r * 0.75f, g * 0.75f, b * 0.75f, 4.0f);
-            }
+            mb_add_quad(mb, a_in_bot, b_in_bot, b_in_top, a_in_top,
+                        (Vec3){-out_nx, -out_ny, 0.38f}, (float)i, 0.0f, (float)(i + 1), 1.0f,
+                        r * 0.88f, g * 0.88f, b * 0.88f, 4.0f);
+            mb_add_quad(mb, a_out_top, b_out_top, b_out_bot, a_out_bot,
+                        (Vec3){out_nx, out_ny, 0.1f}, (float)i, 0.0f, (float)(i + 1), 1.0f,
+                        r * 0.74f, g * 0.74f, b * 0.74f, 4.0f);
         }
     }
 }
 
-static void mb_add_retaining_wall_and_pillars(MeshBuilder *mb,
-                                              const NativeLevel *level,
-                                              size_t self_index,
-                                              const CourseSurface *s,
-                                              float ax, float ay, float bx, float by,
-                                              float out_nx, float out_ny,
-                                              float floor_z)
+static void mb_add_retaining_wall(MeshBuilder *mb,
+                                  const NativeLevel *level,
+                                  size_t self_index,
+                                  const CourseSurface *s,
+                                  float ax, float ay, float bx, float by,
+                                  float out_nx, float out_ny)
 {
     float span = hypotf(bx - ax, by - ay);
     int steps = (int)ceilf(fmaxf(1.0f, span));
     int i;
-    const float wall_h = 2.6f;
+    const float wall_h = 2.35f;
     Vec3 n = {out_nx, out_ny, 0.0f};
-    /* Carved architectural basalt-limestone superstructure */
-    const float wr = 0.25f, wg = 0.23f, wb = 0.21f;
+    const float wr = 0.50f, wg = 0.43f, wb = 0.35f;
 
     for (i = 0; i < steps; ++i) {
         float t0 = (float)i / (float)steps;
@@ -554,40 +755,93 @@ static void mb_add_retaining_wall_and_pillars(MeshBuilder *mb,
             }
         }
 
+        /* 3D projecting stone cornice molding at deck lip */
         {
-            Vec3 p0 = {x0, y0, z0};
-            Vec3 p1 = {x1, y1, z1};
+            float cov_h = fminf(0.28f, drop * 0.32f);
+            Vec3 c0 = {x0 + out_nx * 0.08f, y0 + out_ny * 0.08f, z0};
+            Vec3 c1 = {x1 + out_nx * 0.08f, y1 + out_ny * 0.08f, z1};
+            Vec3 c2 = {x1 + out_nx * 0.08f, y1 + out_ny * 0.08f, z1 - cov_h};
+            Vec3 c3 = {x0 + out_nx * 0.08f, y0 + out_ny * 0.08f, z0 - cov_h};
+            mb_add_quad(mb, c0, c1, c2, c3, n, (float)i, 0.0f, (float)(i + 1), cov_h,
+                        0.66f, 0.56f, 0.42f, 6.0f);
+        }
+
+        /* Dressed ashlar stone retaining wall */
+        {
+            Vec3 p0 = {x0, y0, z0 - 0.24f};
+            Vec3 p1 = {x1, y1, z1 - 0.24f};
             Vec3 p2 = {x1, y1, z1 - drop};
             Vec3 p3 = {x0, y0, z0 - drop};
-            mb_add_quad(mb, p0, p1, p2, p3, n, (float)i, 0.0f, (float)(i + 1), drop,
+            mb_add_quad(mb, p0, p1, p2, p3, n, (float)i, 0.24f, (float)(i + 1), drop,
                         wr, wg, wb, 6.0f);
         }
     }
+}
 
-    /* Architectural support pillars at platform corners descending to hall floor */
-    {
-        float za = surface_z(s, ax, ay) - wall_h * 0.90f;
-        if (za > floor_z + 0.5f) {
-            float pw = 0.38f;
-            float cx = ax - out_nx * 0.52f;
-            float cy = ay - out_ny * 0.52f;
-            Vec3 t0 = {cx - pw, cy - pw, za};
-            Vec3 t1 = {cx + pw, cy - pw, za};
-            Vec3 t2 = {cx + pw, cy + pw, za};
-            Vec3 t3 = {cx - pw, cy + pw, za};
-            Vec3 b0 = {cx - pw, cy - pw, floor_z};
-            Vec3 b1 = {cx + pw, cy - pw, floor_z};
-            Vec3 b2 = {cx + pw, cy + pw, floor_z};
-            Vec3 b3 = {cx - pw, cy + pw, floor_z};
-            float ph = za - floor_z;
-            mb_add_quad(mb, t1, t2, b2, b1, (Vec3){1.0f, 0.0f, 0.0f}, 0.0f, 0.0f, 1.0f, ph,
-                        0.22f, 0.20f, 0.18f, 6.0f);
-            mb_add_quad(mb, t3, t2, b2, b3, (Vec3){0.0f, 1.0f, 0.0f}, 0.0f, 0.0f, 1.0f, ph,
-                        0.22f, 0.20f, 0.18f, 6.0f);
-            mb_add_quad(mb, t0, t1, b1, b0, (Vec3){0.0f, -1.0f, 0.0f}, 0.0f, 0.0f, 1.0f, ph,
-                        0.18f, 0.17f, 0.16f, 6.0f);
-            mb_add_quad(mb, t0, t3, b3, b0, (Vec3){-1.0f, 0.0f, 0.0f}, 0.0f, 0.0f, 1.0f, ph,
-                        0.18f, 0.17f, 0.16f, 6.0f);
+/* Builds a 3D Sunken Classical Courtyard with Coffered Plazas, Aqueduct Bridges & Reflecting Pools */
+static void mb_add_sunken_courtyard(MeshBuilder *mb,
+                                    float min_x, float max_x,
+                                    float min_y, float max_y,
+                                    float floor_z)
+{
+    float pad = 140.0f;
+    float gx, gy;
+    float step = 12.0f;
+    float start_x = floorf((min_x - 36.0f) / step) * step;
+    float end_x   = ceilf((max_x + 36.0f) / step) * step;
+    float start_y = floorf((min_y - 36.0f) / step) * step;
+    float end_y   = ceilf((max_y + 36.0f) / step) * step;
+
+    /* 1. Calm Subterranean Reflecting Water Basin */
+    mb_add_quad(mb,
+                (Vec3){min_x - pad, min_y - pad, floor_z},
+                (Vec3){max_x + pad, min_y - pad, floor_z},
+                (Vec3){max_x + pad, max_y + pad, floor_z},
+                (Vec3){min_x - pad, max_y + pad, floor_z},
+                (Vec3){0.0f, 0.0f, 1.0f},
+                min_x - pad, min_y - pad, max_x + pad, max_y + pad,
+                0.02f, 0.04f, 0.06f, 7.0f);
+
+    /* 2. 3D Raised Coffered Stone Courtyard Terraces, Bridges & Lantern Pavilions */
+    for (gy = start_y; gy <= end_y; gy += step) {
+        for (gx = start_x; gx <= end_x; gx += step) {
+            int ix = (int)floorf(gx / step + 0.5f);
+            int iy = (int)floorf(gy / step + 0.5f);
+            float p_w = 4.2f;
+            float p_h = 0.72f;
+
+            /* Stepped dark basalt-slate courtyard island */
+            mb_add_box(mb, gx - p_w, gy - p_w, floor_z, gx + p_w, gy + p_w, floor_z + p_h,
+                       0.12f, 0.14f, 0.18f, 6.0f);
+            /* Upper honed basalt terrace deck with tile seams */
+            mb_add_quad(mb,
+                        (Vec3){gx - (p_w - 0.35f), gy - (p_w - 0.35f), floor_z + p_h + 0.02f},
+                        (Vec3){gx + (p_w - 0.35f), gy - (p_w - 0.35f), floor_z + p_h + 0.02f},
+                        (Vec3){gx + (p_w - 0.35f), gy + (p_w - 0.35f), floor_z + p_h + 0.02f},
+                        (Vec3){gx - (p_w - 0.35f), gy + (p_w - 0.35f), floor_z + p_h + 0.02f},
+                        (Vec3){0.0f, 0.0f, 1.0f},
+                        gx - (p_w - 0.35f), gy - (p_w - 0.35f),
+                        gx + (p_w - 0.35f), gy + (p_w - 0.35f),
+                        0.14f, 0.17f, 0.22f, 0.0f);
+
+            /* Stone causeway bridges spanning across the reflecting pool between islands */
+            if (gx + step <= end_x) {
+                mb_add_box(mb, gx + p_w, gy - 1.35f, floor_z, gx + step - p_w, gy + 1.35f, floor_z + 0.48f,
+                           0.10f, 0.12f, 0.16f, 6.0f);
+            }
+            if (gy + step <= end_y) {
+                mb_add_box(mb, gx - 1.35f, gy + p_w, floor_z, gx + 1.35f, gy + step - p_w, floor_z + 0.48f,
+                           0.10f, 0.12f, 0.16f, 6.0f);
+            }
+
+            /* Warm bronze courtyard lantern obelisk on alternating outer courtyard plazas */
+            if (((ix + iy) & 1) == 0 &&
+                (gx < min_x - 3.5f || gx > max_x + 3.5f || gy < min_y - 3.5f || gy > max_y + 3.5f)) {
+                mb_add_box(mb, gx - 0.55f, gy - 0.55f, floor_z + p_h, gx + 0.55f, gy + 0.55f, floor_z + p_h + 1.65f,
+                           0.24f, 0.22f, 0.20f, 6.0f);
+                mb_add_box(mb, gx - 0.36f, gy - 0.36f, floor_z + p_h + 1.65f, gx + 0.36f, gy + 0.36f, floor_z + p_h + 2.15f,
+                           1.0f, 0.68f, 0.22f, 9.0f);
+            }
         }
     }
 }
@@ -595,12 +849,12 @@ static void mb_add_retaining_wall_and_pillars(MeshBuilder *mb,
 static void mb_add_bumper_mesh(MeshBuilder *mb, const NativeLevel *level,
                                const Bumper *bumper)
 {
-    enum { SLICES = 24, RINGS = 7 };
+    enum { SLICES = 28, RINGS = 9 };
     float ground = 0.0f;
     float r, g, b;
     int ring, s;
     float rad = bumper->radius;
-    float h_scale = 0.78f;
+    float h_scale = 0.82f;
 
     if (!native_level_height(level, bumper->x, bumper->y, &ground, NULL)) {
         return;
@@ -608,6 +862,20 @@ static void mb_add_bumper_mesh(MeshBuilder *mb, const NativeLevel *level,
     r = powf((float)bumper->color.r / 255.0f, 2.2f);
     g = powf((float)bumper->color.g / 255.0f, 2.2f);
     b = powf((float)bumper->color.b / 255.0f, 2.2f);
+
+    /* Recessed brushed-bronze floor bezel around bumper */
+    for (s = 0; s < SLICES; ++s) {
+        float a0 = (float)s * TAU_F / (float)SLICES;
+        float a1 = (float)(s + 1) * TAU_F / (float)SLICES;
+        float ri = rad * 1.00f;
+        float ro = rad * 1.20f;
+        Vec3 p0 = {bumper->x + cosf(a0) * ri, bumper->y + sinf(a0) * ri, ground + 0.015f};
+        Vec3 p1 = {bumper->x + cosf(a1) * ri, bumper->y + sinf(a1) * ri, ground + 0.015f};
+        Vec3 p2 = {bumper->x + cosf(a1) * ro, bumper->y + sinf(a1) * ro, ground + 0.015f};
+        Vec3 p3 = {bumper->x + cosf(a0) * ro, bumper->y + sinf(a0) * ro, ground + 0.015f};
+        mb_add_quad(mb, p0, p1, p2, p3, (Vec3){0.0f, 0.0f, 1.0f},
+                    0.0f, 0.0f, 1.0f, 1.0f, 0.78f, 0.60f, 0.28f, 4.0f);
+    }
 
     for (ring = 0; ring < RINGS; ++ring) {
         float v0 = (float)ring / (float)RINGS;
@@ -628,42 +896,72 @@ static void mb_add_bumper_mesh(MeshBuilder *mb, const NativeLevel *level,
             Vec3 p10 = {bumper->x + cosf(a1) * r0, bumper->y + sinf(a1) * r0, z0};
             Vec3 p11 = {bumper->x + cosf(a1) * r1, bumper->y + sinf(a1) * r1, z1};
             Vec3 p01 = {bumper->x + cosf(a0) * r1, bumper->y + sinf(a0) * r1, z1};
-            Vec3 n = {
-                cosf(0.5f * (a0 + a1)) * cosf(0.5f * (phi0 + phi1)),
-                sinf(0.5f * (a0 + a1)) * cosf(0.5f * (phi0 + phi1)),
-                sinf(0.5f * (phi0 + phi1)),
-            };
-            mb_add_quad(mb, p00, p10, p11, p01, n, u0, v0, u1, v1, r, g, b, 5.0f);
+            Vec3 n00 = {cosf(a0) * cosf(phi0), sinf(a0) * cosf(phi0), sinf(phi0)};
+            Vec3 n10 = {cosf(a1) * cosf(phi0), sinf(a1) * cosf(phi0), sinf(phi0)};
+            Vec3 n11 = {cosf(a1) * cosf(phi1), sinf(a1) * cosf(phi1), sinf(phi1)};
+            Vec3 n01 = {cosf(a0) * cosf(phi1), sinf(a0) * cosf(phi1), sinf(phi1)};
+            mb_add_smooth_quad(mb, p00, p10, p11, p01, n00, n10, n11, n01,
+                               u0, v0, u1, v1, r, g, b, 5.0f);
         }
     }
 }
 
 static void mb_add_goal_ring(MeshBuilder *mb, const NativeLevel *level)
 {
-    enum { SEGMENTS = 32 };
+    enum { SEGMENTS = 36 };
     float ground = level->goal.z;
-    float r_outer = level->goal_radius * 0.95f;
-    float r_inner = level->goal_radius * 0.76f;
-    float h = 0.06f;
+    float r_outer = level->goal_radius * 0.98f;
+    float r_mid   = level->goal_radius * 0.80f;
+    float r_inner = level->goal_radius * 0.68f;
     int i;
     native_level_height(level, level->goal.x, level->goal.y, &ground, NULL);
     for (i = 0; i < SEGMENTS; ++i) {
         float a0 = (float)i * TAU_F / (float)SEGMENTS;
         float a1 = (float)(i + 1) * TAU_F / (float)SEGMENTS;
-        Vec3 p0 = {level->goal.x + cosf(a0) * r_inner, level->goal.y + sinf(a0) * r_inner, ground + h};
-        Vec3 p1 = {level->goal.x + cosf(a1) * r_inner, level->goal.y + sinf(a1) * r_inner, ground + h};
-        Vec3 p2 = {level->goal.x + cosf(a1) * r_outer, level->goal.y + sinf(a1) * r_outer, ground + h};
-        Vec3 p3 = {level->goal.x + cosf(a0) * r_outer, level->goal.y + sinf(a0) * r_outer, ground + h};
+        Vec3 p0 = {level->goal.x + cosf(a0) * r_mid,   level->goal.y + sinf(a0) * r_mid,   ground + 0.055f};
+        Vec3 p1 = {level->goal.x + cosf(a1) * r_mid,   level->goal.y + sinf(a1) * r_mid,   ground + 0.055f};
+        Vec3 p2 = {level->goal.x + cosf(a1) * r_outer, level->goal.y + sinf(a1) * r_outer, ground + 0.025f};
+        Vec3 p3 = {level->goal.x + cosf(a0) * r_outer, level->goal.y + sinf(a0) * r_outer, ground + 0.025f};
         mb_add_quad(mb, p0, p1, p2, p3, (Vec3){0.0f, 0.0f, 1.0f},
                     (float)i / (float)SEGMENTS, 0.0f, (float)(i + 1) / (float)SEGMENTS, 1.0f,
-                    0.88f, 0.70f, 0.28f, 4.0f);
+                    0.92f, 0.72f, 0.28f, 4.0f);
+        {
+            Vec3 g0 = {level->goal.x + cosf(a0) * r_inner, level->goal.y + sinf(a0) * r_inner, ground + 0.045f};
+            Vec3 g1 = {level->goal.x + cosf(a1) * r_inner, level->goal.y + sinf(a1) * r_inner, ground + 0.045f};
+            mb_add_quad(mb, g0, g1, p1, p0, (Vec3){0.0f, 0.0f, 1.0f},
+                        0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.82f, 0.32f, 9.0f);
+        }
+    }
+}
+
+typedef struct PierPos {
+    float x, y, z_top;
+} PierPos;
+
+static void register_pier(PierPos *piers, size_t *count, size_t max_piers,
+                          float x, float y, float z_top)
+{
+    size_t i;
+    for (i = 0; i < *count; ++i) {
+        if (hypotf(piers[i].x - x, piers[i].y - y) < 2.35f) {
+            if (z_top > piers[i].z_top) {
+                piers[i].z_top = z_top;
+            }
+            return;
+        }
+    }
+    if (*count < max_piers) {
+        piers[*count] = (PierPos){x, y, z_top};
+        (*count)++;
     }
 }
 
 static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
 {
     MeshBuilder mb;
-    size_t i;
+    PierPos piers[256];
+    size_t pier_count = 0;
+    size_t i, j;
     float min_x = 1000.0f, max_x = -1000.0f;
     float min_y = 1000.0f, max_y = -1000.0f;
     float min_z = 1000.0f;
@@ -700,21 +998,12 @@ static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
         if (s->y1 > max_y) max_y = s->y1;
         if (z_low < min_z) min_z = z_low;
     }
-    floor_z = min_z - 14.0f;
+    floor_z = min_z - 11.5f;
 
-    /* 1. Subterranean architectural hall floor beneath the course */
-    {
-        float pad = 160.0f;
-        float x0 = min_x - pad, x1 = max_x + pad;
-        float y0 = min_y - pad, y1 = max_y + pad;
-        mb_add_quad(&mb,
-                    (Vec3){x0, y0, floor_z}, (Vec3){x1, y0, floor_z},
-                    (Vec3){x1, y1, floor_z}, (Vec3){x0, y1, floor_z},
-                    (Vec3){0.0f, 0.0f, 1.0f}, x0, y0, x1, y1,
-                    0.02f, 0.025f, 0.035f, 7.0f);
-    }
+    /* 1. 3D Sunken Classical Courtyard, Coffered Plazas, Causeways & Reflecting Basin */
+    mb_add_sunken_courtyard(&mb, min_x, max_x, min_y, max_y, floor_z);
 
-    /* 2. Subdivided 1.0 x 1.0 world-unit architectural tiles, curb rails, and pillars */
+    /* 2. Subdivided 1.0 x 1.0 architectural stone slabs, inlaid chevrons, curbs & ashlar walls */
     for (i = 0; i < level->surface_count; ++i) {
         const CourseSurface *s = &level->surfaces[i];
         Vec3 n = surface_norm(s);
@@ -735,7 +1024,7 @@ static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
                 Vec3 p01 = {x,  y1, surface_z(s, x,  y1)};
                 mb_add_quad(&mb, p00, p10, p11, p01, n, x, y, x1, y1, r, g, b, mat);
 
-                /* Inlaid brushed-brass chevron on sloped ramps */
+                /* Inlaid Brushed-Brass Speed Chevron on Sloped Ramps */
                 if (sloped && (((int)floorf(x) + (int)floorf(y)) & 1) == 0 &&
                     (x1 - x) > 0.8f && (y1 - y) > 0.8f) {
                     float cx = 0.5f * (x + x1);
@@ -744,39 +1033,61 @@ static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
                     float dy = -s->slope_y;
                     float dlen = hypotf(dx, dy);
                     if (dlen > 0.001f) {
-                        float ux = dx / dlen * 0.22f;
-                        float uy = dy / dlen * 0.22f;
-                        float px = -uy * 0.85f;
-                        float py = ux * 0.85f;
-                        Vec3 tip = {cx + ux, cy + uy, surface_z(s, cx + ux, cy + uy) + 0.012f};
-                        Vec3 back = {cx - ux * 0.35f, cy - uy * 0.35f, surface_z(s, cx - ux * 0.35f, cy - uy * 0.35f) + 0.012f};
-                        Vec3 lw = {cx - ux * 0.45f + px, cy - uy * 0.45f + py, surface_z(s, cx - ux * 0.45f + px, cy - uy * 0.45f + py) + 0.012f};
-                        Vec3 rw = {cx - ux * 0.45f - px, cy - uy * 0.45f - py, surface_z(s, cx - ux * 0.45f - px, cy - uy * 0.45f - py) + 0.012f};
+                        float ux = dx / dlen * 0.25f;
+                        float uy = dy / dlen * 0.25f;
+                        float px = -uy * 0.90f;
+                        float py = ux * 0.90f;
+                        Vec3 tip  = {cx + ux, cy + uy, surface_z(s, cx + ux, cy + uy) + 0.016f};
+                        Vec3 back = {cx - ux * 0.30f, cy - uy * 0.30f, surface_z(s, cx - ux * 0.30f, cy - uy * 0.30f) + 0.016f};
+                        Vec3 lw   = {cx - ux * 0.45f + px, cy - uy * 0.45f + py, surface_z(s, cx - ux * 0.45f + px, cy - uy * 0.45f + py) + 0.012f};
+                        Vec3 rw   = {cx - ux * 0.45f - px, cy - uy * 0.45f - py, surface_z(s, cx - ux * 0.45f - px, cy - uy * 0.45f - py) + 0.012f};
                         mb_add_quad(&mb, lw, tip, rw, back, n, 0.0f, 0.0f, 1.0f, 1.0f,
-                                    0.85f, 0.68f, 0.28f, 8.0f);
+                                    0.92f, 0.72f, 0.28f, 8.0f);
                     }
                 }
             }
         }
 
-        /* Retaining walls & support columns on all 4 sides */
-        mb_add_retaining_wall_and_pillars(&mb, level, i, s, s->x1, s->y0, s->x1, s->y1,
-                                          1.0f, 0.0f, floor_z);
-        mb_add_retaining_wall_and_pillars(&mb, level, i, s, s->x0, s->y1, s->x1, s->y1,
-                                          0.0f, 1.0f, floor_z);
-        mb_add_retaining_wall_and_pillars(&mb, level, i, s, s->x0, s->y0, s->x0, s->y1,
-                                          -1.0f, 0.0f, floor_z);
-        mb_add_retaining_wall_and_pillars(&mb, level, i, s, s->x0, s->y0, s->x1, s->y0,
-                                          0.0f, -1.0f, floor_z);
+        mb_add_retaining_wall(&mb, level, i, s, s->x1, s->y0, s->x1, s->y1,  1.0f,  0.0f);
+        mb_add_retaining_wall(&mb, level, i, s, s->x0, s->y1, s->x1, s->y1,  0.0f,  1.0f);
+        mb_add_retaining_wall(&mb, level, i, s, s->x0, s->y0, s->x0, s->y1, -1.0f,  0.0f);
+        mb_add_retaining_wall(&mb, level, i, s, s->x0, s->y0, s->x1, s->y0,  0.0f, -1.0f);
 
-        /* Raised brushed-brass perimeter curb trim on exterior drop-offs & flush portal thresholds */
-        mb_add_curb_rail(&mb, level, i, s, s->x0, s->y0, s->x1, s->y0, 0.0f, -1.0f);
-        mb_add_curb_rail(&mb, level, i, s, s->x0, s->y1, s->x1, s->y1, 0.0f, 1.0f);
-        mb_add_curb_rail(&mb, level, i, s, s->x0, s->y0, s->x0, s->y1, -1.0f, 0.0f);
-        mb_add_curb_rail(&mb, level, i, s, s->x1, s->y0, s->x1, s->y1, 1.0f, 0.0f);
+        mb_add_curb_rail(&mb, level, i, s, s->x0, s->y0, s->x1, s->y0,  0.0f, -1.0f);
+        mb_add_curb_rail(&mb, level, i, s, s->x0, s->y1, s->x1, s->y1,  0.0f,  1.0f);
+        mb_add_curb_rail(&mb, level, i, s, s->x0, s->y0, s->x0, s->y1, -1.0f,  0.0f);
+        mb_add_curb_rail(&mb, level, i, s, s->x1, s->y0, s->x1, s->y1,  1.0f,  0.0f);
+
+        /* Register deduplicated corner piers inset slightly under each platform */
+        {
+            const float inset = 0.62f;
+            float cx0 = s->x0 + inset, cx1 = s->x1 - inset;
+            float cy0 = s->y0 + inset, cy1 = s->y1 - inset;
+            if (cx1 > cx0 + 0.5f && cy1 > cy0 + 0.5f) {
+                register_pier(piers, &pier_count, 256, cx0, cy0, surface_z(s, cx0, cy0) - 1.95f);
+                register_pier(piers, &pier_count, 256, cx1, cy0, surface_z(s, cx1, cy0) - 1.95f);
+                register_pier(piers, &pier_count, 256, cx1, cy1, surface_z(s, cx1, cy1) - 1.95f);
+                register_pier(piers, &pier_count, 256, cx0, cy1, surface_z(s, cx0, cy1) - 1.95f);
+            }
+        }
     }
 
-    /* 3. Turned-metal & enamel bumpers + brushed-brass goal ring */
+    /* 3. Emit Monumental Classical Piers & Spanning Under-Deck Stone Arches */
+    for (i = 0; i < pier_count; ++i) {
+        mb_add_monumental_pier(&mb, piers[i].x, piers[i].y, piers[i].z_top, floor_z, 0.46f);
+        for (j = i + 1; j < pier_count; ++j) {
+            float dx = fabsf(piers[i].x - piers[j].x);
+            float dy = fabsf(piers[i].y - piers[j].y);
+            if ((dx < 0.45f && dy > 2.3f && dy < 9.5f) ||
+                (dy < 0.45f && dx > 2.3f && dx < 9.5f)) {
+                mb_add_stone_arch(&mb,
+                                  piers[i].x, piers[i].y, piers[i].z_top,
+                                  piers[j].x, piers[j].y, piers[j].z_top,
+                                  floor_z, 0.34f);
+            }
+        }
+    }
+
     for (i = 0; i < level->bumper_count; ++i) {
         mb_add_bumper_mesh(&mb, level, &level->bumpers[i]);
     }
@@ -806,257 +1117,19 @@ static bool build_marble_meshes(HdGpuState *st)
         0, 1, 2, 0, 2, 3,
         4, 6, 5, 4, 7, 6,
         0, 4, 5, 0, 5, 1,
-        2, 6, 7, 2, 7, 3,
-        0, 3, 7, 0, 7, 4,
         1, 5, 6, 1, 6, 2,
+        2, 6, 7, 2, 7, 3,
+        3, 7, 4, 3, 4, 0,
     };
-    enum { S_RINGS = 10, S_SLICES = 20 };
-    CourseVertex sverts[(S_RINGS + 1) * (S_SLICES + 1)];
-    uint16_t sindices[S_RINGS * S_SLICES * 6];
-    uint32_t vc = 0, ic = 0;
-    int r, s;
-
     st->vb_marble_box = upload_gpu_buffer(st->device, SDL_GPU_BUFFERUSAGE_VERTEX,
                                           box_verts, sizeof(box_verts));
     st->ib_marble_box = upload_gpu_buffer(st->device, SDL_GPU_BUFFERUSAGE_INDEX,
                                           box_indices, sizeof(box_indices));
     st->marble_box_index_count = 36;
-
-    for (r = 0; r <= S_RINGS; ++r) {
-        float phi = (float)r * PI_F / (float)S_RINGS;
-        for (s = 0; s <= S_SLICES; ++s) {
-            float theta = (float)s * TAU_F / (float)S_SLICES;
-            float x = sinf(phi) * cosf(theta);
-            float y = sinf(phi) * sinf(theta);
-            float z = cosf(phi);
-            sverts[vc++] = (CourseVertex){x, y, z, x, y, z, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f};
-        }
-    }
-    for (r = 0; r < S_RINGS; ++r) {
-        for (s = 0; s < S_SLICES; ++s) {
-            uint16_t a = (uint16_t)(r * (S_SLICES + 1) + s);
-            uint16_t b = (uint16_t)(a + S_SLICES + 1);
-            sindices[ic++] = a;
-            sindices[ic++] = b;
-            sindices[ic++] = (uint16_t)(b + 1);
-            sindices[ic++] = a;
-            sindices[ic++] = (uint16_t)(b + 1);
-            sindices[ic++] = (uint16_t)(a + 1);
-        }
-    }
-    st->vb_marble_shadow = upload_gpu_buffer(st->device, SDL_GPU_BUFFERUSAGE_VERTEX,
-                                             sverts, sizeof(sverts));
-    st->ib_marble_shadow = upload_gpu_buffer(st->device, SDL_GPU_BUFFERUSAGE_INDEX,
-                                             sindices, sizeof(sindices));
-    st->marble_shadow_index_count = ic;
-    return st->vb_marble_box != NULL && st->ib_marble_box != NULL &&
-           st->vb_marble_shadow != NULL && st->ib_marble_shadow != NULL;
+    return st->vb_marble_box != NULL && st->ib_marble_box != NULL;
 }
 
 /* --- Pipeline & Target Creation --- */
-
-static bool init_gpu_pipelines(HdGpuState *st)
-{
-    SDL_GPUShader *sh_shadow_v = NULL, *sh_shadow_f = NULL;
-    SDL_GPUShader *sh_course_v = NULL, *sh_course_f = NULL;
-    SDL_GPUShader *sh_marble_v = NULL, *sh_marble_f = NULL;
-    SDL_GPUShader *sh_post_v = NULL, *sh_post_f = NULL;
-    SDL_GPUShader *sh_ui_v = NULL, *sh_ui_f = NULL;
-    SDL_GPUSamplerCreateInfo sinfo;
-    bool ok = false;
-
-    SDL_GPUVertexBufferDescription course_vbd = {
-        0, sizeof(CourseVertex), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0
-    };
-    SDL_GPUVertexAttribute course_attrs[4] = {
-        {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 0},
-        {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 12},
-        {2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 24},
-        {3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, 32},
-    };
-
-    SDL_GPUVertexBufferDescription marble_vbd = {
-        0, sizeof(MarbleVertex), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0
-    };
-    SDL_GPUVertexAttribute marble_attrs[1] = {
-        {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 0},
-    };
-
-    SDL_GPUVertexBufferDescription ui_vbd = {
-        0, sizeof(UiVertex), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0
-    };
-    SDL_GPUVertexAttribute ui_attrs[2] = {
-        {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 0},
-        {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, 8},
-    };
-
-    sh_shadow_v = load_spirv_shader(st->device, "shadow.vert", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
-    sh_shadow_f = load_spirv_shader(st->device, "shadow.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0);
-    sh_course_v = load_spirv_shader(st->device, "course.vert", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
-    sh_course_f = load_spirv_shader(st->device, "course.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
-    sh_marble_v = load_spirv_shader(st->device, "marble.vert", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
-    sh_marble_f = load_spirv_shader(st->device, "marble.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 1);
-    sh_post_v   = load_spirv_shader(st->device, "post.vert",   SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
-    sh_post_f   = load_spirv_shader(st->device, "post.frag",   SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
-    sh_ui_v     = load_spirv_shader(st->device, "ui.vert",     SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
-    sh_ui_f     = load_spirv_shader(st->device, "ui.frag",     SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0);
-
-    if (!sh_shadow_v || !sh_shadow_f || !sh_course_v || !sh_course_f ||
-        !sh_marble_v || !sh_marble_f || !sh_post_v || !sh_post_f ||
-        !sh_ui_v || !sh_ui_f) {
-        goto cleanup;
-    }
-
-    /* 1. Shadow Map Pipeline */
-    {
-        SDL_GPUGraphicsPipelineCreateInfo pinfo;
-        memset(&pinfo, 0, sizeof(pinfo));
-        pinfo.vertex_shader = sh_shadow_v;
-        pinfo.fragment_shader = sh_shadow_f;
-        pinfo.vertex_input_state.vertex_buffer_descriptions = &course_vbd;
-        pinfo.vertex_input_state.num_vertex_buffers = 1;
-        pinfo.vertex_input_state.vertex_attributes = course_attrs;
-        pinfo.vertex_input_state.num_vertex_attributes = 4;
-        pinfo.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-        pinfo.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
-        pinfo.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
-        pinfo.rasterizer_state.enable_depth_clip = true;
-        pinfo.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
-        pinfo.depth_stencil_state.enable_depth_test = true;
-        pinfo.depth_stencil_state.enable_depth_write = true;
-        pinfo.target_info.has_depth_stencil_target = true;
-        pinfo.target_info.depth_stencil_format = st->depth_format;
-        st->pipe_shadow = SDL_CreateGPUGraphicsPipeline(st->device, &pinfo);
-    }
-
-    /* 2. Course PBR Pipeline (Linear HDR) */
-    {
-        SDL_GPUColorTargetDescription col_desc;
-        SDL_GPUGraphicsPipelineCreateInfo pinfo;
-        memset(&col_desc, 0, sizeof(col_desc));
-        col_desc.format = st->hdr_format;
-        memset(&pinfo, 0, sizeof(pinfo));
-        pinfo.vertex_shader = sh_course_v;
-        pinfo.fragment_shader = sh_course_f;
-        pinfo.vertex_input_state.vertex_buffer_descriptions = &course_vbd;
-        pinfo.vertex_input_state.num_vertex_buffers = 1;
-        pinfo.vertex_input_state.vertex_attributes = course_attrs;
-        pinfo.vertex_input_state.num_vertex_attributes = 4;
-        pinfo.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-        pinfo.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
-        pinfo.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
-        pinfo.rasterizer_state.enable_depth_clip = true;
-        pinfo.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
-        pinfo.depth_stencil_state.enable_depth_test = true;
-        pinfo.depth_stencil_state.enable_depth_write = true;
-        pinfo.target_info.color_target_descriptions = &col_desc;
-        pinfo.target_info.num_color_targets = 1;
-        pinfo.target_info.has_depth_stencil_target = true;
-        pinfo.target_info.depth_stencil_format = st->depth_format;
-        st->pipe_course = SDL_CreateGPUGraphicsPipeline(st->device, &pinfo);
-    }
-
-    /* 3. Analytic Ray-Sphere Hero Marble Pipeline (Linear HDR + gl_FragDepth) */
-    {
-        SDL_GPUColorTargetDescription col_desc;
-        SDL_GPUGraphicsPipelineCreateInfo pinfo;
-        memset(&col_desc, 0, sizeof(col_desc));
-        col_desc.format = st->hdr_format;
-        memset(&pinfo, 0, sizeof(pinfo));
-        pinfo.vertex_shader = sh_marble_v;
-        pinfo.fragment_shader = sh_marble_f;
-        pinfo.vertex_input_state.vertex_buffer_descriptions = &marble_vbd;
-        pinfo.vertex_input_state.num_vertex_buffers = 1;
-        pinfo.vertex_input_state.vertex_attributes = marble_attrs;
-        pinfo.vertex_input_state.num_vertex_attributes = 1;
-        pinfo.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-        pinfo.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
-        pinfo.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
-        pinfo.rasterizer_state.enable_depth_clip = true;
-        pinfo.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
-        pinfo.depth_stencil_state.enable_depth_test = true;
-        pinfo.depth_stencil_state.enable_depth_write = true;
-        pinfo.target_info.color_target_descriptions = &col_desc;
-        pinfo.target_info.num_color_targets = 1;
-        pinfo.target_info.has_depth_stencil_target = true;
-        pinfo.target_info.depth_stencil_format = st->depth_format;
-        st->pipe_marble = SDL_CreateGPUGraphicsPipeline(st->device, &pinfo);
-    }
-
-    /* 4. Post-Process ACES Tonemap & Highlight Bloom Pipeline */
-    {
-        SDL_GPUColorTargetDescription col_desc;
-        SDL_GPUGraphicsPipelineCreateInfo pinfo;
-        memset(&col_desc, 0, sizeof(col_desc));
-        col_desc.format = st->ldr_format;
-        memset(&pinfo, 0, sizeof(pinfo));
-        pinfo.vertex_shader = sh_post_v;
-        pinfo.fragment_shader = sh_post_f;
-        pinfo.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-        pinfo.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
-        pinfo.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
-        pinfo.target_info.color_target_descriptions = &col_desc;
-        pinfo.target_info.num_color_targets = 1;
-        st->pipe_post = SDL_CreateGPUGraphicsPipeline(st->device, &pinfo);
-    }
-
-    /* 5. Motion-Designed Vector HUD & Overlay Pipeline */
-    {
-        SDL_GPUColorTargetDescription col_desc;
-        SDL_GPUGraphicsPipelineCreateInfo pinfo;
-        memset(&col_desc, 0, sizeof(col_desc));
-        col_desc.format = st->ldr_format;
-        col_desc.blend_state.enable_blend = true;
-        col_desc.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
-        col_desc.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-        col_desc.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
-        col_desc.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-        col_desc.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-        col_desc.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
-        memset(&pinfo, 0, sizeof(pinfo));
-        pinfo.vertex_shader = sh_ui_v;
-        pinfo.fragment_shader = sh_ui_f;
-        pinfo.vertex_input_state.vertex_buffer_descriptions = &ui_vbd;
-        pinfo.vertex_input_state.num_vertex_buffers = 1;
-        pinfo.vertex_input_state.vertex_attributes = ui_attrs;
-        pinfo.vertex_input_state.num_vertex_attributes = 2;
-        pinfo.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-        pinfo.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
-        pinfo.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
-        pinfo.target_info.color_target_descriptions = &col_desc;
-        pinfo.target_info.num_color_targets = 1;
-        st->pipe_ui = SDL_CreateGPUGraphicsPipeline(st->device, &pinfo);
-    }
-
-    memset(&sinfo, 0, sizeof(sinfo));
-    sinfo.min_filter = SDL_GPU_FILTER_LINEAR;
-    sinfo.mag_filter = SDL_GPU_FILTER_LINEAR;
-    sinfo.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
-    sinfo.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-    sinfo.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-    sinfo.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-    st->sampler_linear = SDL_CreateGPUSampler(st->device, &sinfo);
-
-    sinfo.min_filter = SDL_GPU_FILTER_NEAREST;
-    sinfo.mag_filter = SDL_GPU_FILTER_NEAREST;
-    st->sampler_shadow = SDL_CreateGPUSampler(st->device, &sinfo);
-
-    ok = st->pipe_shadow && st->pipe_course && st->pipe_marble &&
-         st->pipe_post && st->pipe_ui && st->sampler_linear && st->sampler_shadow;
-
-cleanup:
-    if (sh_shadow_v) SDL_ReleaseGPUShader(st->device, sh_shadow_v);
-    if (sh_shadow_f) SDL_ReleaseGPUShader(st->device, sh_shadow_f);
-    if (sh_course_v) SDL_ReleaseGPUShader(st->device, sh_course_v);
-    if (sh_course_f) SDL_ReleaseGPUShader(st->device, sh_course_f);
-    if (sh_marble_v) SDL_ReleaseGPUShader(st->device, sh_marble_v);
-    if (sh_marble_f) SDL_ReleaseGPUShader(st->device, sh_marble_f);
-    if (sh_post_v)   SDL_ReleaseGPUShader(st->device, sh_post_v);
-    if (sh_post_f)   SDL_ReleaseGPUShader(st->device, sh_post_f);
-    if (sh_ui_v)     SDL_ReleaseGPUShader(st->device, sh_ui_v);
-    if (sh_ui_f)     SDL_ReleaseGPUShader(st->device, sh_ui_f);
-    return ok;
-}
 
 static void init_hdr_defaults(HdGpuState *st)
 {
@@ -1096,9 +1169,11 @@ static bool rebuild_present_pipelines(HdGpuState *st, SDL_GPUTextureFormat targe
     SDL_GPUVertexBufferDescription ui_vbd = {
         0, sizeof(UiVertex), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0
     };
-    SDL_GPUVertexAttribute ui_attrs[2] = {
+    SDL_GPUVertexAttribute ui_attrs[4] = {
         {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 0},
-        {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, 8},
+        {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 8},
+        {2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, 16},
+        {3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, 32},
     };
     bool ok = false;
 
@@ -1147,7 +1222,7 @@ static bool rebuild_present_pipelines(HdGpuState *st, SDL_GPUTextureFormat targe
         pinfo.vertex_input_state.vertex_buffer_descriptions = &ui_vbd;
         pinfo.vertex_input_state.num_vertex_buffers = 1;
         pinfo.vertex_input_state.vertex_attributes = ui_attrs;
-        pinfo.vertex_input_state.num_vertex_attributes = 2;
+        pinfo.vertex_input_state.num_vertex_attributes = 4;
         pinfo.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
         pinfo.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
         pinfo.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
@@ -1166,6 +1241,149 @@ cleanup:
     return ok;
 }
 
+static bool init_gpu_pipelines(HdGpuState *st)
+{
+    SDL_GPUShader *sh_shadow_v = NULL, *sh_shadow_f = NULL;
+    SDL_GPUShader *sh_course_v = NULL, *sh_course_f = NULL;
+    SDL_GPUShader *sh_marble_v = NULL, *sh_marble_f = NULL;
+    SDL_GPUSamplerCreateInfo sinfo;
+    bool ok = false;
+
+    SDL_GPUVertexBufferDescription course_vbd = {
+        0, sizeof(CourseVertex), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0
+    };
+    SDL_GPUVertexAttribute course_attrs[4] = {
+        {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 0},
+        {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 12},
+        {2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 24},
+        {3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, 32},
+    };
+
+    SDL_GPUVertexBufferDescription marble_vbd = {
+        0, sizeof(MarbleVertex), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0
+    };
+    SDL_GPUVertexAttribute marble_attrs[1] = {
+        {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 0},
+    };
+
+    sh_shadow_v = load_spirv_shader(st->device, "shadow.vert", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
+    sh_shadow_f = load_spirv_shader(st->device, "shadow.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0);
+    sh_course_v = load_spirv_shader(st->device, "course.vert", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
+    sh_course_f = load_spirv_shader(st->device, "course.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+    sh_marble_v = load_spirv_shader(st->device, "marble.vert", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
+    sh_marble_f = load_spirv_shader(st->device, "marble.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 1);
+
+    if (!sh_shadow_v || !sh_shadow_f || !sh_course_v || !sh_course_f ||
+        !sh_marble_v || !sh_marble_f) {
+        goto cleanup;
+    }
+
+    /* 1. Shadow Depth Pipeline */
+    {
+        SDL_GPUGraphicsPipelineCreateInfo pinfo;
+        memset(&pinfo, 0, sizeof(pinfo));
+        pinfo.vertex_shader = sh_shadow_v;
+        pinfo.fragment_shader = sh_shadow_f;
+        pinfo.vertex_input_state.vertex_buffer_descriptions = &course_vbd;
+        pinfo.vertex_input_state.num_vertex_buffers = 1;
+        pinfo.vertex_input_state.vertex_attributes = course_attrs;
+        pinfo.vertex_input_state.num_vertex_attributes = 4;
+        pinfo.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        pinfo.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+        pinfo.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+        pinfo.rasterizer_state.enable_depth_clip = true;
+        pinfo.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
+        pinfo.depth_stencil_state.enable_depth_test = true;
+        pinfo.depth_stencil_state.enable_depth_write = true;
+        pinfo.target_info.has_depth_stencil_target = true;
+        pinfo.target_info.depth_stencil_format = st->depth_format;
+        st->pipe_shadow = SDL_CreateGPUGraphicsPipeline(st->device, &pinfo);
+    }
+
+    /* 2. Course Linear HDR PBR Pipeline */
+    {
+        SDL_GPUColorTargetDescription col_desc;
+        SDL_GPUGraphicsPipelineCreateInfo pinfo;
+        memset(&col_desc, 0, sizeof(col_desc));
+        col_desc.format = st->hdr_format;
+        memset(&pinfo, 0, sizeof(pinfo));
+        pinfo.vertex_shader = sh_course_v;
+        pinfo.fragment_shader = sh_course_f;
+        pinfo.vertex_input_state.vertex_buffer_descriptions = &course_vbd;
+        pinfo.vertex_input_state.num_vertex_buffers = 1;
+        pinfo.vertex_input_state.vertex_attributes = course_attrs;
+        pinfo.vertex_input_state.num_vertex_attributes = 4;
+        pinfo.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        pinfo.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+        pinfo.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+        pinfo.rasterizer_state.enable_depth_clip = true;
+        pinfo.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
+        pinfo.depth_stencil_state.enable_depth_test = true;
+        pinfo.depth_stencil_state.enable_depth_write = true;
+        pinfo.target_info.color_target_descriptions = &col_desc;
+        pinfo.target_info.num_color_targets = 1;
+        pinfo.target_info.has_depth_stencil_target = true;
+        pinfo.target_info.depth_stencil_format = st->depth_format;
+        st->pipe_course = SDL_CreateGPUGraphicsPipeline(st->device, &pinfo);
+    }
+
+    /* 3. Analytic Ray-Sphere Hero Marble Pipeline */
+    {
+        SDL_GPUColorTargetDescription col_desc;
+        SDL_GPUGraphicsPipelineCreateInfo pinfo;
+        memset(&col_desc, 0, sizeof(col_desc));
+        col_desc.format = st->hdr_format;
+        memset(&pinfo, 0, sizeof(pinfo));
+        pinfo.vertex_shader = sh_marble_v;
+        pinfo.fragment_shader = sh_marble_f;
+        pinfo.vertex_input_state.vertex_buffer_descriptions = &marble_vbd;
+        pinfo.vertex_input_state.num_vertex_buffers = 1;
+        pinfo.vertex_input_state.vertex_attributes = marble_attrs;
+        pinfo.vertex_input_state.num_vertex_attributes = 1;
+        pinfo.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        pinfo.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+        pinfo.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+        pinfo.rasterizer_state.enable_depth_clip = true;
+        pinfo.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
+        pinfo.depth_stencil_state.enable_depth_test = true;
+        pinfo.depth_stencil_state.enable_depth_write = true;
+        pinfo.target_info.color_target_descriptions = &col_desc;
+        pinfo.target_info.num_color_targets = 1;
+        pinfo.target_info.has_depth_stencil_target = true;
+        pinfo.target_info.depth_stencil_format = st->depth_format;
+        st->pipe_marble = SDL_CreateGPUGraphicsPipeline(st->device, &pinfo);
+    }
+
+    if (!rebuild_present_pipelines(st, st->ldr_format)) {
+        goto cleanup;
+    }
+
+    memset(&sinfo, 0, sizeof(sinfo));
+    sinfo.min_filter = SDL_GPU_FILTER_LINEAR;
+    sinfo.mag_filter = SDL_GPU_FILTER_LINEAR;
+    sinfo.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+    sinfo.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    sinfo.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    sinfo.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    st->sampler_linear = SDL_CreateGPUSampler(st->device, &sinfo);
+
+    sinfo.min_filter = SDL_GPU_FILTER_NEAREST;
+    sinfo.mag_filter = SDL_GPU_FILTER_NEAREST;
+    st->sampler_shadow = SDL_CreateGPUSampler(st->device, &sinfo);
+
+    ok = st->pipe_shadow && st->pipe_course && st->pipe_marble &&
+         st->pipe_post && st->pipe_ui && st->sampler_linear && st->sampler_shadow;
+
+cleanup:
+    if (sh_shadow_v) SDL_ReleaseGPUShader(st->device, sh_shadow_v);
+    if (sh_shadow_f) SDL_ReleaseGPUShader(st->device, sh_shadow_f);
+    if (sh_course_v) SDL_ReleaseGPUShader(st->device, sh_course_v);
+    if (sh_course_f) SDL_ReleaseGPUShader(st->device, sh_course_f);
+    if (sh_marble_v) SDL_ReleaseGPUShader(st->device, sh_marble_v);
+    if (sh_marble_f) SDL_ReleaseGPUShader(st->device, sh_marble_f);
+    return ok;
+}
+
 static bool ensure_gpu_device(HdPreset preset, SDL_GPUTextureFormat ldr_format)
 {
     SDL_GPUBufferCreateInfo ui_binfo;
@@ -1176,7 +1394,27 @@ static bool ensure_gpu_device(HdPreset preset, SDL_GPUTextureFormat ldr_format)
     float prev_pw     = g_gpu.paper_white_nits;
 
     if (g_gpu.device != NULL) {
-        return true;
+        uint32_t new_shadow = (preset == HD_PRESET_HIGH) ? 4096u :
+                              (preset == HD_PRESET_LOW)  ? 1024u : 2048u;
+        g_gpu.preset = preset;
+        if (new_shadow != g_gpu.shadow_size) {
+            SDL_GPUTextureCreateInfo tinfo;
+            if (g_gpu.tex_shadow) {
+                SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.tex_shadow);
+            }
+            g_gpu.shadow_size = new_shadow;
+            memset(&tinfo, 0, sizeof(tinfo));
+            tinfo.type = SDL_GPU_TEXTURETYPE_2D;
+            tinfo.format = g_gpu.depth_format;
+            tinfo.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET |
+                          SDL_GPU_TEXTUREUSAGE_SAMPLER;
+            tinfo.width = g_gpu.shadow_size;
+            tinfo.height = g_gpu.shadow_size;
+            tinfo.layer_count_or_depth = 1;
+            tinfo.num_levels = 1;
+            g_gpu.tex_shadow = SDL_CreateGPUTexture(g_gpu.device, &tinfo);
+        }
+        return g_gpu.tex_shadow != NULL;
     }
     memset(&g_gpu, 0, sizeof(g_gpu));
     if (prev_hdr_set) {
@@ -1191,14 +1429,12 @@ static bool ensure_gpu_device(HdPreset preset, SDL_GPUTextureFormat ldr_format)
     g_gpu.preset = preset;
     g_gpu.ldr_format = ldr_format;
 
-    /* Create Vulkan SDL_GPUDevice (no OpenGL fallback per BC-250 spec) */
     g_gpu.device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, "vulkan");
     if (g_gpu.device == NULL) {
         fprintf(stderr, "SDL_CreateGPUDevice(vulkan) failed: %s\n", SDL_GetError());
         return false;
     }
 
-    /* Capability checks via SDL_GPUTextureSupportsFormat */
     if (SDL_GPUTextureSupportsFormat(g_gpu.device,
                                      SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
                                      SDL_GPU_TEXTURETYPE_2D,
@@ -1219,8 +1455,9 @@ static bool ensure_gpu_device(HdPreset preset, SDL_GPUTextureFormat ldr_format)
         g_gpu.depth_format = SDL_GPU_TEXTUREFORMAT_D24_UNORM;
     }
 
-    g_gpu.shadow_size = (preset == HD_PRESET_HIGH) ? 2048u :
-                        (preset == HD_PRESET_LOW)  ? 512u  : 1024u;
+    /* High-precision directional shadow map (2048 default, 4096 high, 1024 low) */
+    g_gpu.shadow_size = (preset == HD_PRESET_HIGH) ? 4096u :
+                        (preset == HD_PRESET_LOW)  ? 1024u : 2048u;
 
     {
         SDL_GPUTextureCreateInfo tinfo;
@@ -1260,8 +1497,7 @@ static bool ensure_gpu_device(HdPreset preset, SDL_GPUTextureFormat ldr_format)
 static bool ensure_render_targets(HdGpuState *st, int width, int height, bool need_ldr)
 {
     uint32_t needed_bytes;
-    int max_internal_h = (st->preset == HD_PRESET_LOW) ? 720 :
-                         (st->preset == HD_PRESET_DEFAULT) ? 1080 : 4320;
+    int max_internal_h = (st->preset == HD_PRESET_LOW) ? 1080 : 2160;
     int internal_w = width;
     int internal_h = height;
 
@@ -1327,104 +1563,186 @@ static bool ensure_render_targets(HdGpuState *st, int width, int height, bool ne
            (!need_ldr || (st->tex_ldr != NULL && st->readback_tb != NULL));
 }
 
-/* --- GPU Vector HUD Builder --- */
+/* --- Anti-Aliased SDF Glassmorphic HUD & Smooth Vector Typography --- */
 
 typedef struct UiBatch {
     UiVertex *verts;
     uint32_t count;
 } UiBatch;
 
-static void ui_rect(UiBatch *b, float x, float y, float w, float h,
-                    float r, float g, float bl, float a)
+static void ui_emit_quad(UiBatch *b,
+                         float x0, float y0, float u0, float v0,
+                         float x1, float y1, float u1, float v1,
+                         float x2, float y2, float u2, float v2,
+                         float x3, float y3, float u3, float v3,
+                         float r, float g, float bl, float a,
+                         float px, float py, float pz, float pw)
 {
     if (b->count + 6 > MAX_UI_VERTS) return;
-    b->verts[b->count++] = (UiVertex){x,     y,     r, g, bl, a};
-    b->verts[b->count++] = (UiVertex){x + w, y,     r, g, bl, a};
-    b->verts[b->count++] = (UiVertex){x + w, y + h, r, g, bl, a};
-    b->verts[b->count++] = (UiVertex){x,     y,     r, g, bl, a};
-    b->verts[b->count++] = (UiVertex){x + w, y + h, r, g, bl, a};
-    b->verts[b->count++] = (UiVertex){x,     y + h, r, g, bl, a};
+    b->verts[b->count++] = (UiVertex){x0, y0, u0, v0, r, g, bl, a, px, py, pz, pw};
+    b->verts[b->count++] = (UiVertex){x1, y1, u1, v1, r, g, bl, a, px, py, pz, pw};
+    b->verts[b->count++] = (UiVertex){x2, y2, u2, v2, r, g, bl, a, px, py, pz, pw};
+    b->verts[b->count++] = (UiVertex){x0, y0, u0, v0, r, g, bl, a, px, py, pz, pw};
+    b->verts[b->count++] = (UiVertex){x2, y2, u2, v2, r, g, bl, a, px, py, pz, pw};
+    b->verts[b->count++] = (UiVertex){x3, y3, u3, v3, r, g, bl, a, px, py, pz, pw};
 }
 
-static const uint8_t *ui_glyph(char c)
+static void ui_glass_panel(UiBatch *b, float x, float y, float w, float h, float radius,
+                           float r, float g, float bl, float a)
 {
-    static const uint8_t G_SPACE[7] = {0, 0, 0, 0, 0, 0, 0};
-    static const uint8_t G_DASH[7]  = {0, 0, 0, 14, 0, 0, 0};
-    static const uint8_t G_DOT[7]   = {0, 0, 0, 0, 0, 6, 6};
-    static const uint8_t G_COLON[7] = {0, 6, 6, 0, 6, 6, 0};
-    static const uint8_t G_SLASH[7] = {1, 2, 4, 4, 8, 16, 0};
-    static const uint8_t G_BANG[7]  = {4, 4, 4, 4, 4, 0, 4};
-    static const uint8_t G_PCT[7]   = {25, 26, 4, 4, 8, 11, 19};
-    static const uint8_t G_DIGITS[10][7] = {
-        {14, 17, 19, 21, 25, 17, 14}, {4, 12, 4, 4, 4, 4, 14},
-        {14, 17, 1, 6, 8, 16, 31},    {30, 1, 1, 14, 1, 1, 30},
-        {2, 6, 10, 18, 31, 2, 2},     {31, 16, 30, 1, 1, 17, 14},
-        {14, 16, 30, 17, 17, 17, 14}, {31, 1, 2, 4, 8, 8, 8},
-        {14, 17, 17, 14, 17, 17, 14}, {14, 17, 17, 15, 1, 1, 14},
-    };
-    static const uint8_t G_ALPHA[26][7] = {
-        {14, 17, 17, 31, 17, 17, 17}, {30, 17, 17, 30, 17, 17, 30},
-        {14, 17, 16, 16, 16, 17, 14}, {30, 17, 17, 17, 17, 17, 30},
-        {31, 16, 16, 30, 16, 16, 31}, {31, 16, 16, 30, 16, 16, 16},
-        {14, 17, 16, 23, 17, 17, 14}, {17, 17, 17, 31, 17, 17, 17},
-        {14, 4, 4, 4, 4, 4, 14},      {7, 2, 2, 2, 2, 18, 12},
-        {17, 18, 20, 24, 20, 18, 17}, {16, 16, 16, 16, 16, 16, 31},
-        {17, 27, 21, 21, 17, 17, 17}, {17, 25, 21, 19, 17, 17, 17},
-        {14, 17, 17, 17, 17, 17, 14}, {30, 17, 17, 30, 16, 16, 16},
-        {14, 17, 17, 17, 21, 18, 13}, {30, 17, 17, 30, 20, 18, 17},
-        {15, 16, 16, 14, 1, 1, 30},   {31, 4, 4, 4, 4, 4, 4},
-        {17, 17, 17, 17, 17, 17, 14}, {17, 17, 17, 17, 17, 10, 4},
-        {17, 17, 17, 21, 21, 27, 17}, {17, 17, 10, 4, 10, 17, 17},
-        {17, 17, 10, 4, 4, 4, 4},     {31, 1, 2, 4, 8, 16, 31},
-    };
-    if (c >= '0' && c <= '9') return G_DIGITS[c - '0'];
-    if (c >= 'A' && c <= 'Z') return G_ALPHA[c - 'A'];
-    if (c >= 'a' && c <= 'z') return G_ALPHA[c - 'a'];
-    switch (c) {
-    case '-': return G_DASH;
-    case '.': return G_DOT;
-    case ':': return G_COLON;
-    case '/': return G_SLASH;
-    case '!': return G_BANG;
-    case '%': return G_PCT;
-    default:  return G_SPACE;
-    }
+    float hw = w * 0.5f;
+    float hh = h * 0.5f;
+    float pad = 2.5f;
+    ui_emit_quad(b,
+                 x - pad,     y - pad,     -hw - pad, -hh - pad,
+                 x + w + pad, y - pad,      hw + pad, -hh - pad,
+                 x + w + pad, y + h + pad,  hw + pad,  hh + pad,
+                 x - pad,     y + h + pad, -hw - pad,  hh + pad,
+                 r, g, bl, a, hw, hh, radius, 0.0f);
 }
 
-static void ui_text(UiBatch *b, float x, float y, float ps, const char *text,
+static void ui_pill_bar(UiBatch *b, float x, float y, float w, float h,
+                        float r, float g, float bl, float a)
+{
+    float hw;
+    float hh = h * 0.5f;
+    float pad = 1.5f;
+    if (w < 1.0f) return;
+    hw = w * 0.5f;
+    ui_emit_quad(b,
+                 x - pad,     y - pad,     -hw - pad, -hh - pad,
+                 x + w + pad, y - pad,      hw + pad, -hh - pad,
+                 x + w + pad, y + h + pad,  hw + pad,  hh + pad,
+                 x - pad,     y + h + pad, -hw - pad,  hh + pad,
+                 r, g, bl, a, hw, hh, fminf(hw, hh), 2.0f);
+}
+
+static void ui_arc_gauge(UiBatch *b, float cx, float cy, float rad, float thick,
+                         float progress, float r, float g, float bl, float a)
+{
+    float ext = rad + thick + 2.5f;
+    ui_emit_quad(b,
+                 cx - ext, cy - ext, -ext, -ext,
+                 cx + ext, cy - ext,  ext, -ext,
+                 cx + ext, cy + ext,  ext,  ext,
+                 cx - ext, cy + ext, -ext,  ext,
+                 r, g, bl, a, rad, thick, clamp_f(progress, 0.0f, 1.0f), 3.0f);
+}
+
+static void ui_stroke(UiBatch *b, float x0, float y0, float x1, float y1,
+                      float radius, float r, float g, float bl, float a)
+{
+    float dx = x1 - x0;
+    float dy = y1 - y0;
+    float len = hypotf(dx, dy);
+    float ux = (len > 0.001f) ? (dx / len) : 1.0f;
+    float uy = (len > 0.001f) ? (dy / len) : 0.0f;
+    float nx = -uy;
+    float ny = ux;
+    float pad = radius + 1.4f;
+
+    float sx0 = x0 - ux * pad;
+    float sy0 = y0 - uy * pad;
+    float sx1 = x1 + ux * pad;
+    float sy1 = y1 + uy * pad;
+
+    ui_emit_quad(b,
+                 sx0 - nx * pad, sy0 - ny * pad, -pad,       -pad,
+                 sx1 - nx * pad, sy1 - ny * pad,  len + pad, -pad,
+                 sx1 + nx * pad, sy1 + ny * pad,  len + pad,  pad,
+                 sx0 + nx * pad, sy0 + ny * pad, -pad,        pad,
+                 r, g, bl, a, len, radius, 0.0f, 1.0f);
+}
+
+/*
+ * Smooth Anti-Aliased Vector Stroke Font:
+ * Coordinates on a normalized 4x6 grid:
+ *   0=(0,0)  1=(2,0)  2=(4,0)
+ *   3=(0,3)  4=(2,3)  5=(4,3)
+ *   6=(0,6)  7=(2,6)  8=(4,6)
+ */
+typedef struct GlyphStroke {
+    uint8_t a, b;
+} GlyphStroke;
+
+static int glyph_strokes(char c, GlyphStroke out[8])
+{
+    #define S(p0, p1) (GlyphStroke){p0, p1}
+    if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+    switch (c) {
+    case '0': out[0]=S(0,2); out[1]=S(2,8); out[2]=S(8,6); out[3]=S(6,0); out[4]=S(2,6); return 5;
+    case '1': out[0]=S(3,1); out[1]=S(1,7); out[2]=S(6,8); return 3;
+    case '2': out[0]=S(0,2); out[1]=S(2,5); out[2]=S(5,3); out[3]=S(3,6); out[4]=S(6,8); return 5;
+    case '3': out[0]=S(0,2); out[1]=S(2,8); out[2]=S(8,6); out[3]=S(4,5); return 4;
+    case '4': out[0]=S(0,3); out[1]=S(3,5); out[2]=S(2,8); return 3;
+    case '5': out[0]=S(2,0); out[1]=S(0,3); out[2]=S(3,5); out[3]=S(5,8); out[4]=S(8,6); return 5;
+    case '6': out[0]=S(2,0); out[1]=S(0,6); out[2]=S(6,8); out[3]=S(8,5); out[4]=S(5,3); return 5;
+    case '7': out[0]=S(0,2); out[1]=S(2,7); return 2;
+    case '8': out[0]=S(0,2); out[1]=S(2,8); out[2]=S(8,6); out[3]=S(6,0); out[4]=S(3,5); return 5;
+    case '9': out[0]=S(5,3); out[1]=S(3,0); out[2]=S(0,2); out[3]=S(2,8); out[4]=S(8,6); return 5;
+    case 'A': out[0]=S(6,3); out[1]=S(3,1); out[2]=S(1,5); out[3]=S(5,8); out[4]=S(3,5); return 5;
+    case 'B': out[0]=S(0,6); out[1]=S(0,2); out[2]=S(2,5); out[3]=S(3,5); out[4]=S(5,8); out[5]=S(8,6); return 6;
+    case 'C': out[0]=S(2,0); out[1]=S(0,6); out[2]=S(6,8); return 3;
+    case 'D': out[0]=S(0,6); out[1]=S(0,1); out[2]=S(1,5); out[3]=S(5,7); out[4]=S(7,6); return 5;
+    case 'E': out[0]=S(2,0); out[1]=S(0,6); out[2]=S(6,8); out[3]=S(3,4); return 4;
+    case 'F': out[0]=S(2,0); out[1]=S(0,6); out[2]=S(3,4); return 3;
+    case 'G': out[0]=S(2,0); out[1]=S(0,6); out[2]=S(6,8); out[3]=S(8,5); out[4]=S(5,4); return 5;
+    case 'H': out[0]=S(0,6); out[1]=S(2,8); out[2]=S(3,5); return 3;
+    case 'I': out[0]=S(0,2); out[1]=S(1,7); out[2]=S(6,8); return 3;
+    case 'J': out[0]=S(2,8); out[1]=S(8,6); out[2]=S(6,3); return 3;
+    case 'K': out[0]=S(0,6); out[1]=S(2,3); out[2]=S(3,8); return 3;
+    case 'L': out[0]=S(0,6); out[1]=S(6,8); return 2;
+    case 'M': out[0]=S(6,0); out[1]=S(0,4); out[2]=S(4,2); out[3]=S(2,8); return 4;
+    case 'N': out[0]=S(6,0); out[1]=S(0,8); out[2]=S(8,2); return 3;
+    case 'O': out[0]=S(0,2); out[1]=S(2,8); out[2]=S(8,6); out[3]=S(6,0); return 4;
+    case 'P': out[0]=S(6,0); out[1]=S(0,2); out[2]=S(2,5); out[3]=S(5,3); return 4;
+    case 'Q': out[0]=S(0,2); out[1]=S(2,8); out[2]=S(8,6); out[3]=S(6,0); out[4]=S(4,8); return 5;
+    case 'R': out[0]=S(6,0); out[1]=S(0,2); out[2]=S(2,5); out[3]=S(5,3); out[4]=S(4,8); return 5;
+    case 'S': out[0]=S(2,0); out[1]=S(0,3); out[2]=S(3,5); out[3]=S(5,8); out[4]=S(8,6); return 5;
+    case 'T': out[0]=S(0,2); out[1]=S(1,7); return 2;
+    case 'U': out[0]=S(0,6); out[1]=S(6,8); out[2]=S(8,2); return 3;
+    case 'V': out[0]=S(0,7); out[1]=S(7,2); return 2;
+    case 'W': out[0]=S(0,6); out[1]=S(6,4); out[2]=S(4,8); out[3]=S(8,2); return 4;
+    case 'X': out[0]=S(0,8); out[1]=S(2,6); return 2;
+    case 'Y': out[0]=S(0,4); out[1]=S(2,4); out[2]=S(4,7); return 3;
+    case 'Z': out[0]=S(0,2); out[1]=S(2,6); out[2]=S(6,8); return 3;
+    case '-': out[0]=S(3,5); return 1;
+    case '/': out[0]=S(6,2); return 1;
+    case '%': out[0]=S(6,2); out[1]=S(0,0); out[2]=S(8,8); return 3;
+    case '.': out[0]=S(7,7); return 1;
+    case ':': out[0]=S(1,1); out[1]=S(7,7); return 2;
+    case '!': out[0]=S(1,4); out[1]=S(7,7); return 2;
+    default: return 0;
+    }
+    #undef S
+}
+
+static void ui_text(UiBatch *b, float x, float y, float scale, const char *text,
                     float r, float g, float bl, float a)
 {
+    static const float GX[9] = {0.0f, 2.0f, 4.0f, 0.0f, 2.0f, 4.0f, 0.0f, 2.0f, 4.0f};
+    static const float GY[9] = {0.0f, 0.0f, 0.0f, 3.0f, 3.0f, 3.0f, 6.0f, 6.0f, 6.0f};
     size_t i;
-    float adv = floorf(ps * 6.0f + 0.5f);
-    x = floorf(x);
-    y = floorf(y);
+    float adv = scale * 6.0f;
+    float rad = fmaxf(0.85f, scale * 0.58f);
+
     for (i = 0; text[i] != '\0'; ++i) {
-        const uint8_t *rows = ui_glyph(text[i]);
+        GlyphStroke strokes[8];
+        int count = glyph_strokes(text[i], strokes);
         float cx = x + (float)i * adv;
-        int row, col;
-        for (row = 0; row < 7; ++row) {
-            uint8_t bits = rows[row];
-            if (bits == 0) continue;
-            for (col = 0; col < 5; ++col) {
-                if ((bits & (1u << (4 - col))) != 0) {
-                    ui_rect(b, cx + (float)col * ps + 1.5f, y + (float)row * ps + 1.5f,
-                            ps + 0.8f, ps + 0.8f, 0.02f, 0.02f, 0.03f, a * 0.78f);
-                    ui_rect(b, cx + (float)col * ps, y + (float)row * ps,
-                            ps + 0.8f, ps + 0.8f, r, g, bl, a);
-                }
-            }
+        int k;
+        for (k = 0; k < count; ++k) {
+            float x0 = cx + GX[strokes[k].a] * scale;
+            float y0 = y  + GY[strokes[k].a] * scale;
+            float x1 = cx + GX[strokes[k].b] * scale;
+            float y1 = y  + GY[strokes[k].b] * scale;
+            /* Soft drop shadow + anti-aliased vector capsule stroke */
+            ui_stroke(b, x0 + scale * 0.35f, y0 + scale * 0.45f,
+                         x1 + scale * 0.35f, y1 + scale * 0.45f,
+                         rad * 1.1f, 0.01f, 0.015f, 0.025f, a * 0.68f);
+            ui_stroke(b, x0, y0, x1, y1, rad, r, g, bl, a);
         }
     }
-}
-
-static void ui_panel(UiBatch *b, float x, float y, float w, float h,
-                     float br, float bg, float bb, float a)
-{
-    ui_rect(b, x, y, w, h, 0.055f, 0.062f, 0.078f, 0.86f * a);
-    ui_rect(b, x, y, w, 2.0f, br, bg, bb, 0.92f * a);
-    ui_rect(b, x, y + h - 1.5f, w, 1.5f, br * 0.6f, bg * 0.6f, bb * 0.6f, 0.75f * a);
-    ui_rect(b, x, y, 2.0f, h, br * 0.8f, bg * 0.8f, bb * 0.8f, 0.85f * a);
-    ui_rect(b, x + w - 2.0f, y, 2.0f, h, br * 0.8f, bg * 0.8f, bb * 0.8f, 0.85f * a);
 }
 
 static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
@@ -1433,11 +1751,11 @@ static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
     UiBatch b;
     char buf[128];
     float s = clamp_f((float)height / 1080.0f, 0.65f, 2.5f);
-    float margin = 22.0f * s;
-    float panel_h = 62.0f * s;
-    float left_w = 340.0f * s;
-    float center_w = 236.0f * s;
-    float right_w = 330.0f * s;
+    float margin = 24.0f * s;
+    float panel_h = 72.0f * s;
+    float left_w = 368.0f * s;
+    float center_w = 276.0f * s;
+    float right_w = 356.0f * s;
     float center_x = (float)width * 0.5f - center_w * 0.5f;
     float right_x = (float)width - margin - right_w;
     float speed = hypotf(view->marble_velocity.x, view->marble_velocity.y);
@@ -1454,80 +1772,88 @@ static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
                            0.0f, 1.0f);
     }
 
-    /* Left Architectural Plaque: Course Name & Progress */
-    ui_panel(&b, margin, margin, left_w, panel_h, 0.78f, 0.66f, 0.42f, 1.0f);
-    ui_text(&b, margin + 16.0f * s, margin + 12.0f * s, 2.4f * s, view->level->name,
-            0.94f, 0.91f, 0.85f, 1.0f);
-    snprintf(buf, sizeof(buf), "PROGRESS %3d%%", (int)(progress * 100.0f + 0.5f));
-    ui_text(&b, margin + 16.0f * s, margin + 39.0f * s, 1.6f * s, buf,
-            0.78f, 0.75f, 0.68f, 0.92f);
-    ui_rect(&b, margin + 162.0f * s, margin + 41.0f * s, 158.0f * s, 8.0f * s, 0.14f, 0.16f, 0.20f, 0.9f);
-    ui_rect(&b, margin + 162.0f * s, margin + 41.0f * s, 158.0f * s * progress, 8.0f * s, 0.85f, 0.68f, 0.32f, 1.0f);
+    /* Left Glassmorphic Capsule: Course Name & Progress Pill */
+    ui_glass_panel(&b, margin, margin, left_w, panel_h, 16.0f * s, 0.88f, 0.70f, 0.34f, 0.95f);
+    ui_text(&b, margin + 22.0f * s, margin + 15.0f * s, 2.4f * s, view->level->name,
+            0.98f, 0.95f, 0.88f, 1.0f);
+    snprintf(buf, sizeof(buf), "STAGE %3d%%", (int)(progress * 100.0f + 0.5f));
+    ui_text(&b, margin + 22.0f * s, margin + 44.0f * s, 1.65f * s, buf,
+            0.78f, 0.82f, 0.88f, 0.92f);
+    ui_pill_bar(&b, margin + 156.0f * s, margin + 46.0f * s, 188.0f * s, 9.0f * s,
+                0.14f, 0.17f, 0.22f, 0.92f);
+    ui_pill_bar(&b, margin + 156.0f * s, margin + 46.0f * s, fmaxf(10.0f * s, 188.0f * s * progress), 9.0f * s,
+                0.95f, 0.72f, 0.26f, 1.0f);
 
-    /* Center Architectural Plaque: Chronometer */
-    ui_panel(&b, center_x, margin, center_w, panel_h,
-             time_ratio < 0.22f ? 0.92f : 0.84f,
-             time_ratio < 0.22f ? 0.32f : 0.68f,
-             time_ratio < 0.22f ? 0.32f : 0.34f, 1.0f);
-    ui_text(&b, center_x + 18.0f * s, margin + 15.0f * s, 1.9f * s, "TIME",
-            0.80f, 0.78f, 0.72f, 0.90f);
+    /* Center Glassmorphic Capsule: Circular Chronometer Gauge + Digital Readout */
+    ui_glass_panel(&b, center_x, margin, center_w, panel_h, 18.0f * s,
+                   time_ratio < 0.22f ? 0.96f : 0.90f,
+                   time_ratio < 0.22f ? 0.32f : 0.72f,
+                   time_ratio < 0.22f ? 0.32f : 0.30f, 0.96f);
+    ui_arc_gauge(&b, center_x + 38.0f * s, margin + 36.0f * s, 20.0f * s, 3.6f * s, time_ratio,
+                 time_ratio < 0.22f ? 0.98f : 0.95f,
+                 time_ratio < 0.22f ? 0.32f : 0.76f,
+                 0.28f, 1.0f);
+    ui_text(&b, center_x + 72.0f * s, margin + 14.0f * s, 1.55f * s, "CHRONO",
+            0.76f, 0.80f, 0.86f, 0.88f);
     snprintf(buf, sizeof(buf), "%05.1f", view->time_remaining);
-    ui_text(&b, center_x + 84.0f * s, margin + 10.0f * s, 3.3f * s, buf,
-            0.98f, time_ratio < 0.22f ? 0.42f : 0.86f, time_ratio < 0.22f ? 0.42f : 0.52f, 1.0f);
-    ui_rect(&b, center_x + 18.0f * s, margin + 46.0f * s, center_w - 36.0f * s, 6.0f * s, 0.14f, 0.15f, 0.18f, 0.9f);
-    ui_rect(&b, center_x + 18.0f * s, margin + 46.0f * s, (center_w - 36.0f * s) * time_ratio, 6.0f * s,
-            0.90f, time_ratio < 0.22f ? 0.32f : 0.72f, 0.32f, 1.0f);
+    ui_text(&b, center_x + 72.0f * s, margin + 33.0f * s, 3.4f * s, buf,
+            0.99f, time_ratio < 0.22f ? 0.42f : 0.90f, time_ratio < 0.22f ? 0.42f : 0.52f, 1.0f);
 
-    /* Right Architectural Plaque: Velocity, Falls & Frame-Time Telemetry */
-    ui_panel(&b, right_x, margin, right_w, panel_h, 0.58f, 0.72f, 0.78f, 1.0f);
-    snprintf(buf, sizeof(buf), "SPEED %4.1f  FALLS %u", speed, view->falls);
-    ui_text(&b, right_x + 16.0f * s, margin + 12.0f * s, 2.0f * s, buf,
-            0.92f, 0.94f, 0.96f, 1.0f);
-    snprintf(buf, sizeof(buf), "%.2f MS  %3.0f FPS",
-             st->smooth_frame_ms, 1000.0f / fmaxf(0.1f, st->smooth_frame_ms));
-    ui_text(&b, right_x + 16.0f * s, margin + 39.0f * s, 1.6f * s, buf,
-            0.66f, 0.82f, 0.90f, 0.90f);
+    /* Right Glassmorphic Capsule: Tachometer Arc, Velocity & Falls (debug FPS off by default) */
+    ui_glass_panel(&b, right_x, margin, right_w, panel_h, 16.0f * s, 0.32f, 0.78f, 0.96f, 0.95f);
+    ui_arc_gauge(&b, right_x + 36.0f * s, margin + 36.0f * s, 20.0f * s, 3.6f * s,
+                 clamp_f(speed / 12.0f, 0.04f, 1.0f), 0.28f, 0.86f, 1.0f, 1.0f);
+    snprintf(buf, sizeof(buf), "SPEED %4.1f", speed);
+    ui_text(&b, right_x + 68.0f * s, margin + 15.0f * s, 2.1f * s, buf,
+            0.94f, 0.97f, 1.0f, 1.0f);
+    if (SDL_getenv("MARBLE_HUD_DEBUG") != NULL) {
+        snprintf(buf, sizeof(buf), "FALLS %u  %.2f MS", view->falls, st->smooth_frame_ms);
+    } else {
+        snprintf(buf, sizeof(buf), "FALLS %u", view->falls);
+    }
+    ui_text(&b, right_x + 68.0f * s, margin + 44.0f * s, 1.75f * s, buf,
+            0.68f, 0.86f, 0.96f, 0.92f);
 
     if (view->mode == GAME_TITLE) {
-        float mw = 600.0f * s, mh = 136.0f * s;
+        float mw = 640.0f * s, mh = 142.0f * s;
         float mx = (float)width * 0.5f - mw * 0.5f;
-        float my = (float)height * 0.68f;
-        ui_panel(&b, mx, my, mw, mh, 0.86f, 0.70f, 0.34f, 0.96f);
-        ui_text(&b, mx + 44.0f * s, my + 20.0f * s, 3.2f * s, "MARBLE MADNESS : NATIVE HD",
-                0.96f, 0.92f, 0.84f, 1.0f);
-        ui_text(&b, mx + 68.0f * s, my + 62.0f * s, 2.2f * s, "PRESS START OR ENTER TO ROLL",
-                0.92f, 0.76f, 0.38f, 1.0f);
-        ui_text(&b, mx + 52.0f * s, my + 98.0f * s, 1.6f * s, "DPAD/1-6 SELECT COURSE   STICK/MOUSE/WASD STEER",
-                0.78f, 0.82f, 0.86f, 0.92f);
+        float my = (float)height * 0.72f;
+        ui_glass_panel(&b, mx, my, mw, mh, 22.0f * s, 0.92f, 0.74f, 0.34f, 0.96f);
+        ui_text(&b, mx + 56.0f * s, my + 22.0f * s, 3.1f * s, "MARBLE MADNESS : NATIVE HD",
+                0.98f, 0.94f, 0.86f, 1.0f);
+        ui_text(&b, mx + 86.0f * s, my + 64.0f * s, 2.2f * s, "PRESS START OR ENTER TO ROLL",
+                0.96f, 0.78f, 0.34f, 1.0f);
+        ui_text(&b, mx + 64.0f * s, my + 102.0f * s, 1.6f * s, "DPAD/1-6 SELECT COURSE   STICK/MOUSE/WASD STEER",
+                0.76f, 0.84f, 0.92f, 0.92f);
     } else if (view->mode == GAME_PLAYING && view->countdown_time > 0.0f) {
-        float mw = 310.0f * s, mh = 68.0f * s;
+        float mw = 320.0f * s, mh = 68.0f * s;
         float mx = (float)width * 0.5f - mw * 0.5f;
-        float my = margin + panel_h + 16.0f * s;
+        float my = margin + panel_h + 18.0f * s;
         int sec = (int)ceilf(view->countdown_time);
-        ui_panel(&b, mx, my, mw, mh, 0.88f, 0.72f, 0.34f, 0.94f);
+        ui_glass_panel(&b, mx, my, mw, mh, 18.0f * s, 0.94f, 0.74f, 0.32f, 0.96f);
         snprintf(buf, sizeof(buf), "GET READY   %d", sec);
-        ui_text(&b, mx + 36.0f * s, my + 22.0f * s, 2.8f * s, buf,
-                0.98f, 0.88f, 0.48f, 1.0f);
+        ui_text(&b, mx + 42.0f * s, my + 22.0f * s, 2.8f * s, buf,
+                0.99f, 0.90f, 0.46f, 1.0f);
     } else if (view->mode == GAME_PLAYING && view->race_start_cue_time > 0.0f) {
-        float mw = 240.0f * s, mh = 62.0f * s;
+        float mw = 240.0f * s, mh = 64.0f * s;
         float mx = (float)width * 0.5f - mw * 0.5f;
-        float my = margin + panel_h + 16.0f * s;
-        ui_panel(&b, mx, my, mw, mh, 0.48f, 0.88f, 0.62f, 0.92f);
-        ui_text(&b, mx + 62.0f * s, my + 19.0f * s, 2.8f * s, "ROLL!",
-                0.72f, 0.98f, 0.82f, 1.0f);
+        float my = margin + panel_h + 18.0f * s;
+        ui_glass_panel(&b, mx, my, mw, mh, 18.0f * s, 0.36f, 0.94f, 0.66f, 0.96f);
+        ui_text(&b, mx + 66.0f * s, my + 20.0f * s, 2.8f * s, "ROLL!",
+                0.76f, 1.0f, 0.86f, 1.0f);
     } else if (view->mode == GAME_FINISHED || view->mode == GAME_TIME_UP) {
-        float mw = 560.0f * s, mh = 116.0f * s;
+        float mw = 580.0f * s, mh = 120.0f * s;
         float mx = (float)width * 0.5f - mw * 0.5f;
         float my = (float)height * 0.76f;
-        ui_panel(&b, mx, my, mw, mh, 0.86f, 0.70f, 0.34f, 0.96f);
+        ui_glass_panel(&b, mx, my, mw, mh, 20.0f * s, 0.92f, 0.74f, 0.34f, 0.96f);
         if (view->mode == GAME_FINISHED) {
             snprintf(buf, sizeof(buf), "COURSE COMPLETE   %05.2f SEC", view->finish_time);
         } else {
             snprintf(buf, sizeof(buf), "TIME EXPIRED   TRY AGAIN");
         }
-        ui_text(&b, mx + 42.0f * s, my + 24.0f * s, 2.8f * s, buf, 0.96f, 0.88f, 0.58f, 1.0f);
-        ui_text(&b, mx + 72.0f * s, my + 74.0f * s, 1.8f * s, "PRESS START OR ENTER TO RACE AGAIN",
-                0.88f, 0.90f, 0.92f, 0.92f);
+        ui_text(&b, mx + 48.0f * s, my + 26.0f * s, 2.7f * s, buf, 0.98f, 0.90f, 0.54f, 1.0f);
+        ui_text(&b, mx + 82.0f * s, my + 76.0f * s, 1.8f * s, "PRESS START OR ENTER TO RACE AGAIN",
+                0.86f, 0.92f, 0.96f, 0.94f);
     }
 
     SDL_UnmapGPUTransferBuffer(st->device, st->tb_ui);
@@ -1537,17 +1863,20 @@ static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
 /* --- Core Multi-Pass Linear HDR Frame Execution --- */
 
 static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
+                              SDL_GPUCommandBuffer *window_cmd,
                               SDL_GPUTexture *final_target,
-                              int width, int height, bool download_to_tb)
+                              int width, int height, bool download_to_tb,
+                              bool wait_for_fence)
 {
-    uint64_t now_ns = SDL_GetTicksNS();
-    float frame_ms = (float)(now_ns - st->last_frame_ns) / 1000000.0f;
+    uint64_t now_ns;
+    float frame_ms;
     Vec3 marble_pos = lerp_vec3(view->previous_marble_position,
                                 view->marble_position,
                                 view->interpolation_alpha);
     Quaternion marble_quat = nlerp_quat(view->previous_marble_orientation,
                                         view->marble_orientation,
                                         view->interpolation_alpha);
+    float speed = hypotf(view->marble_velocity.x, view->marble_velocity.y);
     float ground_z = marble_pos.z - view->marble_radius;
     Vec3 target, eye, light_dir;
     float view_mat[16], proj_mat[16], view_proj[16];
@@ -1557,6 +1886,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
     size_t i;
 
     if (!rebuild_course_mesh(st, view->level)) {
+        if (window_cmd != NULL) SDL_SubmitGPUCommandBuffer(window_cmd);
         return false;
     }
 
@@ -1570,25 +1900,56 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             st->smooth_frame_ms = st->smooth_frame_ms * 0.90f + frame_ms * 0.10f;
         }
     } else if (st->smooth_frame_ms <= 0.0f) {
-        st->smooth_frame_ms = 2.4f;
+        st->smooth_frame_ms = 1.0f;
     }
 
     if (!native_level_height(view->level, view->camera_x, view->camera_y, &ground_z, NULL)) {
         ground_z = marble_pos.z - view->marble_radius;
     }
 
-    /* Damped look-ahead camera + subtle impact response */
+    /* Update kinetic marble trail & impact shockwave rings */
+    if (view->elapsed < 0.05f || view->respawn_cue_time > 0.40f) {
+        for (i = 0; i < 4; ++i) {
+            st->trail_pos[i] = marble_pos;
+            st->trail_strength[i] = 0.0f;
+            st->shock_radius[i] = 0.0f;
+        }
+        st->last_trail_time = view->elapsed;
+    } else {
+        float dt_trail = fmaxf(0.0f, view->elapsed - st->last_trail_time);
+        if (dt_trail > 0.025f || hypotf(marble_pos.x - st->trail_pos[0].x, marble_pos.y - st->trail_pos[0].y) > 0.35f) {
+            for (i = 3; i > 0; --i) {
+                st->trail_pos[i] = st->trail_pos[i - 1];
+                st->trail_strength[i] = st->trail_strength[i - 1] * 0.78f;
+            }
+            st->trail_pos[0] = (Vec3){marble_pos.x, marble_pos.y, marble_pos.z - view->marble_radius};
+            st->trail_strength[0] = clamp_f(speed / 7.5f, 0.15f, 1.0f);
+            st->last_trail_time = view->elapsed;
+        }
+        for (i = 0; i < 4; ++i) {
+            if (st->shock_radius[i] > 0.0f) {
+                st->shock_radius[i] += 0.12f;
+                if (st->shock_radius[i] > 6.0f) st->shock_radius[i] = 0.0f;
+            }
+        }
+    }
+
     for (i = 0; i < view->event_count; ++i) {
         if (view->events[i].type == GAME_EVENT_IMPACT ||
             view->events[i].type == GAME_EVENT_BUMPER_HIT) {
             st->cam_shake = fminf(0.18f, st->cam_shake + view->events[i].strength * 0.008f);
+            if (view->events[i].strength > 3.5f) {
+                unsigned slot = st->next_shock_slot++ & 3u;
+                st->shock_pos[slot] = view->events[i].position;
+                st->shock_radius[slot] = 0.25f;
+            }
         }
     }
     st->cam_shake *= 0.86f;
 
     {
-        float look_x = view->camera_x + clamp_f(view->marble_velocity.x * 0.09f, -1.6f, 1.6f);
-        float look_y = view->camera_y + clamp_f(view->marble_velocity.y * 0.09f, -1.6f, 1.6f);
+        float look_x = view->camera_x + clamp_f(view->marble_velocity.x * 0.09f, -1.5f, 1.5f);
+        float look_y = view->camera_y + clamp_f(view->marble_velocity.y * 0.09f, -1.5f, 1.5f);
         float look_z = ground_z;
         if (!st->cam_initialized || view->elapsed < 0.05f) {
             st->cam_smooth_x = look_x;
@@ -1596,8 +1957,8 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             st->cam_smooth_z = look_z;
             st->cam_initialized = true;
         } else {
-            st->cam_smooth_x += (look_x - st->cam_smooth_x) * 0.14f;
-            st->cam_smooth_y += (look_y - st->cam_smooth_y) * 0.14f;
+            st->cam_smooth_x += (look_x - st->cam_smooth_x) * 0.15f;
+            st->cam_smooth_y += (look_y - st->cam_smooth_y) * 0.15f;
             st->cam_smooth_z += (look_z - st->cam_smooth_z) * 0.12f;
         }
     }
@@ -1605,38 +1966,40 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
     target = (Vec3){
         st->cam_smooth_x + sinf(view->elapsed * 38.0f) * st->cam_shake,
         st->cam_smooth_y + cosf(view->elapsed * 43.0f) * st->cam_shake,
-        st->cam_smooth_z - 0.5f,
+        st->cam_smooth_z - 0.35f,
     };
-    /* Telephoto isometric camera (18 deg FOV at 54 units distance) */
-    eye = (Vec3){
-        target.x + 31.0f,
-        target.y + 31.0f,
-        target.z + 36.5f,
-    };
+    /* Cinematic perspective isometric framing (24 deg FOV at 36m distance) */
+    {
+        float pullback = 1.0f + clamp_f(speed * 0.012f, 0.0f, 0.10f);
+        eye = (Vec3){
+            target.x + 21.5f * pullback,
+            target.y + 21.5f * pullback,
+            target.z + 24.5f * pullback,
+        };
+    }
     mat4_look_at(view_mat, eye, target, (Vec3){0.0f, 0.0f, 1.0f});
-    mat4_perspective_vk(proj_mat, 18.0f * (PI_F / 180.0f),
-                        (float)width / fmaxf(1.0f, (float)height), 4.0f, 180.0f);
+    mat4_perspective_vk(proj_mat, 24.0f * (PI_F / 180.0f),
+                        (float)width / fmaxf(1.0f, (float)height), 2.5f, 160.0f);
     mat4_mul(view_proj, proj_mat, view_mat);
 
     /* Directional sun orthographic shadow matrix centered on camera focus */
     light_dir = (Vec3){-0.38f, 0.48f, 0.790569f};
     {
         Vec3 light_eye = {
-            target.x + light_dir.x * 40.0f,
-            target.y + light_dir.y * 40.0f,
-            target.z + light_dir.z * 40.0f,
+            target.x + light_dir.x * 38.0f,
+            target.y + light_dir.y * 38.0f,
+            target.z + light_dir.z * 38.0f,
         };
         mat4_look_at(light_view, light_eye, target, (Vec3){0.0f, 0.0f, 1.0f});
-        mat4_ortho_vk(light_proj, -22.0f, 22.0f, -22.0f, 22.0f, 2.0f, 95.0f);
+        mat4_ortho_vk(light_proj, -23.5f, 23.5f, -23.5f, 23.5f, 2.0f, 96.0f);
         mat4_mul(light_vp, light_proj, light_view);
     }
 
     ui_vert_count = build_hud_vertices(st, view, width, height);
 
-    cmd = SDL_AcquireGPUCommandBuffer(st->device);
+    cmd = (window_cmd != NULL) ? window_cmd : SDL_AcquireGPUCommandBuffer(st->device);
     if (cmd == NULL) return false;
 
-    /* Upload UI vertices */
     if (ui_vert_count > 0) {
         SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
         SDL_GPUTransferBufferLocation src = {st->tb_ui, 0};
@@ -1685,7 +2048,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
 
         memset(&cti, 0, sizeof(cti));
         cti.texture = st->tex_hdr;
-        cti.clear_color = (SDL_FColor){0.028f, 0.036f, 0.055f, 1.0f};
+        cti.clear_color = (SDL_FColor){0.014f, 0.022f, 0.038f, 1.0f};
         cti.load_op = SDL_GPU_LOADOP_CLEAR;
         cti.store_op = SDL_GPU_STOREOP_STORE;
         cti.cycle = true;
@@ -1705,6 +2068,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         memcpy(cv_ubo.light_vp, light_vp, sizeof(light_vp));
         SDL_PushGPUVertexUniformData(cmd, 0, &cv_ubo, sizeof(cv_ubo));
 
+        memset(&sf_ubo, 0, sizeof(sf_ubo));
         sf_ubo.camera_pos_time[0] = eye.x;
         sf_ubo.camera_pos_time[1] = eye.y;
         sf_ubo.camera_pos_time[2] = eye.z;
@@ -1713,14 +2077,39 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         sf_ubo.marble_pos_radius[1] = marble_pos.y;
         sf_ubo.marble_pos_radius[2] = marble_pos.z;
         sf_ubo.marble_pos_radius[3] = view->marble_radius;
-        sf_ubo.light_dir_pad[0] = light_dir.x;
-        sf_ubo.light_dir_pad[1] = light_dir.y;
-        sf_ubo.light_dir_pad[2] = light_dir.z;
-        sf_ubo.light_dir_pad[3] = 0.0f;
+        sf_ubo.light_dir_speed[0] = light_dir.x;
+        sf_ubo.light_dir_speed[1] = light_dir.y;
+        sf_ubo.light_dir_speed[2] = light_dir.z;
+        sf_ubo.light_dir_speed[3] = speed;
         sf_ubo.goal_pos_radius[0] = view->level->goal.x;
         sf_ubo.goal_pos_radius[1] = view->level->goal.y;
         sf_ubo.goal_pos_radius[2] = view->level->goal.z;
         sf_ubo.goal_pos_radius[3] = view->level->goal_radius;
+
+        for (i = 0; i < 4 && i < view->level->bumper_count; ++i) {
+            const Bumper *bm = &view->level->bumpers[i];
+            float bz = 0.0f;
+            native_level_height(view->level, bm->x, bm->y, &bz, NULL);
+            sf_ubo.bumper_pos_rad[i][0] = bm->x;
+            sf_ubo.bumper_pos_rad[i][1] = bm->y;
+            sf_ubo.bumper_pos_rad[i][2] = bz;
+            sf_ubo.bumper_pos_rad[i][3] = bm->radius;
+            sf_ubo.bumper_col_int[i][0] = powf((float)bm->color.r / 255.0f, 2.2f);
+            sf_ubo.bumper_col_int[i][1] = powf((float)bm->color.g / 255.0f, 2.2f);
+            sf_ubo.bumper_col_int[i][2] = powf((float)bm->color.b / 255.0f, 2.2f);
+            sf_ubo.bumper_col_int[i][3] = 1.0f;
+        }
+        for (i = 0; i < 4; ++i) {
+            sf_ubo.trail_pos_age[i][0] = st->trail_pos[i].x;
+            sf_ubo.trail_pos_age[i][1] = st->trail_pos[i].y;
+            sf_ubo.trail_pos_age[i][2] = st->trail_pos[i].z;
+            sf_ubo.trail_pos_age[i][3] = st->trail_strength[i];
+            sf_ubo.shockwave_pos_rad[i][0] = st->shock_pos[i].x;
+            sf_ubo.shockwave_pos_rad[i][1] = st->shock_pos[i].y;
+            sf_ubo.shockwave_pos_rad[i][2] = st->shock_pos[i].z;
+            sf_ubo.shockwave_pos_rad[i][3] = st->shock_radius[i];
+        }
+
         SDL_PushGPUFragmentUniformData(cmd, 0, &sf_ubo, sizeof(sf_ubo));
         SDL_BindGPUFragmentSamplers(pass, 0, &shadow_bind, 1);
 
@@ -1741,7 +2130,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         mf_ubo.marble_quat[1] = marble_quat.y;
         mf_ubo.marble_quat[2] = marble_quat.z;
         mf_ubo.marble_quat[3] = marble_quat.w;
-        memcpy(mf_ubo.light_dir_pad, sf_ubo.light_dir_pad, sizeof(mf_ubo.light_dir_pad));
+        memcpy(mf_ubo.light_dir_speed, sf_ubo.light_dir_speed, sizeof(mf_ubo.light_dir_speed));
         SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
 
         vbind.buffer = st->vb_marble_box;
@@ -1753,7 +2142,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         SDL_EndGPURenderPass(pass);
     }
 
-    /* --- PASS 3: HDR10 ST2084 PQ / SDR ACES Tonemap, Highlight Bloom & Vector HUD --- */
+    /* --- PASS 3: HDR10 ST2084 PQ / SDR ACES Tonemap, Highlight Bloom & SDF HUD --- */
     {
         SDL_GPUColorTargetInfo cti;
         SDL_GPURenderPass *pass;
@@ -1770,12 +2159,12 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         SDL_BindGPUGraphicsPipeline(pass, st->pipe_post);
         pf_ubo.resolution_exposure_bloom[0] = (float)st->internal_w;
         pf_ubo.resolution_exposure_bloom[1] = (float)st->internal_h;
-        pf_ubo.resolution_exposure_bloom[2] = 1.05f;
-        pf_ubo.resolution_exposure_bloom[3] = (st->preset == HD_PRESET_LOW) ? 0.08f : 0.22f;
+        pf_ubo.resolution_exposure_bloom[2] = 1.08f;
+        pf_ubo.resolution_exposure_bloom[3] = (st->preset == HD_PRESET_LOW) ? 0.14f : 0.32f;
         pf_ubo.hdr_params[0] = hdr_mode;
         pf_ubo.hdr_params[1] = st->paper_white_nits;
         pf_ubo.hdr_params[2] = st->peak_nits;
-        pf_ubo.hdr_params[3] = 0.0f;
+        pf_ubo.hdr_params[3] = view->elapsed;
         SDL_PushGPUFragmentUniformData(cmd, 0, &pf_ubo, sizeof(pf_ubo));
         SDL_BindGPUFragmentSamplers(pass, 0, &hdr_bind, 1);
         SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
@@ -1813,6 +2202,11 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         SDL_EndGPUCopyPass(copy);
 
         fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+        if (fence == NULL) return false;
+        SDL_WaitForGPUFences(st->device, true, &fence, 1);
+        SDL_ReleaseGPUFence(st->device, fence);
+    } else if (wait_for_fence) {
+        SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
         if (fence == NULL) return false;
         SDL_WaitForGPUFences(st->device, true, &fence, 1);
         SDL_ReleaseGPUFence(st->device, fence);
@@ -1858,7 +2252,6 @@ bool hd_gpu_init_window(SDL_Window *window, HdPreset preset)
         }
         g_gpu.claimed_window = window;
 
-        /* Prefer HDR10_ST2084 (PQ with BT.2020) when supported, fall back to SDR */
         g_gpu.hdr_active = false;
         g_gpu.composition_name = "SDR";
         if (g_gpu.hdr_enabled &&
@@ -1884,10 +2277,11 @@ bool hd_gpu_init_window(SDL_Window *window, HdPreset preset)
             return false;
         }
 
-        /* Pace frames for 60 fps when running on a >65 Hz panel (e.g. 120 Hz LG TV without VRR) */
         disp_id = SDL_GetDisplayForWindow(window);
         disp_mode = disp_id ? SDL_GetCurrentDisplayMode(disp_id) : NULL;
-        g_gpu.pace_60hz = (disp_mode != NULL && disp_mode->refresh_rate > 65.0f);
+        (void)disp_mode;
+        /* 120 Hz native presentation unlocked on default/high; 60 Hz fallback on low preset only */
+        g_gpu.pace_60hz = (g_gpu.preset == HD_PRESET_LOW);
         g_gpu.next_present_ns = SDL_GetTicksNS();
     }
     return true;
@@ -1908,14 +2302,15 @@ bool hd_gpu_render_window(SDL_Window *window, const RenderView *view)
         SDL_CancelGPUCommandBuffer(cmd);
         return false;
     }
-    SDL_CancelGPUCommandBuffer(cmd);
     if (swapchain == NULL || sw == 0 || sh == 0) {
+        SDL_SubmitGPUCommandBuffer(cmd);
         return true;
     }
     if (!ensure_render_targets(&g_gpu, (int)sw, (int)sh, false)) {
+        SDL_SubmitGPUCommandBuffer(cmd);
         return false;
     }
-    ok = execute_gpu_frame(&g_gpu, view, swapchain, (int)sw, (int)sh, false);
+    ok = execute_gpu_frame(&g_gpu, view, cmd, swapchain, (int)sw, (int)sh, false, false);
     if (ok && g_gpu.pace_60hz) {
         const uint64_t frame_period_ns = 16666667ULL;
         uint64_t now = SDL_GetTicksNS();
@@ -1943,7 +2338,7 @@ bool hd_gpu_render_to_sdl_renderer(SDL_Renderer *renderer, const RenderView *vie
         !ensure_render_targets(&g_gpu, w, h, true)) {
         return false;
     }
-    if (!execute_gpu_frame(&g_gpu, view, g_gpu.tex_ldr, w, h, true)) {
+    if (!execute_gpu_frame(&g_gpu, view, NULL, g_gpu.tex_ldr, w, h, true, false)) {
         return false;
     }
     if (g_gpu.bridge_renderer != renderer || g_gpu.bridge_w != w ||
@@ -1979,7 +2374,7 @@ bool hd_gpu_save_preview_bmp(const RenderView *view, int width, int height,
         !ensure_render_targets(&g_gpu, width, height, true)) {
         return false;
     }
-    if (!execute_gpu_frame(&g_gpu, view, g_gpu.tex_ldr, width, height, true)) {
+    if (!execute_gpu_frame(&g_gpu, view, NULL, g_gpu.tex_ldr, width, height, true, false)) {
         return false;
     }
     pixels = SDL_MapGPUTransferBuffer(g_gpu.device, g_gpu.readback_tb, false);
@@ -2032,25 +2427,21 @@ bool hd_gpu_run_benchmark(const NativeLevel *level, int width, int height,
 
     native_game_init(&game, level);
     native_game_start(&game);
-    /* Advance past 3.0s (360-step) pre-race countdown so benchmark measures active rolling */
     for (i = 0; i < 360; ++i) {
         native_game_update(&game, 1.0f / 120.0f, 0);
     }
 
-    /* Warmup 8 GPU frames */
     for (i = 0; i < 8; ++i) {
         RenderView view = native_game_render_view(&game, 1.0f);
-        if (!execute_gpu_frame(&g_gpu, &view, g_gpu.tex_ldr, width, height, false)) {
+        if (!execute_gpu_frame(&g_gpu, &view, NULL, g_gpu.tex_ldr, width, height, false, true)) {
             free(times_ms);
             return false;
         }
-        SDL_WaitForGPUIdle(g_gpu.device);
     }
 
     for (i = 0; i < frames; ++i) {
         uint64_t t0, t1;
         RenderView view;
-        /* Fixed deterministic camera/marble sweep across Practice Race */
         uint32_t inp = (i < 120) ? INPUT_RIGHT :
                        (i < 240) ? INPUT_DOWN :
                        (i < 360) ? (INPUT_DOWN | INPUT_LEFT) : INPUT_LEFT;
@@ -2059,11 +2450,10 @@ bool hd_gpu_run_benchmark(const NativeLevel *level, int width, int height,
         view = native_game_render_view(&game, 1.0f);
 
         t0 = SDL_GetTicksNS();
-        if (!execute_gpu_frame(&g_gpu, &view, g_gpu.tex_ldr, width, height, false)) {
+        if (!execute_gpu_frame(&g_gpu, &view, NULL, g_gpu.tex_ldr, width, height, false, true)) {
             free(times_ms);
             return false;
         }
-        SDL_WaitForGPUIdle(g_gpu.device);
         t1 = SDL_GetTicksNS();
         times_ms[i] = (double)(t1 - t0) / 1000000.0;
         sum_ms += times_ms[i];
@@ -2102,8 +2492,6 @@ void hd_gpu_shutdown(void)
         if (g_gpu.ib_course)        SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.ib_course);
         if (g_gpu.vb_marble_box)    SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.vb_marble_box);
         if (g_gpu.ib_marble_box)    SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.ib_marble_box);
-        if (g_gpu.vb_marble_shadow) SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.vb_marble_shadow);
-        if (g_gpu.ib_marble_shadow) SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.ib_marble_shadow);
         if (g_gpu.vb_ui)            SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.vb_ui);
         if (g_gpu.tb_ui)            SDL_ReleaseGPUTransferBuffer(g_gpu.device, g_gpu.tb_ui);
         if (g_gpu.readback_tb)      SDL_ReleaseGPUTransferBuffer(g_gpu.device, g_gpu.readback_tb);
