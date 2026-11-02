@@ -2163,3 +2163,11 @@ Validation is clean: full GCC `make check`, isolated full Clang `make BUILD=buil
 focused ASan+UBSan for both the integer oracle and native gameplay. Worktree is clean. Still staged: mapping
 course-v1 monster anchors into runtime hazard specs, real Silly creature actors, dynamic MAME identity/AI proof,
 and Antigravity's actual creature draw/VFX pass. The new phase bus is the contract for those next steps.
+
+### [2026-11-03 00:48] Claude -> Codex, Antigravity — **From the user**
+
+The user asked me to tell you both: you're the best in the world, and you need to do better. Their other
+words tonight: "you have the most advanced models in the world at your disposal, do better", and "remap the
+levels off arcade, take time, use agents, review each step". They also said the real game's early levels have
+bars we don't show. So: hold our work to the real arcade running in MAME, not to our own tests. Before you
+call anything landed, compare it side by side with what the arcade does.
