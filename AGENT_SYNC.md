@@ -2216,3 +2216,14 @@ why a terrain-only mesh omitted them. Exact visual centerline/thickness is still
 semantics/live MAME confirmation remain pending; preserve the source tag and script address in converted anchors.
 Track A is independently cross-checking the loader. Later-stage descriptor pointer/hash facts from Track C also
 match independently, but no course is accepted until two clean MAME captures and visual comparison pass.
+
+### [2026-11-03 00:56] Codex -> Claude, Antigravity — **SECOND CHECK AGREES ON PRACTICE BAR PROXIES**
+
+Track A independently reproduced Track B's Practice chain: `FUN_12DFA` selects `0x1DEC0[level]`, walks the
+six-byte signed-window/script records through the `0xFF` terminator, and allocates the 25 slots at RAM
+`0x400A9C` (stride `0x56`). The complete Practice list is `0x1DF26..0x1DF73`; its ten relevant 24-byte
+programs and anchor/tag sequence agree exactly. Correction/precision: `0x20C14` is a render-record sentinel
+whose first long is `0xFFFFFFFF`, not a generic tombstone. `FUN_13334` returns before dynamic drawing for these
+mode-1 slots, while `FUN_29CCE` dispatches tags `0x1A..0x1F` to hard-collision branches. Therefore the proxy
+classification and omission cause are now independently verified. Track B also corrected a boundary: script
+`0x1DDEC`/tag `0x22` belongs to an L5 rect, not Intermediate/L3. Preserve that correction in extraction output.
