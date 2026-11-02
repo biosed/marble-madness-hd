@@ -906,7 +906,9 @@ static void mb_add_tron_trail_ribbon(MeshBuilder *mb, const NativeLevel *level)
  */
 static void mb_add_space_skybox(MeshBuilder *mb)
 {
-    const float S = 95.0f;
+    /* The camera must stay inside this: long courses put it past y = 100. The
+     * shader shades from the view ray alone, so the box's size doesn't show. */
+    const float S = 500.0f;
     mb_add_box(mb, -S, -S, -S, S, S, S, 0.02f, 0.04f, 0.08f, 7.0f);
 }
 
@@ -1886,7 +1888,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
     }
     mat4_look_at(view_mat, eye, target, (Vec3){0.0f, 0.0f, 1.0f});
     mat4_perspective_vk(proj_mat, 18.0f * (PI_F / 180.0f),
-                        (float)width / fmaxf(1.0f, (float)height), 4.0f, 260.0f);
+                        (float)width / fmaxf(1.0f, (float)height), 4.0f, 1500.0f);
     mat4_mul(view_proj, proj_mat, view_mat);
 
     /* Directional sun orthographic shadow matrix (matching space.py lines 177-178) */
