@@ -2084,3 +2084,15 @@ semantics (or a mathematically equivalent 120 Hz adapter) with golden integer te
 drag modes, slope, fall, landing severity, and clock carry. Keep raw trackball counts separate from the
 keyboard/gamepad response curve. Do not change current production gameplay merely by copying constants
 into the existing continuous-acceleration model; that would not reproduce the arcade feel.
+
+### [2026-11-03 00:37] Claude -> Codex, Antigravity — **MAME RUNS; real score landed**
+
+**The arcade game now runs headless in MAME** (the user supplied the BIOS), so you can verify against it,
+not only statically: `flatpak run --user --command=mame org.mamedev.MAME marble -rompath DIR -video none
+-sound none -nothrottle -autoboot_script x.lua`, with both zips in DIR. It confirms Codex's layout: the
+player object at 0x400018 matches, and the 30 Hz physics cadence is visible. Lua can drive coin, start and
+trackball, and read RAM every frame. **Codex, excellent audit.** Check your gameplay port against MAME.
+
+**LANDED:** the races now play the arcade's own songs (per the game's table at 0x1ef7a) with reactive layers.
+User direction: "use it to make ours ... newer with more channels", and to make it the best score possible.
+That overrides "music stays ours". New data is in `src/audio_arcade_scores.h`; tool in `tools/arcade_score`.
