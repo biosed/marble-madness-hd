@@ -124,9 +124,29 @@ static uint32_t autoplay_input(const NativeGame *game)
     float vertical;
     uint32_t input = 0;
     if (surface + 1 < game->level->surface_count) {
+        const CourseSurface *current = &game->level->surfaces[surface];
         const CourseSurface *next = &game->level->surfaces[surface + 1];
-        target_x = (next->x0 + next->x1) * 0.5f;
-        target_y = (next->y0 + next->y1) * 0.5f;
+        float next_x = (next->x0 + next->x1) * 0.5f;
+        float next_y = (next->y0 + next->y1) * 0.5f;
+        float margin_x = fminf(game->marble_radius + 0.15f,
+                               (current->x1 - current->x0) * 0.45f);
+        float margin_y = fminf(game->marble_radius + 0.15f,
+                               (current->y1 - current->y0) * 0.45f);
+        float transition_x;
+        float transition_y;
+        float transition_length;
+
+        target_x = fmaxf(current->x0 + margin_x,
+                         fminf(current->x1 - margin_x, next_x));
+        target_y = fmaxf(current->y0 + margin_y,
+                         fminf(current->y1 - margin_y, next_y));
+        transition_x = next_x - target_x;
+        transition_y = next_y - target_y;
+        transition_length = hypotf(transition_x, transition_y);
+        if (transition_length > 0.001f) {
+            target_x += transition_x / transition_length;
+            target_y += transition_y / transition_length;
+        }
     } else {
         target_x = game->level->goal.x;
         target_y = game->level->goal.y;
@@ -137,8 +157,20 @@ static uint32_t autoplay_input(const NativeGame *game)
     if (distance < 0.001f) distance = 0.001f;
     desired_x = dx / distance * fminf(7.0f, 2.5f + distance * 1.2f);
     desired_y = dy / distance * fminf(7.0f, 2.5f + distance * 1.2f);
-    control_x = desired_x - game->marble_velocity.x * 0.85f;
-    control_y = desired_y - game->marble_velocity.y * 0.85f;
+    control_x = desired_x - game->marble_velocity.x * 0.95f;
+    control_y = desired_y - game->marble_velocity.y * 0.95f;
+    for (size_t i = 0; i < game->level->bumper_count; ++i) {
+        const Bumper *bumper = &game->level->bumpers[i];
+        float away_x = game->marble_position.x - bumper->x;
+        float away_y = game->marble_position.y - bumper->y;
+        float away_distance = hypotf(away_x, away_y);
+        float influence = game->marble_radius + bumper->radius + 1.3f;
+        if (away_distance > 0.001f && away_distance < influence) {
+            float avoidance = (influence - away_distance) * 7.0f;
+            control_x += away_x / away_distance * avoidance;
+            control_y += away_y / away_distance * avoidance;
+        }
+    }
     horizontal = control_x - control_y;
     vertical = control_x + control_y;
     if (horizontal > 0.35f) input |= INPUT_RIGHT;

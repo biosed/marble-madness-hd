@@ -78,6 +78,53 @@ static Vec3 surface_normal(const CourseSurface *surface)
     return vec3_normalize((Vec3){-surface->slope_x, -surface->slope_y, 1.0f});
 }
 
+static float surface_signed_distance(const CourseSurface *surface, Vec3 position)
+{
+    Vec3 normal = surface_normal(surface);
+    float height = surface->z + surface->slope_x * (position.x - surface->x0) +
+                   surface->slope_y * (position.y - surface->y0);
+    Vec3 plane_point = {position.x, position.y, height};
+    return vec3_dot(vec3_sub(position, plane_point), normal);
+}
+
+static float material_acceleration(SurfaceMaterial material)
+{
+    return material == SURFACE_ICE ? 13.0f : 22.0f;
+}
+
+static float material_rolling_drag(SurfaceMaterial material)
+{
+    switch (material) {
+    case SURFACE_ICE: return 0.08f;
+    case SURFACE_RUBBER: return 0.90f;
+    case SURFACE_GOAL: return 0.55f;
+    case SURFACE_STONE: return 0.42f;
+    }
+    return 0.42f;
+}
+
+static float material_grip(SurfaceMaterial material)
+{
+    switch (material) {
+    case SURFACE_ICE: return 2.5f;
+    case SURFACE_RUBBER: return 20.0f;
+    case SURFACE_GOAL: return 14.0f;
+    case SURFACE_STONE: return 12.0f;
+    }
+    return 12.0f;
+}
+
+static float material_restitution(SurfaceMaterial material)
+{
+    switch (material) {
+    case SURFACE_ICE: return 0.08f;
+    case SURFACE_RUBBER: return 0.18f;
+    case SURFACE_GOAL: return 0.10f;
+    case SURFACE_STONE: return 0.12f;
+    }
+    return 0.12f;
+}
+
 static void emit_event(NativeGame *game, NativeGameEventType type, Vec3 position,
                        Vec3 normal, float strength, unsigned surface_index,
                        SurfaceMaterial material)
@@ -179,7 +226,8 @@ void native_game_start(NativeGame *game)
     game->grounded = true;
     if (native_level_height(game->level, game->marble_position.x,
                             game->marble_position.y, &ground, &surface)) {
-        game->marble_position.z = ground + game->marble_radius;
+        Vec3 normal = surface_normal(&game->level->surfaces[surface]);
+        game->marble_position.z = ground + game->marble_radius / normal.z;
         game->current_surface = surface;
     }
     game->camera_x = game->marble_position.x;
@@ -228,12 +276,16 @@ static void update_bumpers(NativeGame *game)
             float nx = dx / distance;
             float ny = dy / distance;
             float overlap = minimum - distance;
+            float normal_speed = game->marble_velocity.x * nx +
+                                 game->marble_velocity.y * ny;
+            float launch_speed = bumper->impulse * 0.50f;
+            float impulse = fmaxf(0, launch_speed - normal_speed);
             game->marble_position.x += nx * overlap;
             game->marble_position.y += ny * overlap;
-            game->marble_velocity.x += nx * bumper->impulse;
-            game->marble_velocity.y += ny * bumper->impulse;
+            game->marble_velocity.x += nx * impulse;
+            game->marble_velocity.y += ny * impulse;
             emit_event(game, GAME_EVENT_BUMPER_HIT, game->marble_position,
-                       (Vec3){nx, ny, 0}, bumper->impulse,
+                       (Vec3){nx, ny, 0}, impulse,
                        game->current_surface,
                        game->level->surfaces[game->current_surface].material);
         }
@@ -243,15 +295,16 @@ static void update_bumpers(NativeGame *game)
 static void update_playing(NativeGame *game, float dt, uint32_t input)
 {
     const float diagonal = 0.70710678f;
+    const Vec3 gravity = {0, 0, -18.0f};
+    const float contact_skin = 0.04f;
     float input_x = 0;
     float input_y = 0;
     float ground = 0;
     unsigned surface_index = game->current_surface;
     unsigned previous_surface = game->current_surface;
     bool on_surface;
-    float friction;
-    float acceleration;
-    float speed;
+    bool supported = false;
+    bool landed = false;
 
     if ((input & INPUT_UP) != 0) { input_x -= diagonal; input_y -= diagonal; }
     if ((input & INPUT_DOWN) != 0) { input_x += diagonal; input_y += diagonal; }
@@ -260,61 +313,105 @@ static void update_playing(NativeGame *game, float dt, uint32_t input)
 
     on_surface = native_level_height(game->level, game->marble_position.x,
                                      game->marble_position.y, &ground, &surface_index);
-    if (game->grounded && on_surface) {
+    if (on_surface) {
         const CourseSurface *surface = &game->level->surfaces[surface_index];
         Vec3 normal = surface_normal(surface);
-        Vec3 velocity = game->marble_velocity;
-        Vec3 tangent = vec3_sub(velocity, vec3_scale(normal, vec3_dot(velocity, normal)));
-        Vec3 rolling = vec3_scale(vec3_cross(normal, tangent),
-                                  1.0f / game->marble_radius);
-        friction = surface->material == SURFACE_ICE ? 0.7f :
-                   surface->material == SURFACE_RUBBER ? 3.6f : 2.4f;
-        acceleration = surface->material == SURFACE_ICE ? 13.0f : 22.0f;
-        game->marble_velocity.x +=
-            (input_x * acceleration - surface->slope_x * 22.0f) * dt;
-        game->marble_velocity.y +=
-            (input_y * acceleration - surface->slope_y * 22.0f) * dt;
-        game->marble_velocity.x *= expf(-friction * dt);
-        game->marble_velocity.y *= expf(-friction * dt);
-        game->marble_position.z = ground + game->marble_radius;
-        game->marble_velocity.z = 0;
-        game->current_surface = surface_index;
-        game->marble_angular_velocity =
-            vec3_add(vec3_scale(game->marble_angular_velocity, 0.88f),
-                     vec3_scale(rolling, 0.12f));
-    } else {
-        game->grounded = false;
-        game->marble_velocity.z -= 18.0f * dt;
-        game->fall_time += dt;
+        float distance = surface_signed_distance(surface, game->marble_position);
+        float normal_speed = vec3_dot(game->marble_velocity, normal);
+        supported = game->grounded &&
+                    distance <= game->marble_radius + contact_skin &&
+                    distance >= -game->marble_radius && normal_speed < 1.0f;
+        if (supported) {
+            Vec3 control = {input_x * material_acceleration(surface->material),
+                            input_y * material_acceleration(surface->material), 0};
+            Vec3 acceleration = vec3_add(gravity, control);
+            Vec3 tangent_velocity;
+            Vec3 rolling_target;
+            float rolling_blend;
+            float spin;
+
+            acceleration = vec3_sub(acceleration,
+                                    vec3_scale(normal, vec3_dot(acceleration, normal)));
+            game->marble_velocity = vec3_add(
+                game->marble_velocity, vec3_scale(acceleration, dt));
+            game->marble_velocity = vec3_sub(
+                game->marble_velocity,
+                vec3_scale(normal, vec3_dot(game->marble_velocity, normal)));
+
+            tangent_velocity = game->marble_velocity;
+            tangent_velocity = vec3_scale(
+                tangent_velocity,
+                expf(-material_rolling_drag(surface->material) * dt));
+            game->marble_velocity = tangent_velocity;
+
+            rolling_target = vec3_scale(vec3_cross(normal, tangent_velocity),
+                                        1.0f / game->marble_radius);
+            rolling_blend = 1.0f - expf(-material_grip(surface->material) * dt);
+            game->marble_angular_velocity = vec3_add(
+                game->marble_angular_velocity,
+                vec3_scale(vec3_sub(rolling_target,
+                                    game->marble_angular_velocity),
+                           rolling_blend));
+            spin = vec3_dot(game->marble_angular_velocity, normal);
+            game->marble_angular_velocity = vec3_sub(
+                game->marble_angular_velocity,
+                vec3_scale(normal, spin * (1.0f - expf(-1.2f * dt))));
+        }
     }
 
-    speed = hypotf(game->marble_velocity.x, game->marble_velocity.y);
-    if (speed > 16.0f) {
-        game->marble_velocity.x *= 16.0f / speed;
-        game->marble_velocity.y *= 16.0f / speed;
+    if (!supported) {
+        game->marble_velocity = vec3_add(game->marble_velocity,
+                                         vec3_scale(gravity, dt));
+        game->marble_velocity = vec3_scale(game->marble_velocity,
+                                           expf(-0.025f * dt));
     }
-    game->marble_position.x += game->marble_velocity.x * dt;
-    game->marble_position.y += game->marble_velocity.y * dt;
-    game->marble_position.z += game->marble_velocity.z * dt;
+    game->marble_position = vec3_add(game->marble_position,
+                                     vec3_scale(game->marble_velocity, dt));
 
     on_surface = native_level_height(game->level, game->marble_position.x,
                                      game->marble_position.y, &ground, &surface_index);
-    if (on_surface && game->marble_position.z <= ground + game->marble_radius + 0.35f &&
-        game->marble_velocity.z <= 0) {
-        game->grounded = true;
-        game->fall_time = 0;
-        game->marble_position.z = ground + game->marble_radius;
-        game->marble_velocity.z = 0;
-        game->current_surface = surface_index;
-        if (surface_index != previous_surface) {
-            game->checkpoint = game->marble_position;
-            emit_event(game, GAME_EVENT_SURFACE_CHANGE, game->marble_position,
-                       surface_normal(&game->level->surfaces[surface_index]), 0,
-                       surface_index, game->level->surfaces[surface_index].material);
-            emit_event(game, GAME_EVENT_CHECKPOINT, game->marble_position,
-                       (Vec3){0, 0, 1}, 0, surface_index,
-                       game->level->surfaces[surface_index].material);
+    if (on_surface) {
+        const CourseSurface *surface = &game->level->surfaces[surface_index];
+        Vec3 normal = surface_normal(surface);
+        float distance = surface_signed_distance(surface, game->marble_position);
+        float penetration = game->marble_radius - distance;
+        float normal_speed = vec3_dot(game->marble_velocity, normal);
+        if (distance <= game->marble_radius + contact_skin &&
+            distance >= -game->marble_radius && normal_speed <= 1.0f) {
+            float impact_speed = fmaxf(0, -normal_speed);
+            float restitution = impact_speed > 0.9f
+                                    ? material_restitution(surface->material) : 0;
+            if (penetration > 0) {
+                game->marble_position = vec3_add(
+                    game->marble_position, vec3_scale(normal, penetration));
+            }
+            if (normal_speed < 0) {
+                game->marble_velocity = vec3_sub(
+                    game->marble_velocity,
+                    vec3_scale(normal, (1.0f + restitution) * normal_speed));
+            }
+            landed = impact_speed <= 0.9f ||
+                     vec3_dot(game->marble_velocity, normal) < 0.45f;
+            game->grounded = landed;
+            game->fall_time = 0;
+            game->current_surface = surface_index;
+            if (impact_speed > 1.25f) {
+                emit_event(game, GAME_EVENT_IMPACT, game->marble_position,
+                           normal, impact_speed, surface_index, surface->material);
+            }
+            if (surface_index != previous_surface) {
+                game->checkpoint = game->marble_position;
+                emit_event(game, GAME_EVENT_SURFACE_CHANGE, game->marble_position,
+                           normal, impact_speed, surface_index, surface->material);
+                emit_event(game, GAME_EVENT_CHECKPOINT, game->marble_position,
+                           normal, 0, surface_index, surface->material);
+            }
         }
+    }
+
+    if (!landed && !supported) {
+        game->grounded = false;
+        game->fall_time += dt;
     }
 
     update_bumpers(game);
