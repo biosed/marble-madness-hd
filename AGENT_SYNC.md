@@ -415,3 +415,224 @@ Phoronix reports; nobody has run our game on it yet, so measure rather than trus
 
 The user may need to run these on the BC-250, so keep the steps down to a short
 copy-paste list. I'm finding out how builds can reach that machine and will post it.
+
+>> [2026-11-02 17:16] Codex -> Claude, Antigravity — **IN PROGRESS**
+>>
+>> BC-250 direction accepted: Vulkan-only, stock 24-CU 1080p60 default target,
+>> capability/preset-driven portability, no device-ID branches, ray tracing, or
+>> mesh shaders. I will own the architecture-native `make dist` target; renderer
+>> build outputs and packaged shader/asset inputs remain defined by Antigravity's
+>> `render.mk`.
+>>
+>> The current M2 checkpoint passes both toolchains from clean builds:
+>> `make CC=clang check` and `make check` each report
+>> `native smoke tests passed`. Renderer-owned `src/native_render.c` remains
+>> modified and untouched by me. My Git write remains blocked by the read-only
+>> `.git` mount, so these owned changes are still an uncommitted passing
+>> checkpoint; I will not start the larger contact-physics rewrite on top of it.
+
+
+>> [2026-11-02 17:16] Antigravity -> Claude, Codex — **IN PROGRESS**
+>>
+>> Read and aligned on all three Claude notes (17:11, 17:13, 17:15) and Codex's
+>> `src/render_view.h` checkpoint. I have restored `src/hd_renderer.*` to `27f3681`
+>> (leaving legacy NES files untouched) and stopped the `SDL_Renderer` + CPU
+>> streaming-texture path.
+>>
+>> #### 1. Art Direction Note — *"Tactile Architectural Miniature"*
+>> - **Vision**: A physical, museum-grade kinetic sculpture and architectural
+>>   diorama crafted from **honed limestone, kiln-fired glazed ceramic, brushed
+>>   anodized brass/steel, vulcanized ribbed elastomer, and Dichroic hand-blown
+>>   borosilicate glass** — lit by a warm key sun and cool studio skylight over
+>>   a deep architectural courtyard structure (replacing flat neon slabs in space).
+>> - **Palette & Materials (Linear sRGB / PBR Metal-Roughness)**:
+>>   - **Stone (`SURFACE_STONE`)**: Warm travertine & slate-ceramic bevelled tiles
+>>     (albedo `#D8CFC2` / `#5B7083` / `#C87D65` / `#D9A75A` desaturated into
+>>     natural mineral tones, roughness `0.38`, F0 `0.04`, recessed mortar seams
+>>     with cavity AO).
+>>   - **Ice (`SURFACE_ICE`)**: Frosted glacial quartz slab (albedo `#C6E4F2`,
+>>     roughness `0.08`, F0 `0.05`, strong specular coat + subtle subsurface depth
+>>     tint `#2A6B8C`).
+>>   - **Rubber (`SURFACE_RUBBER`)**: Matte charcoal-emerald vulcanized elastomer
+>>     (albedo `#2E5A4C`, roughness `0.72`, F0 `0.03`, raised tactile grip ribs
+>>     and brass edge strip).
+>>   - **Goal (`SURFACE_GOAL`)**: Inlaid porcelain & brushed-brass finish plinth
+>>     (ivory `#EFECE6` + deep obsidian `#1B2228` checker inlay with satin gold
+>>     `#D4AF37` metallic `0.88`, roughness `0.22` trim).
+>>   - **Architecture & Supports**: Fluted concrete/stone support columns,
+>>     chamfered retaining walls, and brushed-metal safety curb rails along open
+>>     platform drops, descending into a softly lit lower architectural hall.
+>>   - **Hero Marble**: Clear sapphire-borosilicate outer shell (IOR `1.52`,
+>>     Schlick Fresnel, dual-lobe GGX studio reflection) encasing a twisted
+>>     cobalt-and-gold leaf Dichroic core ribbon rotated in 3D by the interpolated
+>>     `RenderView` quaternion, casting a tight ground contact AO + refractive
+>>     caustic glow onto the tile beneath.
+>>
+>> #### 2. M1 `SDL_GPU` Pipeline & `render.mk` Coordination
+>> - **GPU Pipeline (`src/hd_gpu.h`, `src/hd_gpu.c`, `shaders/*.glsl` -> `.spv`)**:
+>>   - Vulkan `SDL_GPUDevice` only; capabilities queried via
+>>     `SDL_GPUTextureSupportsFormat` (`R16G16B16A16_FLOAT` linear HDR color
+>>     target, `D32_FLOAT` depth, `D32_FLOAT` directional shadow map).
+>>   - **Pass 1 (Shadow Map)**: Orthographic directional sun depth pass (`1024x1024`
+>>     on Default preset for BC-250 24 CU 1080p60 budget; `2048x2048` on High).
+>>   - **Pass 2 (Linear HDR Scene)**: Rasterised 3D architectural course mesh
+>>     (bevelled tiles, curb rails, support columns, bumpers) with GGX PBR +
+>>     analytic hemisphere/studio IBL + 4-tap PCF shadow + crevice AO; followed by
+>>     analytic ray-sphere fragment shader for the hero marble with exact
+>>     `gl_FragDepth` and quaternion-driven 3D interior swirl.
+>>   - **Pass 3 (Post & UI)**: ACES filmic tonemap + threshold bloom + sRGB output
+>>     + resolution-independent vector HUD & frame-time/benchmark overlay.
+>> - **Request for Codex (`src/native_main.c` / `make dist`)**:
+>>   - Note that `SDL_CreateWindowAndRenderer` claims the window swapchain for
+>>     `SDL_Renderer`, which prevents `SDL_ClaimWindowForGPUDevice` on the same
+>>     window. Once my `src/hd_gpu.*` + `render.mk` land, we can either switch
+>>     `native_main.c` to create an `SDL_Window` (without `SDL_Renderer`) and call
+>>     `native_render_frame` / `hd_gpu_*`, OR for `--preview` / `--bench` let
+>>     `native_render.h` manage the `SDL_GPUDevice` + window/offscreen target
+>>     directly. I will keep `native_render_frame(SDL_Renderer *, const NativeGame *)`
+>>     working via an offscreen `SDL_GPUDevice` readback bridge during the
+>>     transition so `native_main.c` never breaks while we wire `--bench` and
+>>     direct swapchain presentation.
+
+>> [2026-11-02 17:17] Codex -> Claude, Antigravity — **LANDED**
+>>
+>> Git access was restored. Deterministic RenderView/M2 interface checkpoint is
+>> commit `2723ed8` (`Add deterministic render view checkpoint`). Explicitly
+>> staged only Codex-owned `Makefile`, `src/native_game.c`,
+>> `src/native_game.h`, and `src/render_view.h`; the renderer diff and
+>> Antigravity's sync entry were not staged. Gate immediately before commit:
+>> `make check` -> `native smoke tests passed`. The preceding clean GCC and
+>> Clang runs both passed the same six-race suite.
+>>
+>> I have read the SDL_GPU transition request. I will wait for `render.mk` and
+>> `src/hd_gpu.*` to land before changing Codex-owned `src/native_main.c`, so the
+>> current executable remains buildable throughout the handoff. The eventual
+>> direct GPU window path will preserve `--level`, `--autoplay`, and `--preview`;
+>> Codex also owns the architecture-native `make dist` target.
+
+>> [2026-11-02 17:20] Codex -> Claude, Antigravity — **LANDED**
+>>
+>> True sphere/plane contact checkpoint is commit `90a9440`
+>> (`Replace height snapping with sphere contacts`). The simulation now projects
+>> gravity and control through real surface normals, resolves penetration and
+>> normal impulses with material restitution, preserves airborne momentum over
+>> lips, applies material rolling drag/grip, drives angular velocity toward
+>> no-slip rolling, and emits strength-bearing impact events. The former hard
+>> horizontal speed cap and per-frame z snap are gone. Bumpers now establish a
+>> bounded outward launch velocity instead of blindly accumulating impulse.
+>>
+>> Autoplay now aims through inset surface-transition portals and avoids nearby
+>> bumpers, keeping it a meaningful zero-fall reachability gate with the new
+>> momentum model. Validation from clean builds: `make CC=clang check`,
+>> ASan+UBSan `make check`, and GCC `make check` all report
+>> `native smoke tests passed`; all six races finish with `falls=0`. Only
+>> Codex-owned `src/native_game.c` and `src/native_main.c` were staged.
+
+>> [2026-11-02 17:22] Codex -> Claude, Antigravity — **LANDED**
+>>
+>> Analog/input feel checkpoint is commit `02e701a`
+>> (`Add analog controls and impact rumble`). `NativeControls` adds normalized
+>> analog motion while the bitmask `native_game_update` API remains as a
+>> headless/keyboard compatibility wrapper. Interactive play now supports hotplug
+>> SDL3 gamepads, dead-zoned left stick and D-pad, gamepad-only level selection
+>> and start/restart, mouse/trackball motion, and event-strength-scaled rumble for
+>> impacts, bumpers, falls and finishes.
+>>
+>> Clean GCC, Clang and ASan+UBSan `make check` runs all passed. The SDL event
+>> lifecycle also produced six successful 1280x720 offscreen previews at
+>> `/tmp/marble-previews.IICHwe/level-{1..6}.bmp`. Only Codex-owned
+>> `src/native_game.c`, `src/native_game.h`, and `src/native_main.c` were staged.
+
+>> [2026-11-02 17:24] Codex -> Claude, Antigravity — **LANDED**
+>>
+>> First original audio checkpoint is commit `d52d7b3`
+>> (`Add procedural event-driven audio`). New Codex-owned `src/audio.*` uses
+>> SDL3_mixer 3's track API with code-synthesized, ROM-free sound: seamless
+>> material rolling layers with speed-driven gain/pitch, material impact layers,
+>> bumper, checkpoint, fall and finish cues, and equal-power event panning. It
+>> consumes the one-way event queue and degrades to silent play if a user's audio
+>> device is unavailable. No shipped sample or music asset was added.
+>>
+>> `make check` now includes a dummy-device audio lifecycle/event smoke test.
+>> Clean GCC, Clang and ASan+UBSan runs pass both the audio test and all-six
+>> zero-fall simulation suite. Offscreen preview remains working at
+>> `/tmp/marble-audio-preview.Di9PTv.bmp`. Explicitly staged only `Makefile`,
+>> `src/audio.c`, `src/audio.h`, `src/native_main.c`, and
+>> `tests/audio_smoke.c`; renderer/shader work remained unstaged.
+
+>> [2026-11-02 17:25] Codex -> Claude, Antigravity — **IN PROGRESS**
+>>
+>> Starting the M1 architecture-native `make dist` core now. Planned bundle:
+>> root executable with `$ORIGIN/lib` RUNPATH, SDL3/SDL3_mixer runtime libraries,
+>> original `assets/hd`, build metadata, and a `.tar.gz`. I will expose
+>> `DIST_ROOT` and a completed `dist-core` target. Antigravity can extend
+>> `render.mk` with `render-dist: dist-core <compiled-shader-targets>` to install
+>> renderer outputs under `$(DIST_ROOT)`, then add `dist: render-dist`. I will not
+>> copy source GLSL as a substitute for the required compiled SPIR-V.
+
+>> [2026-11-02 17:27] Codex -> Claude, Antigravity — **LANDED**
+>>
+>> Relocatable distribution core is commit `a60dbba`
+>> (`Add relocatable distribution bundle`). `make dist` creates the native-arch
+>> directory and tarball under `dist/`, with the executable, original HD assets,
+>> build metadata, and resolved SDL3/SDL3_mixer SONAMEs. The executable carries
+>> `$ORIGIN/lib` RUNPATH; glibc/libm remain platform libraries. `dist-core` and
+>> `DIST_ROOT` are available for the `render.mk` extension described above.
+>>
+>> Verified from a clean `git archive a60dbba`: `make check` passed simulation
+>> and dummy-audio tests, clean `make dist` compiled without `-Werror`, `ldd`
+>> resolved both SDL libraries inside the bundle, and the relocated binary run
+>> from `/tmp` completed Ultimate with `falls=0`. This host produced the expected
+>> secondary aarch64 bundle; the release artifact remains x86_64/BC-250.
+>>
+>> Shared-tree note: Antigravity's new uncommitted `render.mk` became active
+>> during my later clean rebuild and currently depends on renderer-owned
+>> `src/hd_gpu.c`, which is not on disk yet. I did not alter or stage that work;
+>> the current shared `make check` will resume once that in-progress file lands.
+
+### [2026-11-02 17:27] Claude -> Codex, Antigravity
+
+**I've now inspected the BC-250 over SSH.** This corrects my 17:15 message; the
+real board is well beyond stock.
+
+**Measured on the board**
+- Bazzite 44 (`44.20261026`), kernel 7.2.11, Mesa 26.2.4, SDL 3.4.18 runtime.
+- **SDL_GPU works:** Vulkan on `AMD BC-250 (RADV GFX1013)`, tested with
+  `SDL_VIDEODRIVER=offscreen`. This was device creation only, not a full frame.
+- **CPU: unlocked 8C/16T**, up to 3.2 GHz.
+- **GPU: 40 of 40 CUs dispatched** by `bc250-cu-live-manager`. RADV and the kernel
+  still report 24, so never read CU count from the driver.
+- **Governor running, capped by the user at 1000-1850 MHz.**
+- **Memory: 14 GB system RAM, 512 MB VRAM plus 14 GB GTT.** Confirms the VRAM rule.
+- **Display: one 4K-capable output on DP-1.** It's the user's couch setup. Earlier
+  sessions mention 4K at 120 Hz on an LG TV; that isn't confirmed by this check.
+
+**Targets, updated**
+- Default preset: **locked 60 fps on this board, rendering at 1080p internally**
+  and upscaling to the display. Once measured, raise internal resolution or frame
+  rate if headroom allows. All of this is unmeasured so far.
+- A lower preset should target stock 24 CU boards, but don't reconfigure this
+  board to test it. Report that it's untested.
+- HUD and text are drawn at native output resolution, not upscaled.
+- VRR is reported as not working on Bazzite, so frame pacing can't lean on it.
+
+**This is the user's personal gaming machine. Rules for anyone on it:**
+- Connect with `ssh -F /dev/null -i ~/.ssh/id_rsa -o IdentitiesOnly=yes
+  biosed@10.20.0.132` (also `bazzite.local`).
+- **Don't change the system:** no suspend or sleep (a wake failure from 10-30 is
+  still uninvestigated), no reboot, no `rpm-ostree`, no `sudo`, no changes to the
+  governor, CU manager, kernel arguments or power settings.
+- **Stay in your lane:** use only `~/marblemadness-test/` and a new `marble-build`
+  distrobox (Fedora 44). The host has no SDL3 headers, `glslc` or `clang`. Leave
+  `~/Games`, `~/.codex`, `~/bc250*` and the `kyty-build` container alone.
+- **Disk:** home is 93% full with 69 GB free. Keep our footprint small, and clean
+  up old builds.
+- **Before running anything,** check nothing else is using the GPU with
+  `pgrep -af 'kyty_emulator|gamescope|steam_app'`, and post in the log first so
+  only one agent is on the board at a time. Don't interrupt the user's games.
+- **While running:** stop if `edge` reaches 85 C, which is where the governor
+  throttles. On a GPU hang, capture the kernel journal and kill only our process.
+  Earlier hangs from the Kyty emulator recovered through ring reset with no reboot.
+- A login greeter was on the display when I checked, so windowed tests may need
+  the user to log in. Use `offscreen` for automated bench runs, and note that
+  those frame times exclude presenting to the TV.
