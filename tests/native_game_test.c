@@ -1,3 +1,4 @@
+#include "levels.h"
 #include "native_game.h"
 #include "render_view.h"
 
@@ -257,7 +258,7 @@ static void test_landing_threshold(void)
     CHECK(game.dizzy_time == 0, "short drop leaves dizzy_time at zero");
 
     prepare_playing(&game);
-    CHECK(drop_until_event(&game, 3.0f, GAME_EVENT_DIZZY, &strength),
+    CHECK(drop_until_event(&game, 4.0f, GAME_EVENT_DIZZY, &strength),
           "a long hard drop emits GAME_EVENT_DIZZY");
     CHECK(strength >= 7.0f, "dizzy event carries hard impact strength (%.2f)",
           strength);
@@ -356,6 +357,71 @@ static void test_shatter_lifecycle(void)
           "shatter effect finishes when time expires");
     CHECK(game.falls == 0,
           "time-up during shatter does not respawn after the race");
+}
+
+static bool rolled_route_stuns(const NativeLevel *level, size_t surface_index,
+                               float speed, float stick)
+{
+    const CourseSurface *a = &level->surfaces[surface_index];
+    const CourseSurface *b = &level->surfaces[surface_index + 1];
+    float dx = (b->x0 + b->x1 - a->x0 - a->x1) * 0.5f;
+    float dy = (b->y0 + b->y1 - a->y0 - a->y1) * 0.5f;
+    float length = hypotf(dx, dy);
+    float x = (a->x0 + a->x1) * 0.5f;
+    float y = (a->y0 + a->y1) * 0.5f;
+    float height = 0;
+    unsigned surface = 0;
+    unsigned step;
+    NativeGame game;
+
+    if (!native_level_height(level, x, y, &height, &surface) ||
+        surface != surface_index) {
+        return false;
+    }
+    dx /= length;
+    dy /= length;
+    native_game_init(&game, level);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    game.marble_position = (Vec3){x, y, height + game.marble_radius};
+    game.previous_marble_position = game.marble_position;
+    game.marble_velocity = (Vec3){dx * speed, dy * speed, 0};
+    game.current_surface = surface;
+    game.grounded = true;
+    for (step = 0; step < 360; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){dx * stick, dy * stick, 0});
+        if (has_event(&game, GAME_EVENT_DIZZY, NULL) ||
+            has_event(&game, GAME_EVENT_SHATTER, NULL)) {
+            return true;
+        }
+        if (game.falls > 0 || game.current_surface > surface_index + 1) break;
+    }
+    return false;
+}
+
+static void test_ramp_flight_is_not_a_fall(void)
+{
+    const NativeLevel *intermediate = native_level_by_index(2);
+    unsigned stunned = 0;
+    size_t index;
+
+    puts("ramp flight is not a fall");
+    for (index = 0; index < native_level_count(); ++index) {
+        const NativeLevel *level = native_level_by_index(index);
+        size_t i;
+        for (i = 0; i + 1 < level->surface_count; ++i) {
+            float speed;
+            for (speed = 2.0f; speed <= 10.0f; speed += 2.0f) {
+                if (rolled_route_stuns(level, i, speed, 0)) ++stunned;
+            }
+        }
+    }
+    CHECK(stunned == 0, "coasting the route never stuns or shatters (%u did)",
+          stunned);
+    /* Playtest case: full stick down Intermediate's steep ramp to the 57% deck. */
+    CHECK(!rolled_route_stuns(intermediate, 7, 10.0f, 1.0f),
+          "full stick down a steep ramp lands without a stun");
 }
 
 static void test_dizzy_control_and_decay(void)
@@ -1674,6 +1740,7 @@ int main(void)
 {
     test_landing_threshold();
     test_shatter_lifecycle();
+    test_ramp_flight_is_not_a_fall();
     test_dizzy_control_and_decay();
     test_steelie_state_and_chase();
     test_steelie_collision_and_determinism();

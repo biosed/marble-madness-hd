@@ -15,7 +15,9 @@ NATIVE_OBJECTS := $(BUILD)/native_main.o $(BUILD)/native_game.o $(BUILD)/native_
 AUDIO_SMOKE_OBJECTS := $(BUILD)/audio_smoke_test.o $(BUILD)/audio.o \
 	$(BUILD)/audio_engine.o $(BUILD)/native_game.o
 AUDIO_ENGINE_TEST_OBJECTS := $(BUILD)/audio_engine_test.o $(BUILD)/audio_engine.o
-NATIVE_GAME_TEST_OBJECTS := $(BUILD)/native_game_test.o $(BUILD)/native_game.o
+NATIVE_GAME_TEST_OBJECTS := $(BUILD)/native_game_test.o $(BUILD)/native_game.o \
+	$(BUILD)/levels.o $(BUILD)/levels_beginner_intermediate.o \
+	$(BUILD)/levels_aerial_silly.o $(BUILD)/levels_ultimate.o
 
 .PHONY: all clean check dist dist-core
 

@@ -234,6 +234,9 @@ typedef struct NativeGame {
     Vec3 hazard_capture_start;
     unsigned capturing_hazard;
     float fall_time;
+    float air_peak_z;
+    float air_max_clearance;
+    bool air_over_void;
     float finish_time;
     Vec3 previous_steelie_position;
     Vec3 steelie_position;

@@ -129,6 +129,10 @@ static const float dizzy_duration = 2.0f;
 static const float dizzy_impact_speed = 7.0f;
 static const float dizzy_min_downward_speed = 6.0f;
 static const float dizzy_min_air_time = 0.30f;
+/* Only a real fall stuns: flying down a ramp at speed stays close to the course
+ * and lands hard, but it's the route, not a mistake. */
+static const float real_fall_height = 2.8f;
+static const float real_flight_clearance = 3.6f;
 static const float shatter_duration = 0.65f;
 static const float shatter_impact_speed = 14.0f;
 static const float shatter_min_downward_speed = 12.0f;
@@ -1673,7 +1677,11 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             float downward_speed = fmaxf(
                 0, -(game->marble_velocity.z - sample.surface_velocity.z));
             float air_time = game->fall_time;
-            bool will_shatter = !was_grounded &&
+            bool real_fall = game->air_max_clearance >= real_flight_clearance ||
+                             (game->air_over_void &&
+                              game->air_peak_z - game->marble_position.z >=
+                                  real_fall_height);
+            bool will_shatter = !was_grounded && real_fall &&
                 impact_speed >= shatter_impact_speed &&
                 downward_speed >= shatter_min_downward_speed &&
                 air_time >= shatter_min_air_time;
@@ -1709,7 +1717,8 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                 shattered = true;
                 emit_event(game, GAME_EVENT_SHATTER, game->marble_position,
                            normal, impact_speed, surface_index, surface->material);
-            } else if (!was_grounded && impact_speed >= dizzy_impact_speed &&
+            } else if (!was_grounded && real_fall &&
+                impact_speed >= dizzy_impact_speed &&
                 downward_speed >= dizzy_min_downward_speed &&
                 air_time >= dizzy_min_air_time) {
                 game->dizzy_time = dizzy_duration;
@@ -1734,7 +1743,22 @@ static void update_playing(NativeGame *game, float dt, float input_x,
     }
 
     if (!landed && !supported) {
+        NativeSurfaceSample below;
         game->grounded = false;
+        if (game->fall_time == 0) {
+            game->air_peak_z = game->marble_position.z;
+            game->air_max_clearance = 0;
+            game->air_over_void = false;
+        }
+        game->air_peak_z = fmaxf(game->air_peak_z, game->marble_position.z);
+        if (native_game_surface_sample(game, true, game->marble_position.x,
+                                       game->marble_position.y, &below)) {
+            game->air_max_clearance = fmaxf(
+                game->air_max_clearance,
+                game->marble_position.z - game->marble_radius - below.height);
+        } else {
+            game->air_over_void = true;
+        }
         game->fall_time += dt;
     }
 
@@ -1895,6 +1919,11 @@ uint64_t native_game_state_hash(const NativeGame *game)
     hash = hash_bytes(hash, &game->shatter_position,
                       sizeof(game->shatter_position));
     hash = hash_bytes(hash, &game->fall_time, sizeof(game->fall_time));
+    hash = hash_bytes(hash, &game->air_peak_z, sizeof(game->air_peak_z));
+    hash = hash_bytes(hash, &game->air_max_clearance,
+                      sizeof(game->air_max_clearance));
+    hash = hash_bytes(hash, &game->air_over_void,
+                      sizeof(game->air_over_void));
     hash = hash_bytes(hash, &game->finish_time, sizeof(game->finish_time));
     hash = hash_bytes(hash, &game->camera_x, sizeof(game->camera_x));
     hash = hash_bytes(hash, &game->camera_y, sizeof(game->camera_y));
