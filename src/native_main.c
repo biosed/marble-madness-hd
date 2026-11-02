@@ -1,6 +1,6 @@
 #include "audio.h"
+#include "hd_gpu.h"
 #include "native_game.h"
-#include "native_render.h"
 #include "levels.h"
 
 #include <SDL3/SDL.h>
@@ -16,11 +16,15 @@
 typedef struct Options {
     bool headless;
     bool autoplay;
+    bool benchmark;
+    bool fullscreen;
     unsigned level_index;
     unsigned steps;
+    unsigned benchmark_frames;
     int width;
     int height;
     const char *preview_path;
+    HdPreset preset;
 } Options;
 
 static void usage(FILE *stream, const char *program)
@@ -35,8 +39,26 @@ static void usage(FILE *stream, const char *program)
             "  --width N        initial window width (default 1280)\n"
             "  --height N       initial window height (default 720)\n"
             "  --preview FILE   render a deterministic BMP preview and exit\n"
+            "  --fullscreen     use a borderless desktop fullscreen window\n"
+            "  --preset NAME    low, default, or high (default: default)\n"
+            "  --bench          run the fixed offscreen GPU benchmark and exit\n"
+            "  --bench-frames N benchmark frame count (default 300)\n"
             "  --help           show this help\n",
             program);
+}
+
+static bool parse_preset(const char *text, HdPreset *preset)
+{
+    if (strcmp(text, "low") == 0) {
+        *preset = HD_PRESET_LOW;
+    } else if (strcmp(text, "default") == 0) {
+        *preset = HD_PRESET_DEFAULT;
+    } else if (strcmp(text, "high") == 0) {
+        *preset = HD_PRESET_HIGH;
+    } else {
+        return false;
+    }
+    return true;
 }
 
 static bool parse_unsigned(const char *text, unsigned *value)
@@ -55,13 +77,23 @@ static bool parse_unsigned(const char *text, unsigned *value)
 static bool parse_options(int argc, char **argv, Options *options)
 {
     int i;
-    *options = (Options){false, false, 0, 1200, 1280, 720, NULL};
+    *options = (Options){
+        .steps = 1200,
+        .benchmark_frames = 300,
+        .width = 1280,
+        .height = 720,
+        .preset = HD_PRESET_DEFAULT,
+    };
     for (i = 1; i < argc; ++i) {
         unsigned parsed;
         if (strcmp(argv[i], "--headless") == 0) {
             options->headless = true;
         } else if (strcmp(argv[i], "--autoplay") == 0) {
             options->autoplay = true;
+        } else if (strcmp(argv[i], "--bench") == 0) {
+            options->benchmark = true;
+        } else if (strcmp(argv[i], "--fullscreen") == 0) {
+            options->fullscreen = true;
         } else if (strcmp(argv[i], "--level") == 0 && i + 1 < argc) {
             if (!parse_unsigned(argv[++i], &parsed) || parsed == 0 ||
                 parsed > native_level_count()) {
@@ -73,6 +105,18 @@ static bool parse_options(int argc, char **argv, Options *options)
         } else if (strcmp(argv[i], "--steps") == 0 && i + 1 < argc) {
             if (!parse_unsigned(argv[++i], &options->steps)) {
                 fprintf(stderr, "invalid step count: %s\n", argv[i]);
+                return false;
+            }
+        } else if (strcmp(argv[i], "--bench-frames") == 0 && i + 1 < argc) {
+            if (!parse_unsigned(argv[++i], &options->benchmark_frames) ||
+                options->benchmark_frames == 0) {
+                fprintf(stderr, "invalid benchmark frame count: %s\n", argv[i]);
+                return false;
+            }
+        } else if (strcmp(argv[i], "--preset") == 0 && i + 1 < argc) {
+            if (!parse_preset(argv[++i], &options->preset)) {
+                fprintf(stderr, "invalid preset (expected low, default, or high): %s\n",
+                        argv[i]);
                 return false;
             }
         } else if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) {
@@ -96,6 +140,11 @@ static bool parse_options(int argc, char **argv, Options *options)
             fprintf(stderr, "unknown or incomplete option: %s\n", argv[i]);
             return false;
         }
+    }
+    if ((options->headless ? 1 : 0) + (options->benchmark ? 1 : 0) +
+            (options->preview_path != NULL ? 1 : 0) > 1) {
+        fprintf(stderr, "--headless, --bench, and --preview are mutually exclusive\n");
+        return false;
     }
     return true;
 }
@@ -205,6 +254,56 @@ static int run_headless(const Options *options)
            game.race_start_cue_time, game.falls,
            (unsigned long long)native_game_state_hash(&game));
     return 0;
+}
+
+static int run_preview(const Options *options)
+{
+    NativeGame game;
+    RenderView view;
+    unsigned step;
+    int result = 1;
+
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
+        fprintf(stderr, "SDL initialization failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    native_game_init(&game, native_level_by_index(options->level_index));
+    native_game_start(&game);
+    for (step = 0; step < options->steps; ++step) {
+        native_game_update(&game, 1.0f / 120.0f,
+                           options->autoplay ? autoplay_input(&game)
+                                             : headless_demo_input(step));
+    }
+    view = native_game_render_view(&game, 1.0f);
+    if (!hd_gpu_save_preview_bmp(&view, options->width, options->height,
+                                 options->preset, options->preview_path)) {
+        fprintf(stderr, "preview capture failed: %s\n", SDL_GetError());
+        goto cleanup;
+    }
+    result = 0;
+
+cleanup:
+    hd_gpu_shutdown();
+    SDL_Quit();
+    return result;
+}
+
+static int run_benchmark(const Options *options)
+{
+    bool ok;
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
+        fprintf(stderr, "SDL initialization failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    ok = hd_gpu_run_benchmark(native_level_by_index(options->level_index),
+                              options->width, options->height,
+                              options->preset, options->benchmark_frames);
+    if (!ok) {
+        fprintf(stderr, "GPU benchmark failed: %s\n", SDL_GetError());
+    }
+    hd_gpu_shutdown();
+    SDL_Quit();
+    return ok ? 0 : 1;
 }
 
 static void update_key(uint32_t *input, SDL_Keycode key, bool down, bool *running)
@@ -370,7 +469,6 @@ static void rumble_for_events(SDL_Gamepad *gamepad, const NativeGame *game)
 static int run_interactive(const Options *options)
 {
     SDL_Window *window = NULL;
-    SDL_Renderer *renderer = NULL;
     SDL_Gamepad *gamepad = NULL;
     NativeAudio *audio = NULL;
     NativeGame game;
@@ -387,32 +485,26 @@ static int run_interactive(const Options *options)
         fprintf(stderr, "SDL initialization failed: %s\n", SDL_GetError());
         return 1;
     }
-    if (!SDL_CreateWindowAndRenderer("Marble Madness: Native HD",
-                                     options->width, options->height,
-                                     SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
-                                         (options->preview_path != NULL ? SDL_WINDOW_HIDDEN : 0),
-                                     &window, &renderer)) {
+    window = SDL_CreateWindow("Marble Madness: Native HD",
+                              options->width, options->height,
+                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+                                  (options->fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
+    if (window == NULL) {
         fprintf(stderr, "window creation failed: %s\n", SDL_GetError());
         goto cleanup;
     }
-    SDL_SetRenderVSync(renderer, 1);
+    if (!hd_gpu_init_window(window, options->preset)) {
+        fprintf(stderr, "GPU initialization failed: %s\n", SDL_GetError());
+        goto cleanup;
+    }
+    fprintf(stderr, "renderer: SDL_GPU direct swapchain (%s)\n",
+            hd_gpu_get_swapchain_composition_name());
     gamepad = open_first_gamepad();
-    if (options->preview_path == NULL) {
-        audio = native_audio_create();
-        if (audio == NULL) {
-            fprintf(stderr, "audio disabled: %s\n", SDL_GetError());
-        }
+    audio = native_audio_create();
+    if (audio == NULL) {
+        fprintf(stderr, "audio disabled: %s\n", SDL_GetError());
     }
     native_game_init(&game, native_level_by_index(selected_level));
-    if (options->preview_path != NULL) {
-        unsigned step;
-        native_game_start(&game);
-        for (step = 0; step < options->steps; ++step) {
-            native_game_update(&game, 1.0f / 120.0f,
-                               options->autoplay ? autoplay_input(&game)
-                                                 : headless_demo_input(step));
-        }
-    }
     previous_time = SDL_GetTicksNS();
 
     while (running) {
@@ -479,19 +571,13 @@ static int run_interactive(const Options *options)
             mouse_y *= expf(-8.0f / 120.0f);
             accumulator -= 1.0 / 120.0;
         }
-        if (!native_render_frame(renderer, &game)) {
-            fprintf(stderr, "rendering failed: %s\n", SDL_GetError());
-            goto cleanup;
-        }
-        if (options->preview_path != NULL) {
-            SDL_Surface *surface = SDL_RenderReadPixels(renderer, NULL);
-            if (surface == NULL || !SDL_SaveBMP(surface, options->preview_path)) {
-                fprintf(stderr, "preview capture failed: %s\n", SDL_GetError());
-                SDL_DestroySurface(surface);
+        {
+            RenderView view = native_game_render_view(
+                &game, (float)(accumulator / (1.0 / 120.0)));
+            if (!hd_gpu_render_window(window, &view)) {
+                fprintf(stderr, "rendering failed: %s\n", SDL_GetError());
                 goto cleanup;
             }
-            SDL_DestroySurface(surface);
-            running = false;
         }
     }
     result = 0;
@@ -499,7 +585,7 @@ static int run_interactive(const Options *options)
 cleanup:
     native_audio_destroy(audio);
     if (gamepad != NULL) SDL_CloseGamepad(gamepad);
-    SDL_DestroyRenderer(renderer);
+    hd_gpu_shutdown();
     SDL_DestroyWindow(window);
     SDL_Quit();
     return result;
@@ -512,6 +598,9 @@ int main(int argc, char **argv)
         usage(stderr, argv[0]);
         return 2;
     }
-    return options.headless ? run_headless(&options) : run_interactive(&options);
+    if (options.headless) return run_headless(&options);
+    if (options.benchmark) return run_benchmark(&options);
+    if (options.preview_path != NULL) return run_preview(&options);
+    return run_interactive(&options);
 }
 

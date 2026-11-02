@@ -3,6 +3,18 @@ set -eu
 
 program=${1:-./build/marble-hd}
 
+help=$($program --help)
+printf '%s\n' "$help" | grep -q -- '--fullscreen'
+printf '%s\n' "$help" | grep -q -- '--bench-frames N'
+if $program --headless --bench >/dev/null 2>&1; then
+    printf 'mutually exclusive run modes were accepted\n' >&2
+    exit 1
+fi
+if $program --preset invalid >/dev/null 2>&1; then
+    printf 'invalid renderer preset was accepted\n' >&2
+    exit 1
+fi
+
 short=$($program --headless --steps 1)
 printf '%s\n' "$short" | grep -q ' steps=1 mode=1 '
 printf '%s\n' "$short" | grep -q ' countdown=2.9917 '
