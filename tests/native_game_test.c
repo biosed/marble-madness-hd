@@ -261,8 +261,8 @@ static void test_landing_threshold(void)
           "a long hard drop emits GAME_EVENT_DIZZY");
     CHECK(strength >= 7.0f, "dizzy event carries hard impact strength (%.2f)",
           strength);
-    CHECK(game.dizzy_time > 1.19f && game.dizzy_time <= 1.2f,
-          "hard landing starts about 1.2 seconds of dizziness (%.3f)",
+    CHECK(game.dizzy_time > 1.99f && game.dizzy_time <= 2.0f,
+          "hard landing starts about 2 seconds of dizziness (%.3f)",
           game.dizzy_time);
 }
 
@@ -368,13 +368,13 @@ static void test_dizzy_control_and_decay(void)
     puts("dizzy control and decay");
     prepare_playing(&normal);
     prepare_playing(&dizzy);
-    dizzy.dizzy_time = 1.2f;
+    dizzy.dizzy_time = 2.0f;
     for (step = 0; step < 30; ++step) {
         NativeControls controls = {1, 0, 0};
         native_game_update_controls(&normal, 1.0f / 120.0f, controls);
         native_game_update_controls(&dizzy, 1.0f / 120.0f, controls);
     }
-    CHECK(dizzy.marble_velocity.x < normal.marble_velocity.x * 0.8f,
+    CHECK(dizzy.marble_velocity.x < normal.marble_velocity.x * 0.25f,
           "dizziness reduces steering authority (%.2f vs %.2f)",
           dizzy.marble_velocity.x, normal.marble_velocity.x);
     CHECK(fabsf(dizzy.marble_velocity.y) > 0.001f &&
@@ -383,13 +383,13 @@ static void test_dizzy_control_and_decay(void)
           dizzy.marble_velocity.y);
 
     prepare_playing(&resting);
-    resting.dizzy_time = 1.2f;
-    for (step = 0; step < 145; ++step) {
+    resting.dizzy_time = 2.0f;
+    for (step = 0; step < 245; ++step) {
         native_game_update_controls(&resting, 1.0f / 120.0f,
                                     (NativeControls){0, 0, 0});
     }
     CHECK(resting.dizzy_time == 0,
-          "dizziness clears after its 1.2 second recovery window");
+          "dizziness clears after its 2 second recovery window");
     CHECK(fabsf(resting.marble_position.x) < 0.000001f &&
               fabsf(resting.marble_position.y) < 0.000001f,
           "wobble never drifts a hands-off marble");

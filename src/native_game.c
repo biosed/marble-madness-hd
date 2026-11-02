@@ -125,7 +125,7 @@ static float material_restitution(SurfaceMaterial material)
     return 0.12f;
 }
 
-static const float dizzy_duration = 1.2f;
+static const float dizzy_duration = 2.0f;
 static const float dizzy_impact_speed = 7.0f;
 static const float dizzy_min_downward_speed = 6.0f;
 static const float dizzy_min_air_time = 0.30f;
@@ -1532,12 +1532,19 @@ static void update_playing(NativeGame *game, float dt, float input_x,
     update_wave_ramps(game);
 
     if (game->dizzy_time > 0) {
-        float phase = (dizzy_duration - game->dizzy_time) * 12.0f;
-        float angle = sinf(phase) * 0.14f;
+        /* Stunned on landing: almost no steering at first, recovering over the
+         * second half. The marble keeps its momentum, so a stun near an edge
+         * is dangerous. Input is only scaled and rotated, so a hands-off
+         * marble never drifts. */
+        float recovery = 1.0f - game->dizzy_time / dizzy_duration;
+        float ramp = fminf(1.0f, fmaxf(0.0f, (recovery - 0.4f) / 0.6f));
+        float authority = 0.10f + 0.90f * ramp * ramp * (3.0f - 2.0f * ramp);
+        float angle = sinf(recovery * dizzy_duration * 9.0f) * 0.7f *
+                      (1.0f - recovery);
         float cosine = cosf(angle);
         float sine = sinf(angle);
-        float reduced_x = input_x * 0.68f;
-        float reduced_y = input_y * 0.68f;
+        float reduced_x = input_x * authority;
+        float reduced_y = input_y * authority;
         input_x = reduced_x * cosine - reduced_y * sine;
         input_y = reduced_x * sine + reduced_y * cosine;
     }
