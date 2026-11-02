@@ -48,6 +48,8 @@ typedef struct SceneFragUBO {
     float bumper_col_int[4][4];
     float trail_pos_age[4][4];
     float shockwave_pos_rad[4][4];
+    float finish_pos_rad[4];
+    float finish_state[4];
 } SceneFragUBO;
 
 typedef struct MarbleVertUBO {
@@ -153,6 +155,8 @@ typedef struct HdGpuState {
 
     uint64_t last_frame_ns;
     float smooth_frame_ms;
+    float finish_effect_time;
+    float anim_clock;
 } HdGpuState;
 
 static HdGpuState g_gpu;
@@ -1681,6 +1685,494 @@ static const NativeCourseAsset *get_demo_course_asset(void)
     return &asset;
 }
 
+/* --- 3D WipEout / Tron Finish Gate Arch & Goal Target Bullseye --- */
+
+static void compute_finish_gate_pose(const NativeLevel *level,
+                                     const NativeCourseAsset *course,
+                                     Vec3 *out_center, float *out_radius,
+                                     float *out_dir_x, float *out_dir_y,
+                                     float *out_span_half)
+{
+    float gx = (level != NULL) ? level->goal.x : 22.0f;
+    float gy = (level != NULL) ? level->goal.y : 8.5f;
+    float gz = (level != NULL) ? level->goal.z : 10.0f;
+    float g_rad = (level != NULL && level->goal_radius > 0.1f) ? level->goal_radius : 1.15f;
+    float dir_x = 0.0f;
+    float dir_y = 1.0f;
+    float span_half = fmaxf(g_rad * 2.15f, 2.50f);
+
+    if (course != NULL) {
+        size_t i;
+        bool has_gate_anchor = false;
+        bool has_route_goal = false;
+        float goal_sum_x = 0.0f, goal_sum_y = 0.0f, goal_sum_z = 0.0f;
+        float other_sum_x = 0.0f, other_sum_y = 0.0f;
+        float goal_min_x = 1e9f, goal_max_x = -1e9f;
+        float goal_min_y = 1e9f, goal_max_y = -1e9f;
+        uint32_t goal_cells = 0, other_cells = 0;
+
+        for (i = 0; i < course->anchor_count; ++i) {
+            const NativeCourseAnchor *an = &course->anchors[i];
+            if ((an->flags & NATIVE_COURSE_ANCHOR_INACTIVE) == 0 &&
+                an->kind == NATIVE_COURSE_ANCHOR_GATE) {
+                gx = native_course_q_to_float(an->x_q);
+                gy = native_course_q_to_float(an->y_q);
+                gz = native_course_q_to_float(an->z_q);
+                if (an->parameters[0] > 0) {
+                    g_rad = fmaxf(0.85f, native_course_q_to_float(an->parameters[0]));
+                }
+                has_gate_anchor = true;
+                break;
+            }
+        }
+
+        if (course->route_count > 0) {
+            const NativeCourseRouteNode *last = &course->route[course->route_count - 1];
+            if ((last->flags & NATIVE_COURSE_ROUTE_GOAL) != 0) {
+                if (!has_gate_anchor) {
+                    gx = native_course_q_to_float(last->x_q);
+                    gy = native_course_q_to_float(last->y_q);
+                    gz = native_course_q_to_float(last->z_q);
+                    g_rad = fmaxf(0.85f, native_course_q_to_float(last->radius_q));
+                }
+                has_route_goal = true;
+            }
+        }
+
+        for (i = 0; i < course->patch_count; ++i) {
+            const NativeCoursePatch *p = &course->patches[i];
+            uint32_t row, col;
+            for (row = 0; row < p->rows; ++row) {
+                for (col = 0; col < p->columns; ++col) {
+                    Vec3 base_c[4], top_c[4];
+                    const NativeCourseCell *cell = NULL;
+                    const NativeCourseType *type = NULL;
+                    if (!course_patch_cell_corners(course, p, col, row,
+                                                   base_c, top_c, &cell, &type)) {
+                        continue;
+                    }
+                    if ((type->flags & NATIVE_COURSE_TYPE_GOAL) != 0) {
+                        float cx = 0.5f * (top_c[0].x + top_c[3].x);
+                        float cy = 0.5f * (top_c[0].y + top_c[3].y);
+                        float cz = 0.25f * (top_c[0].z + top_c[1].z + top_c[2].z + top_c[3].z);
+                        goal_sum_x += cx;
+                        goal_sum_y += cy;
+                        goal_sum_z += cz;
+                        if (top_c[0].x < goal_min_x) goal_min_x = top_c[0].x;
+                        if (top_c[3].x > goal_max_x) goal_max_x = top_c[3].x;
+                        if (top_c[0].y < goal_min_y) goal_min_y = top_c[0].y;
+                        if (top_c[3].y > goal_max_y) goal_max_y = top_c[3].y;
+                        ++goal_cells;
+                    } else {
+                        other_sum_x += top_c[0].x;
+                        other_sum_y += top_c[0].y;
+                        ++other_cells;
+                    }
+                }
+            }
+        }
+
+        if (!has_gate_anchor && !has_route_goal && goal_cells > 0) {
+            gx = goal_sum_x / (float)goal_cells;
+            gy = goal_sum_y / (float)goal_cells;
+            gz = goal_sum_z / (float)goal_cells;
+        }
+
+        if (course->route_count >= 2) {
+            const NativeCourseRouteNode *prev = &course->route[course->route_count - 2];
+            float dx = gx - native_course_q_to_float(prev->x_q);
+            float dy = gy - native_course_q_to_float(prev->y_q);
+            if (fabsf(dx) >= fabsf(dy)) {
+                dir_x = (dx >= 0.0f) ? 1.0f : -1.0f;
+                dir_y = 0.0f;
+            } else {
+                dir_x = 0.0f;
+                dir_y = (dy >= 0.0f) ? 1.0f : -1.0f;
+            }
+        } else if (goal_cells > 0 && other_cells > 0) {
+            float dx = (goal_sum_x / (float)goal_cells) - (other_sum_x / (float)other_cells);
+            float dy = (goal_sum_y / (float)goal_cells) - (other_sum_y / (float)other_cells);
+            if (fabsf(dx) >= fabsf(dy)) {
+                dir_x = (dx >= 0.0f) ? 1.0f : -1.0f;
+                dir_y = 0.0f;
+            } else {
+                dir_x = 0.0f;
+                dir_y = (dy >= 0.0f) ? 1.0f : -1.0f;
+            }
+        }
+
+        if (goal_cells > 0) {
+            float max_lat = (fabsf(dir_y) > 0.5f)
+                                ? fminf(gx - goal_min_x, goal_max_x - gx) - 0.15f
+                                : fminf(gy - goal_min_y, goal_max_y - gy) - 0.15f;
+            span_half = clamp_f(span_half, g_rad * 1.40f, fmaxf(g_rad * 1.40f, max_lat));
+        }
+    } else if (level != NULL && level->surface_count > 0) {
+        unsigned goal_surf_idx = 0;
+        size_t i;
+        float dx = 0.0f, dy = 1.0f;
+
+        if (!native_level_height(level, gx, gy, &gz, &goal_surf_idx)) {
+            for (i = 0; i < level->surface_count; ++i) {
+                if (level->surfaces[i].material == SURFACE_GOAL) {
+                    goal_surf_idx = (unsigned)i;
+                }
+            }
+            gz = level->surfaces[goal_surf_idx].z;
+        }
+
+        if (goal_surf_idx > 0 && goal_surf_idx < level->surface_count) {
+            const CourseSurface *s_prev = &level->surfaces[goal_surf_idx - 1];
+            float prev_cx = 0.5f * (s_prev->x0 + s_prev->x1);
+            float prev_cy = 0.5f * (s_prev->y0 + s_prev->y1);
+            dx = gx - prev_cx;
+            dy = gy - prev_cy;
+        } else {
+            dx = gx - level->spawn.x;
+            dy = gy - level->spawn.y;
+        }
+
+        if (fabsf(dx) >= fabsf(dy)) {
+            dir_x = (dx >= 0.0f) ? 1.0f : -1.0f;
+            dir_y = 0.0f;
+        } else {
+            dir_x = 0.0f;
+            dir_y = (dy >= 0.0f) ? 1.0f : -1.0f;
+        }
+
+        if (goal_surf_idx < level->surface_count) {
+            const CourseSurface *s_goal = &level->surfaces[goal_surf_idx];
+            float max_lat = (fabsf(dir_y) > 0.5f)
+                                ? fminf(gx - s_goal->x0, s_goal->x1 - gx) - 0.55f
+                                : fminf(gy - s_goal->y0, s_goal->y1 - gy) - 0.55f;
+            span_half = clamp_f(span_half, g_rad * 1.55f, fmaxf(g_rad * 1.55f, max_lat));
+        }
+    }
+
+    if (out_center != NULL) *out_center = (Vec3){gx, gy, gz};
+    if (out_radius != NULL) *out_radius = g_rad;
+    if (out_dir_x != NULL)  *out_dir_x  = dir_x;
+    if (out_dir_y != NULL)  *out_dir_y  = dir_y;
+    if (out_span_half != NULL) *out_span_half = span_half;
+}
+
+static Vec3 finish_local_pt(Vec3 origin, float dir_x, float dir_y,
+                            float f, float r, float h)
+{
+    float rx = -dir_y;
+    float ry =  dir_x;
+    return (Vec3){
+        origin.x + dir_x * f + rx * r,
+        origin.y + dir_y * f + ry * r,
+        origin.z + h,
+    };
+}
+
+static Vec3 finish_local_norm(float dir_x, float dir_y,
+                              float nf, float nr, float nh)
+{
+    float rx = -dir_y;
+    float ry =  dir_x;
+    float wx = dir_x * nf + rx * nr;
+    float wy = dir_y * nf + ry * nr;
+    float wz = nh;
+    float len = sqrtf(wx * wx + wy * wy + wz * wz);
+    if (len > 1e-5f) {
+        wx /= len; wy /= len; wz /= len;
+    } else {
+        wz = 1.0f;
+    }
+    return (Vec3){wx, wy, wz};
+}
+
+static void mb_add_finish_frustum(MeshBuilder *mb, Vec3 origin,
+                                  float dir_x, float dir_y,
+                                  float bf0, float br0, float bf1, float br1, float bh,
+                                  float tf0, float tr0, float tf1, float tr1, float th,
+                                  float u0, float v0, float u1, float v1,
+                                  float cr, float cg, float cb, float mat)
+{
+    Vec3 b00 = finish_local_pt(origin, dir_x, dir_y, bf0, br0, bh);
+    Vec3 b10 = finish_local_pt(origin, dir_x, dir_y, bf1, br0, bh);
+    Vec3 b11 = finish_local_pt(origin, dir_x, dir_y, bf1, br1, bh);
+    Vec3 b01 = finish_local_pt(origin, dir_x, dir_y, bf0, br1, bh);
+
+    Vec3 t00 = finish_local_pt(origin, dir_x, dir_y, tf0, tr0, th);
+    Vec3 t10 = finish_local_pt(origin, dir_x, dir_y, tf1, tr0, th);
+    Vec3 t11 = finish_local_pt(origin, dir_x, dir_y, tf1, tr1, th);
+    Vec3 t01 = finish_local_pt(origin, dir_x, dir_y, tf0, tr1, th);
+
+    Vec3 n_top   = finish_local_norm(dir_x, dir_y,  0.0f,  0.0f,  1.0f);
+    Vec3 n_bot   = finish_local_norm(dir_x, dir_y,  0.0f,  0.0f, -1.0f);
+    Vec3 n_front = finish_local_norm(dir_x, dir_y, -1.0f,  0.0f,  0.15f);
+    Vec3 n_back  = finish_local_norm(dir_x, dir_y,  1.0f,  0.0f,  0.15f);
+    Vec3 n_left  = finish_local_norm(dir_x, dir_y,  0.0f, -1.0f,  0.15f);
+    Vec3 n_right = finish_local_norm(dir_x, dir_y,  0.0f,  1.0f,  0.15f);
+
+    /* Top & Bottom */
+    mb_add_quad(mb, t00, t10, t11, t01, n_top,   u0, v0, u1, v1, cr, cg, cb, mat);
+    mb_add_quad(mb, b01, b11, b10, b00, n_bot,   u0, v0, u1, v1, cr, cg, cb, mat);
+    /* Front (-f, facing approaching marble) & Back (+f) */
+    mb_add_quad(mb, b00, b01, t01, t00, n_front, u0, v0, u1, v1, cr, cg, cb, mat);
+    mb_add_quad(mb, b11, b10, t10, t11, n_back,  u0, v0, u1, v1, cr, cg, cb, mat);
+    /* Left (-r) & Right (+r) */
+    mb_add_quad(mb, b10, b00, t00, t10, n_left,  u0, v0, u1, v1, cr, cg, cb, mat);
+    mb_add_quad(mb, b01, b11, t11, t01, n_right, u0, v0, u1, v1, cr, cg, cb, mat);
+}
+
+static void mb_add_finish_gate_arch(MeshBuilder *mb, const NativeLevel *level,
+                                    const NativeCourseAsset *course)
+{
+    Vec3 origin;
+    float g_rad, dir_x, dir_y, span_half;
+    float f_gate;
+    Vec3 n_up = {0.0f, 0.0f, 1.0f};
+    int s_idx, k;
+
+    if (level == NULL && course == NULL) return;
+    compute_finish_gate_pose(level, course, &origin, &g_rad, &dir_x, &dir_y, &span_half);
+    f_gate = -g_rad * 0.72f;
+
+    /*
+     * 1. Raised 3D Finish Line Threshold Strip across the Gate Entrance (f = f_gate)
+     *    Checkered center threshold bar (mat_id = 3.0) flanked by white-hot cyan & gold Tron light rails (mat_id = 4.0)
+     */
+    mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                          f_gate - 0.34f, -span_half + 0.18f, f_gate + 0.34f, span_half - 0.18f, 0.004f,
+                          f_gate - 0.32f, -span_half + 0.18f, f_gate + 0.32f, span_half - 0.18f, 0.024f,
+                          0.0f, 0.0f, 1.0f, span_half * 2.0f,
+                          0.20f, 0.96f, 0.82f, 3.0f);
+    /* Front & rear glowing threshold neon rails */
+    mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                          f_gate - 0.42f, -span_half + 0.12f, f_gate - 0.34f, span_half - 0.12f, 0.005f,
+                          f_gate - 0.41f, -span_half + 0.12f, f_gate - 0.35f, span_half - 0.12f, 0.036f,
+                          0.0f, 0.0f, 1.0f, 1.0f,
+                          1.00f, 0.78f, 0.16f, 4.0f);
+    mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                          f_gate + 0.34f, -span_half + 0.12f, f_gate + 0.42f, span_half - 0.12f, 0.005f,
+                          f_gate + 0.35f, -span_half + 0.12f, f_gate + 0.41f, span_half - 0.12f, 0.036f,
+                          0.0f, 0.0f, 1.0f, 1.0f,
+                          0.16f, 0.98f, 0.86f, 4.0f);
+
+    /*
+     * 2. Approach Funnel Neon Guide Rails & 3 WipEout Finish Chevrons leading into the Gate
+     */
+    for (s_idx = -1; s_idx <= 1; s_idx += 2) {
+        float side = (float)s_idx;
+        float r_in0  = side * (span_half * 1.04f - 0.04f);
+        float r_out0 = side * (span_half * 1.04f + 0.04f);
+        float r_in1  = side * (span_half - 0.04f);
+        float r_out1 = side * (span_half + 0.04f);
+        float rl0 = fminf(r_in0, r_out0), rr0 = fmaxf(r_in0, r_out0);
+        float rl1 = fminf(r_in1, r_out1), rr1 = fmaxf(r_in1, r_out1);
+        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                              f_gate - 2.35f, rl0, f_gate - 0.44f, rr1, 0.004f,
+                              f_gate - 2.35f, rl0, f_gate - 0.44f, rr1, 0.034f,
+                              0.0f, 0.0f, 1.0f, 1.0f,
+                              0.18f, 0.96f, 0.82f, 4.0f);
+        (void)rr0; (void)rl1;
+    }
+
+    for (k = 0; k < 3; ++k) {
+        float fc = f_gate - 2.05f + (float)k * 0.62f;
+        float hw = fminf(span_half * 0.46f, 1.15f);
+        float sw = 0.42f;
+        float th = 0.18f;
+        float order = (float)k * 0.28f;
+        Vec3 p0 = finish_local_pt(origin, dir_x, dir_y, fc - sw,        -hw, 0.016f);
+        Vec3 p1 = finish_local_pt(origin, dir_x, dir_y, fc + sw * 0.5f, 0.0f, 0.016f);
+        Vec3 p2 = finish_local_pt(origin, dir_x, dir_y, fc - sw,         hw, 0.016f);
+        Vec3 p3 = finish_local_pt(origin, dir_x, dir_y, fc - (sw + th),  hw, 0.016f);
+        Vec3 p4 = finish_local_pt(origin, dir_x, dir_y, fc + sw * 0.5f - th, 0.0f, 0.016f);
+        Vec3 p5 = finish_local_pt(origin, dir_x, dir_y, fc - (sw + th), -hw, 0.016f);
+        mb_add_quad(mb, p0, p1, p4, p5, n_up, order, 0.0f, order, 1.0f, 1.0f, 0.42f, 0.05f, 8.0f);
+        mb_add_quad(mb, p1, p2, p3, p4, n_up, order, 0.0f, order, 1.0f, 1.0f, 0.42f, 0.05f, 8.0f);
+    }
+
+    /*
+     * 3. 3D Concentric Glowing Target Bullseye Rings around level->goal (f = 0, r = 0)
+     */
+    {
+        enum { RING_SEGS = 28 };
+        float r_outer_in  = g_rad - 0.048f;
+        float r_outer_out = g_rad + 0.048f;
+        float r_inner_in  = g_rad * 0.48f - 0.040f;
+        float r_inner_out = g_rad * 0.48f + 0.040f;
+        for (k = 0; k < RING_SEGS; ++k) {
+            float a0 = (float)k * TAU_F / (float)RING_SEGS;
+            float a1 = (float)(k + 1) * TAU_F / (float)RING_SEGS;
+            float c0 = cosf(a0), s0 = sinf(a0);
+            float c1 = cosf(a1), s1 = sinf(a1);
+
+            /* Outer Goal Trigger Ring (Cyan-Mint) */
+            Vec3 q00 = finish_local_pt(origin, dir_x, dir_y, c0 * r_outer_in,  s0 * r_outer_in,  0.018f);
+            Vec3 q10 = finish_local_pt(origin, dir_x, dir_y, c1 * r_outer_in,  s1 * r_outer_in,  0.018f);
+            Vec3 q11 = finish_local_pt(origin, dir_x, dir_y, c1 * r_outer_out, s1 * r_outer_out, 0.018f);
+            Vec3 q01 = finish_local_pt(origin, dir_x, dir_y, c0 * r_outer_out, s0 * r_outer_out, 0.018f);
+            mb_add_quad(mb, q00, q10, q11, q01, n_up, 0.0f, 0.0f, 1.0f, 1.0f,
+                        0.16f, 0.98f, 0.84f, 4.0f);
+
+            /* Inner Bullseye Ring (Arcade Gold) */
+            Vec3 i00 = finish_local_pt(origin, dir_x, dir_y, c0 * r_inner_in,  s0 * r_inner_in,  0.020f);
+            Vec3 i10 = finish_local_pt(origin, dir_x, dir_y, c1 * r_inner_in,  s1 * r_inner_in,  0.020f);
+            Vec3 i11 = finish_local_pt(origin, dir_x, dir_y, c1 * r_inner_out, s1 * r_inner_out, 0.020f);
+            Vec3 i01 = finish_local_pt(origin, dir_x, dir_y, c0 * r_inner_out, s0 * r_inner_out, 0.020f);
+            mb_add_quad(mb, i00, i10, i11, i01, n_up, 0.0f, 0.0f, 1.0f, 1.0f,
+                        1.00f, 0.78f, 0.16f, 4.0f);
+        }
+    }
+
+    /*
+     * 4. Twin Canted WipEout / Tron Gate Pylons (Left & Right at r = +/- span_half)
+     */
+    for (s_idx = -1; s_idx <= 1; s_idx += 2) {
+        float side = (float)s_idx;
+        float r_base = side * span_half;
+        float r_mid  = side * (span_half - 0.24f);
+        float r_top  = side * (span_half - 0.64f);
+        float r_fin  = side * (span_half - 0.50f);
+
+        float b_rl = fminf(r_base - 0.24f, r_base + 0.24f);
+        float b_rr = fmaxf(r_base - 0.24f, r_base + 0.24f);
+        float m_rl = fminf(r_mid  - 0.18f, r_mid  + 0.18f);
+        float m_rr = fmaxf(r_mid  - 0.18f, r_mid  + 0.18f);
+        float t_rl = fminf(r_top  - 0.16f, r_top  + 0.16f);
+        float t_rr = fmaxf(r_top  - 0.16f, r_top  + 0.16f);
+        float f_rl = fminf(r_fin  - 0.10f, r_fin  + 0.10f);
+        float f_rr = fmaxf(r_fin  - 0.10f, r_fin  + 0.10f);
+
+        /* 4A. Armored Dark-Metal Pylon Base Pedestal (h = 0.0 .. 0.34) */
+        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                              f_gate - 0.46f, b_rl - 0.06f, f_gate + 0.46f, b_rr + 0.06f, 0.0f,
+                              f_gate - 0.38f, b_rl,         f_gate + 0.38f, b_rr,         0.34f,
+                              0.0f, 0.4f, 1.0f, 1.6f,
+                              0.18f, 0.94f, 0.80f, 6.0f);
+        /* Base glowing neon collar bands (gold lower, cyan upper) */
+        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                              f_gate - 0.47f, b_rl - 0.07f, f_gate + 0.47f, b_rr + 0.07f, 0.06f,
+                              f_gate - 0.46f, b_rl - 0.06f, f_gate + 0.46f, b_rr + 0.06f, 0.12f,
+                              0.0f, 0.0f, 1.0f, 1.0f,
+                              4.80f, 3.60f, 0.70f, 9.0f);
+        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                              f_gate - 0.41f, b_rl - 0.02f, f_gate + 0.41f, b_rr + 0.02f, 0.25f,
+                              f_gate - 0.40f, b_rl - 0.01f, f_gate + 0.40f, b_rr + 0.01f, 0.31f,
+                              0.0f, 0.0f, 1.0f, 1.0f,
+                              0.65f, 4.80f, 4.10f, 9.0f);
+
+        /* 4B. Lower Canted Main Pylon Strut (h = 0.32 .. 1.54) */
+        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                              f_gate - 0.34f, b_rl, f_gate + 0.34f, b_rr, 0.32f,
+                              f_gate - 0.26f, m_rl, f_gate + 0.26f, m_rr, 1.54f,
+                              0.0f, 0.5f, 1.0f, 2.5f,
+                              0.18f, 0.94f, 0.80f, 6.0f);
+        /* Inner & Outer Vertical Neon Energy Spines on Lower Strut */
+        {
+            float r_in_b  = r_base - side * 0.25f;
+            float r_in_m  = r_mid  - side * 0.19f;
+            float r_out_b = r_base + side * 0.25f;
+            float r_out_m = r_mid  + side * 0.19f;
+            mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                                  f_gate - 0.10f, r_in_b - 0.025f, f_gate + 0.10f, r_in_b + 0.025f, 0.34f,
+                                  f_gate - 0.08f, r_in_m - 0.025f, f_gate + 0.08f, r_in_m + 0.025f, 1.54f,
+                                  0.0f, 0.0f, 1.0f, 1.0f,
+                                  0.20f, 1.00f, 0.88f, 4.0f);
+            mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                                  f_gate - 0.09f, r_out_b - 0.022f, f_gate + 0.09f, r_out_b + 0.022f, 0.34f,
+                                  f_gate - 0.07f, r_out_m - 0.022f, f_gate + 0.07f, r_out_m + 0.022f, 1.54f,
+                                  0.0f, 0.0f, 1.0f, 1.0f,
+                                  1.00f, 0.78f, 0.16f, 4.0f);
+            /* Front (-f) approach-facing neon spine */
+            mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                                  f_gate - 0.36f, r_base - 0.05f, f_gate - 0.31f, r_base + 0.05f, 0.34f,
+                                  f_gate - 0.28f, r_mid  - 0.04f, f_gate - 0.23f, r_mid  + 0.04f, 1.54f,
+                                  0.0f, 0.0f, 1.0f, 1.0f,
+                                  1.00f, 0.80f, 0.18f, 4.0f);
+        }
+
+        /* 4C. Upper Angled Pylon Knee & Arch Shoulder (h = 1.52 .. 2.34) */
+        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                              f_gate - 0.26f, m_rl, f_gate + 0.26f, m_rr, 1.52f,
+                              f_gate - 0.24f, t_rl, f_gate + 0.24f, t_rr, 2.34f,
+                              0.0f, 0.5f, 1.0f, 2.2f,
+                              0.18f, 0.94f, 0.80f, 6.0f);
+        {
+            float r_in_m = r_mid - side * 0.19f;
+            float r_in_t = r_top - side * 0.17f;
+            mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                                  f_gate - 0.08f, r_in_m - 0.025f, f_gate + 0.08f, r_in_m + 0.025f, 1.52f,
+                                  f_gate - 0.08f, r_in_t - 0.025f, f_gate + 0.08f, r_in_t + 0.025f, 2.34f,
+                                  0.0f, 0.0f, 1.0f, 1.0f,
+                                  0.20f, 1.00f, 0.88f, 4.0f);
+            mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                                  f_gate - 0.28f, r_mid - 0.04f, f_gate - 0.23f, r_mid + 0.04f, 1.52f,
+                                  f_gate - 0.26f, r_top - 0.04f, f_gate - 0.21f, r_top + 0.04f, 2.34f,
+                                  0.0f, 0.0f, 1.0f, 1.0f,
+                                  1.00f, 0.80f, 0.18f, 4.0f);
+        }
+
+        /* 4D. Dorsal WipEout Crown Fin & Skyward Beacon Tip (h = 2.32 .. 2.98) */
+        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                              f_gate - 0.22f, f_rl, f_gate + 0.22f, f_rr, 2.32f,
+                              f_gate - 0.12f, f_rl + 0.03f, f_gate + 0.16f, f_rr - 0.03f, 2.86f,
+                              0.0f, 0.5f, 1.0f, 1.5f,
+                              0.18f, 0.94f, 0.80f, 6.0f);
+        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                              f_gate - 0.13f, f_rl + 0.02f, f_gate + 0.17f, f_rr - 0.02f, 2.85f,
+                              f_gate - 0.09f, f_rl + 0.04f, f_gate + 0.13f, f_rr - 0.04f, 3.02f,
+                              0.0f, 0.0f, 1.0f, 1.0f,
+                              5.20f, 4.20f, 0.95f, 9.0f);
+    }
+
+    /*
+     * 5. Overhead 3D Checkered & Neon Finish Gantry Crossbar (h = 2.08 .. 2.54)
+     */
+    {
+        float cross_r = span_half - 0.48f;
+        /* Core dark-metallic WipEout gantry beam */
+        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                              f_gate - 0.26f, -cross_r, f_gate + 0.26f, cross_r, 2.08f,
+                              f_gate - 0.26f, -cross_r, f_gate + 0.26f, cross_r, 2.54f,
+                              0.0f, 0.6f, 1.0f, 1.8f,
+                              0.18f, 0.94f, 0.80f, 6.0f);
+
+        /* 3D Checkered Racing Banner Panels on Front (-f), Back (+f) & Top Roof (+h) of the Arch */
+        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                              f_gate - 0.285f, -cross_r + 0.10f, f_gate - 0.255f, cross_r - 0.10f, 2.13f,
+                              f_gate - 0.285f, -cross_r + 0.10f, f_gate - 0.255f, cross_r - 0.10f, 2.49f,
+                              0.0f, 0.0f, 1.0f, cross_r * 2.0f,
+                              0.20f, 0.96f, 0.82f, 3.0f);
+        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                              f_gate + 0.255f, -cross_r + 0.10f, f_gate + 0.285f, cross_r - 0.10f, 2.13f,
+                              f_gate + 0.255f, -cross_r + 0.10f, f_gate + 0.285f, cross_r - 0.10f, 2.49f,
+                              0.0f, 0.0f, 1.0f, cross_r * 2.0f,
+                              0.20f, 0.96f, 0.82f, 3.0f);
+        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                              f_gate - 0.22f, -cross_r + 0.08f, f_gate + 0.22f, cross_r - 0.08f, 2.535f,
+                              f_gate - 0.20f, -cross_r + 0.08f, f_gate + 0.20f, cross_r - 0.08f, 2.565f,
+                              0.0f, 0.0f, 1.0f, cross_r * 2.0f,
+                              0.20f, 0.96f, 0.82f, 3.0f);
+
+        /* Upper & Lower Full-Span Neon Framing Rails (Gold Top Crown + Cyan Portal Underside) */
+        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                              f_gate - 0.29f, -cross_r - 0.04f, f_gate + 0.29f, cross_r + 0.04f, 2.50f,
+                              f_gate - 0.27f, -cross_r - 0.04f, f_gate + 0.27f, cross_r + 0.04f, 2.56f,
+                              0.0f, 0.0f, 1.0f, 1.0f,
+                              1.00f, 0.80f, 0.18f, 4.0f);
+        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                              f_gate - 0.29f, -cross_r - 0.04f, f_gate + 0.29f, cross_r + 0.04f, 2.04f,
+                              f_gate - 0.27f, -cross_r - 0.04f, f_gate + 0.27f, cross_r + 0.04f, 2.11f,
+                              0.0f, 0.0f, 1.0f, 1.0f,
+                              0.18f, 0.98f, 0.88f, 4.0f);
+
+        /* Center Keystone Beacon Emblem on the Overhead Arch */
+        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
+                              f_gate - 0.31f, -0.32f, f_gate + 0.31f, 0.32f, 2.02f,
+                              f_gate - 0.29f, -0.22f, f_gate + 0.29f, 0.22f, 2.66f,
+                              0.0f, 0.0f, 1.0f, 1.0f,
+                              5.00f, 4.00f, 0.90f, 9.0f);
+    }
+}
+
 static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
 {
     MeshBuilder mb;
@@ -1770,6 +2262,9 @@ static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
         }
         mb_add_tron_trail_ribbon(&mb, level);
     }
+
+    /* 3D WipEout / Tron Finish Gate Arch, Threshold Strip & Target Bullseye */
+    mb_add_finish_gate_arch(&mb, level, course);
 
     /* Record shadow caster index count before appending the enclosing Space Skybox */
     st->shadow_index_count = mb.icount;
@@ -2564,6 +3059,11 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
     float ground_z = marble_pos.z - view->marble_radius;
     float marble_radius = view->marble_radius;
     bool look_target_mode = (SDL_getenv("MARBLE_LOOK_TARGET") != NULL);
+    const char *finish_preview = SDL_getenv("MARBLE_FINISH_PREVIEW");
+    Vec3 finish_center = {0.0f, 0.0f, 0.0f};
+    float finish_rad = 1.15f, finish_dir_x = 0.0f, finish_dir_y = 1.0f, finish_span = 2.5f;
+    float approach_glow = 0.0f;
+    float finish_burst_time = 0.0f;
     Vec3 target, eye, light_dir;
     float view_mat[16], proj_mat[16], view_proj[16];
     float light_view[16], light_proj[16], light_vp[16];
@@ -2576,6 +3076,10 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         return false;
     }
 
+    compute_finish_gate_pose(view->level, st->cached_course,
+                             &finish_center, &finish_rad,
+                             &finish_dir_x, &finish_dir_y, &finish_span);
+
     now_ns = SDL_GetTicksNS();
     frame_ms = (float)(now_ns - st->last_frame_ns) / 1000000.0f;
     st->last_frame_ns = now_ns;
@@ -2585,8 +3089,12 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         } else {
             st->smooth_frame_ms = st->smooth_frame_ms * 0.90f + frame_ms * 0.10f;
         }
+        st->anim_clock += frame_ms * 0.001f;
     } else if (st->smooth_frame_ms <= 0.0f) {
         st->smooth_frame_ms = 1.0f;
+        st->anim_clock += 0.016f;
+    } else {
+        st->anim_clock += 0.016f;
     }
 
     if (look_target_mode) {
@@ -2596,8 +3104,44 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         marble_pos = (Vec3){19.0f, 5.4f, mz + marble_radius};
         marble_quat = (Quaternion){0.0f, 0.0f, 0.0f, 1.0f};
         ground_z = 10.0f;
+    } else if (finish_preview != NULL && finish_preview[0] != '\0') {
+        bool is_burst = (strcmp(finish_preview, "burst") == 0 || strcmp(finish_preview, "1") == 0);
+        float offset_f = is_burst ? (-finish_rad * 0.45f) : (-finish_rad * 2.15f);
+        marble_pos = (Vec3){
+            finish_center.x + finish_dir_x * offset_f,
+            finish_center.y + finish_dir_y * offset_f,
+            finish_center.z + marble_radius,
+        };
+        ground_z = finish_center.z;
+        st->cam_smooth_x = finish_center.x - finish_dir_x * 0.6f;
+        st->cam_smooth_y = finish_center.y - finish_dir_y * 0.6f;
+        st->cam_smooth_z = finish_center.z;
+        st->cam_initialized = true;
     } else if (!native_level_height(view->level, view->camera_x, view->camera_y, &ground_z, NULL)) {
         ground_z = marble_pos.z - marble_radius;
+    }
+
+    /* Compute Finish Zone proximity light build-up (0..1) and crossing burst time */
+    {
+        float dist_goal = hypotf(marble_pos.x - finish_center.x, marble_pos.y - finish_center.y);
+        float dz_goal   = fabsf((marble_pos.z - marble_radius) - finish_center.z);
+        if (dz_goal < 7.5f) {
+            float t_prox = clamp_f((16.0f - dist_goal) / fmaxf(1.0f, 16.0f - finish_rad), 0.0f, 1.0f);
+            approach_glow = t_prox * t_prox * (3.0f - 2.0f * t_prox);
+        }
+        if (view->mode == GAME_FINISHED) {
+            float dt_fin = (frame_ms > 0.5f && frame_ms < 100.0f) ? (frame_ms * 0.001f) : 0.016f;
+            st->finish_effect_time += dt_fin;
+            if (st->finish_effect_time < 0.05f) st->finish_effect_time = 0.05f;
+            finish_burst_time = st->finish_effect_time;
+            approach_glow = 1.0f;
+        } else if (finish_preview != NULL &&
+                   (strcmp(finish_preview, "burst") == 0 || strcmp(finish_preview, "1") == 0)) {
+            finish_burst_time = 0.28f;
+            approach_glow = 1.0f;
+        } else {
+            st->finish_effect_time = 0.0f;
+        }
     }
 
     /* Update kinetic marble trail & impact shockwave rings */
@@ -2839,6 +3383,17 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             sf_ubo.shockwave_pos_rad[i][2] = st->shock_pos[i].z;
             sf_ubo.shockwave_pos_rad[i][3] = st->shock_radius[i];
         }
+        sf_ubo.finish_pos_rad[0] = finish_center.x;
+        sf_ubo.finish_pos_rad[1] = finish_center.y;
+        sf_ubo.finish_pos_rad[2] = finish_center.z;
+        sf_ubo.finish_pos_rad[3] = finish_rad;
+        sf_ubo.finish_state[0]   = approach_glow;
+        sf_ubo.finish_state[1]   = finish_burst_time;
+        sf_ubo.finish_state[2]   = finish_dir_x;
+        sf_ubo.finish_state[3]   = finish_dir_y;
+        if (view->mode == GAME_FINISHED) {
+            sf_ubo.camera_pos_time[3] = view->elapsed + finish_burst_time;
+        }
 
         SDL_PushGPUFragmentUniformData(cmd, 0, &sf_ubo, sizeof(sf_ubo));
         SDL_BindGPUFragmentSamplers(pass, 0, &shadow_bind, 1);
@@ -2960,6 +3515,49 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                     mf_ubo.marble_quat[3] = star_colors[st_i][2];
                     SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
                     SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
+                }
+            }
+
+            /* Finish Crossing Payoff Burst: 8 Rising & Orbiting 3D Tron Celebration Stars */
+            if (!look_target_mode && finish_burst_time > 0.001f) {
+                static const float celeb_colors[8][3] = {
+                    {1.00f, 0.84f, 0.14f}, /* Arcade Gold */
+                    {0.14f, 0.96f, 1.00f}, /* Electric Cyan */
+                    {1.00f, 0.26f, 0.72f}, /* Neon Magenta */
+                    {0.22f, 1.00f, 0.64f}, /* Emerald Mint */
+                    {1.00f, 0.90f, 0.24f}, /* Solar Gold */
+                    {0.28f, 0.82f, 1.00f}, /* Sky Cyan */
+                    {1.00f, 0.45f, 0.18f}, /* WipEout Amber */
+                    {0.45f, 1.00f, 0.85f}, /* Seafoam Neon */
+                };
+                int c_i;
+                for (c_i = 0; c_i < 8; ++c_i) {
+                    float phase = fmodf(finish_burst_time * 0.85f + (float)c_i * 0.125f, 1.0f);
+                    float theta = finish_burst_time * 4.2f + (float)c_i * (TAU_F / 8.0f);
+                    float orbit_r = finish_rad * (0.65f + 0.95f * phase);
+                    float star_r  = marble_radius * 0.32f * sinf(phase * PI_F);
+                    if (star_r > 0.03f && star_r < 0.42f) {
+                        float sx = finish_center.x + cosf(theta) * orbit_r;
+                        float sy = finish_center.y + sinf(theta) * orbit_r;
+                        float sz = finish_center.z + 0.35f + phase * 2.55f;
+
+                        mv_ubo.marble_pos_radius[0] = sx;
+                        mv_ubo.marble_pos_radius[1] = sy;
+                        mv_ubo.marble_pos_radius[2] = sz;
+                        mv_ubo.marble_pos_radius[3] = star_r;
+                        SDL_PushGPUVertexUniformData(cmd, 0, &mv_ubo, sizeof(mv_ubo));
+
+                        mf_ubo.marble_pos_radius[0] = sx;
+                        mf_ubo.marble_pos_radius[1] = sy;
+                        mf_ubo.marble_pos_radius[2] = sz;
+                        mf_ubo.marble_pos_radius[3] = -star_r;
+                        mf_ubo.marble_quat[0] = finish_burst_time * 6.0f + (float)c_i * 0.9f;
+                        mf_ubo.marble_quat[1] = celeb_colors[c_i][0];
+                        mf_ubo.marble_quat[2] = celeb_colors[c_i][1];
+                        mf_ubo.marble_quat[3] = celeb_colors[c_i][2];
+                        SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
+                        SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
+                    }
                 }
             }
         }

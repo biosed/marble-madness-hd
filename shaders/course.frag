@@ -19,6 +19,8 @@ layout(set = 3, binding = 0) uniform SceneFragUBO {
     vec4 u_bumper_col_int[4];
     vec4 u_trail_pos_age[4];
     vec4 u_shockwave_pos_rad[4];
+    vec4 u_finish_pos_rad;      /* xyz: finish goal deck pos, w: goal_radius */
+    vec4 u_finish_state;        /* x: approach_glow (0..1), y: finish_burst_time, z: dir_x, w: dir_y */
 };
 
 const float PI = 3.14159265359;
@@ -286,19 +288,27 @@ void main() {
             clearcoat = 0.0;
             /* Soft distance falloff across the gap for anti-aliased glowing lines */
             float core = smoothstep(gap, gap * 0.15, min_edge);
-            emissive = seg_col * mix(1.5, 3.0, core) + vec3(0.85) * core * core * core;
+            vec3 grid_tint = (mat_id == 3)
+                                 ? mix(seg_col, vec3(1.00, 0.82, 0.24), 0.35 * u_finish_state.x)
+                                 : seg_col;
+            float goal_boost = (mat_id == 3) ? (0.85 + 0.55 * u_finish_state.x) : 1.0;
+            emissive = (grid_tint * mix(1.5, 3.0, core) + vec3(0.85) * core * core * core) * goal_boost;
         } else {
             /* Dark Gloss Checker Panels: panelA (dark) vs panelB (brighter tinted) */
             if (mat_id == 3) {
-                /* Checkered Goal Surface (space.py line 54) */
-                if (checker < 0.5) {
-                    base_color = vec3(0.82, 0.82, 0.86);
-                    roughness = 0.10;
-                    metallic = 0.0;
+                /* High-Contrast Racing Checkered Finish Surface (keep white tiles below bloom threshold 1.0!) */
+                vec2 chk_id = floor(v_uv * 2.0);
+                float sub_chk = mod(chk_id.x + chk_id.y, 2.0);
+                if (sub_chk < 0.5) {
+                    base_color = vec3(0.34, 0.36, 0.40);
+                    roughness = 0.14;
+                    metallic = 0.05;
+                    emissive = vec3(0.015, 0.020, 0.028);
                 } else {
-                    base_color = vec3(0.006, 0.006, 0.008);
+                    base_color = vec3(0.003, 0.004, 0.007);
                     roughness = 0.08;
-                    metallic = 0.0;
+                    metallic = 0.25;
+                    emissive = vec3(0.0);
                 }
                 clearcoat = 1.0;
             } else {
@@ -319,15 +329,16 @@ void main() {
             }
 
             /* 3D Chamfered Tile Edge Bevel (ch = 0.03) + Colored Light Spill from Tron Grid Gap */
+            float spill_scale = (mat_id == 3) ? 0.22 : 1.0;
             if (min_edge < gap + ch) {
                 float bt = clamp((min_edge - gap) / ch, 0.0, 1.0);
                 vec2 bgrad = sign(tuv - 0.5) * smoothstep(0.5 - (gap + ch), 0.5 - gap, c_dist);
                 N = normalize(N + (T * bgrad.x + B * bgrad.y) * (1.0 - bt) * 0.78);
-                local_spill += seg_col * (1.0 - bt) * 0.85;
+                local_spill += seg_col * (1.0 - bt) * 0.85 * spill_scale;
             }
             /* Subtle glossy radiosity spill from the glowing Tron grid across the tile face */
             float grid_spill = exp(-(min_edge - gap) * 9.5);
-            local_spill += seg_col * grid_spill * 0.28;
+            local_spill += seg_col * grid_spill * 0.28 * spill_scale;
 
             /* Banked-corner & funnel 0.5m slope-contour sub-grid + azimuthal bank lighting */
             if (diag_bank > 0.01) {
@@ -493,6 +504,71 @@ void main() {
             if (d_xy < bp.w * 4.2 && d_z < 0.8) {
                 float spill = exp(-max(0.0, d_xy - bp.w) * 1.85);
                 local_spill += bc.rgb * spill * 0.65;
+            }
+        }
+    }
+
+    /* --- Finish Zone Dynamic Approach Light Build-Up, Target Bullseye & Crossing Burst --- */
+    if (u_finish_pos_rad.w > 0.05) {
+        float g_rad = u_finish_pos_rad.w;
+        float approach_glow = u_finish_state.x;
+        float finish_burst  = u_finish_state.y;
+        vec2  f_dir = u_finish_state.zw;
+        vec2  r_dir = vec2(-f_dir.y, f_dir.x);
+        vec2  rel_xy = v_world_pos.xy - u_finish_pos_rad.xy;
+        float along_f  = dot(rel_xy, f_dir);
+        float across_r = dot(rel_xy, r_dir);
+        float d_goal   = length(rel_xy);
+        float dz_goal  = v_world_pos.z - u_finish_pos_rad.z;
+
+        if (d_goal < g_rad * 4.5 && abs(dz_goal) < 3.5) {
+            /* 1. Floor Target Bullseye Rings, Threshold Line & Focused Proximity Glow */
+            if (N.z > 0.25 && mat_id == 3 && abs(dz_goal) < 0.35) {
+                float ring_outer = exp(-pow((d_goal - g_rad) / 0.065, 2.0));
+                float ring_inner = exp(-pow((d_goal - g_rad * 0.48) / 0.055, 2.0));
+                float sonar_p = fract(d_goal / (g_rad * 1.15) + u_camera_pos_time.w * (0.85 + 1.85 * approach_glow));
+                float sonar_r = exp(-pow((sonar_p - 0.5) * 5.5, 2.0)) * smoothstep(g_rad * 1.8, g_rad * 0.15, d_goal);
+                vec3 ring_col = mix(vec3(0.10, 0.95, 0.82), vec3(1.00, 0.78, 0.16), max(ring_inner, 0.50 * approach_glow));
+                emissive += ring_col * (ring_outer * 1.85 + ring_inner * 2.25 + sonar_r * (0.35 + 0.95 * approach_glow)) *
+                            (0.85 + 1.15 * approach_glow);
+
+                /* Focused Finish Line Threshold Glow directly beneath the 3D Gate Arch */
+                float d_thresh = abs(along_f + g_rad * 0.72);
+                if (d_thresh < 0.42 && abs(across_r) < g_rad * 2.2) {
+                    float th_glow = exp(-d_thresh * 8.0);
+                    emissive += mix(vec3(0.12, 0.96, 0.84), vec3(1.00, 0.80, 0.18), 0.55 * approach_glow) *
+                                th_glow * (0.25 + 0.75 * approach_glow);
+                }
+            }
+
+            /* 2. 3D Finish Gate Arch Neon Energy Build-Up (keep dark metal mat_id==6 dark & solid!) */
+            if (dz_goal > 0.03 && d_goal < g_rad * 3.2) {
+                float arch_wave = 0.5 + 0.5 * sin(dz_goal * 5.2 - abs(across_r) * 2.0 -
+                                                  u_camera_pos_time.w * (3.2 + 7.5 * approach_glow));
+                if (mat_id == 4 || mat_id == 9) {
+                    emissive *= (1.0 + (0.45 + 0.75 * arch_wave) * approach_glow);
+                } else if (mat_id == 6) {
+                    /* Keep gate pylons & gantry dark obsidian gunmetal so the arch silhouette pops */
+                    base_color = vec3(0.008, 0.010, 0.016);
+                    roughness = 0.20;
+                    metallic = 0.90;
+                    local_spill = vec3(0.015, 0.028, 0.042) +
+                                  mix(vec3(0.04, 0.28, 0.26), vec3(0.32, 0.24, 0.06), arch_wave) *
+                                  (0.18 + 0.35 * approach_glow);
+                }
+            }
+
+            /* 3. Crisp Payoff Light Burst & Expanding Celebration Shockwave Rings When Crossing */
+            if (finish_burst > 0.001 && (mat_id == 3 || mat_id == 4 || mat_id == 9)) {
+                float flash = exp(-finish_burst * 3.5) * exp(-d_goal * 0.55);
+                float w_rad1 = mod(finish_burst * 4.8, g_rad * 3.6);
+                float w_rad2 = mod(finish_burst * 4.8 + g_rad * 1.8, g_rad * 3.6);
+                float w_ring1 = exp(-pow((d_goal - w_rad1) / 0.14, 2.0)) * (1.0 - w_rad1 / (g_rad * 3.6));
+                float w_ring2 = exp(-pow((d_goal - w_rad2) / 0.14, 2.0)) * (1.0 - w_rad2 / (g_rad * 3.6));
+                vec3 burst_col = vec3(1.00, 0.82, 0.18) * (flash * 1.6 + w_ring1 * 2.6) +
+                                 vec3(0.12, 0.94, 1.00) * (flash * 1.1 + w_ring2 * 2.4) +
+                                 vec3(1.00, 0.24, 0.68) * (w_ring1 * w_ring2 * 3.0);
+                emissive += burst_col;
             }
         }
     }
