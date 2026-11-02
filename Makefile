@@ -1,7 +1,7 @@
 CC ?= cc
 CPPFLAGS += $(shell pkg-config --cflags sdl3) -Isrc
 CFLAGS ?= -O2 -g
-CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -Werror
+CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -Werror -ffp-contract=off
 LDLIBS += $(shell pkg-config --libs sdl3) -lm
 
 BUILD := build
@@ -27,4 +27,6 @@ check: $(BUILD)/marble-hd
 
 clean:
 	rm -rf $(BUILD)
+
+-include render.mk
 

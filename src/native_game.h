@@ -11,6 +11,13 @@ typedef struct Vec3 {
     float z;
 } Vec3;
 
+typedef struct Quaternion {
+    float x;
+    float y;
+    float z;
+    float w;
+} Quaternion;
+
 typedef struct Rgb {
     uint8_t r;
     uint8_t g;
@@ -63,6 +70,26 @@ typedef enum GameMode {
     GAME_TIME_UP,
 } GameMode;
 
+typedef enum NativeGameEventType {
+    GAME_EVENT_IMPACT,
+    GAME_EVENT_SURFACE_CHANGE,
+    GAME_EVENT_BUMPER_HIT,
+    GAME_EVENT_CHECKPOINT,
+    GAME_EVENT_FALL,
+    GAME_EVENT_FINISH,
+} NativeGameEventType;
+
+typedef struct NativeGameEvent {
+    NativeGameEventType type;
+    Vec3 position;
+    Vec3 normal;
+    float strength;
+    unsigned surface_index;
+    SurfaceMaterial material;
+} NativeGameEvent;
+
+enum { NATIVE_GAME_MAX_EVENTS = 32 };
+
 enum NativeInput {
     INPUT_UP = 1u << 0,
     INPUT_DOWN = 1u << 1,
@@ -75,8 +102,12 @@ enum NativeInput {
 typedef struct NativeGame {
     const NativeLevel *level;
     GameMode mode;
+    Vec3 previous_marble_position;
     Vec3 marble_position;
     Vec3 marble_velocity;
+    Vec3 marble_angular_velocity;
+    Quaternion previous_marble_orientation;
+    Quaternion marble_orientation;
     Vec3 checkpoint;
     float marble_radius;
     float time_remaining;
@@ -88,6 +119,8 @@ typedef struct NativeGame {
     unsigned current_surface;
     unsigned falls;
     uint32_t previous_input;
+    NativeGameEvent events[NATIVE_GAME_MAX_EVENTS];
+    size_t event_count;
     bool grounded;
 } NativeGame;
 

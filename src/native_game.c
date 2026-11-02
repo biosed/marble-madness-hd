@@ -3,6 +3,92 @@
 #include <math.h>
 #include <string.h>
 
+static Vec3 vec3_add(Vec3 a, Vec3 b)
+{
+    return (Vec3){a.x + b.x, a.y + b.y, a.z + b.z};
+}
+
+static Vec3 vec3_sub(Vec3 a, Vec3 b)
+{
+    return (Vec3){a.x - b.x, a.y - b.y, a.z - b.z};
+}
+
+static Vec3 vec3_scale(Vec3 value, float scale)
+{
+    return (Vec3){value.x * scale, value.y * scale, value.z * scale};
+}
+
+static float vec3_dot(Vec3 a, Vec3 b)
+{
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+static Vec3 vec3_cross(Vec3 a, Vec3 b)
+{
+    return (Vec3){
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x,
+    };
+}
+
+static float vec3_length(Vec3 value)
+{
+    return sqrtf(vec3_dot(value, value));
+}
+
+static Vec3 vec3_normalize(Vec3 value)
+{
+    float length = vec3_length(value);
+    return length > 0.000001f ? vec3_scale(value, 1.0f / length)
+                             : (Vec3){0, 0, 1};
+}
+
+static Quaternion quaternion_normalize(Quaternion value)
+{
+    float length = sqrtf(value.x * value.x + value.y * value.y +
+                         value.z * value.z + value.w * value.w);
+    if (length <= 0.000001f) return (Quaternion){0, 0, 0, 1};
+    return (Quaternion){value.x / length, value.y / length,
+                        value.z / length, value.w / length};
+}
+
+static Quaternion quaternion_integrate(Quaternion orientation, Vec3 angular,
+                                       float dt)
+{
+    Quaternion derivative = {
+        0.5f * ( angular.x * orientation.w + angular.y * orientation.z -
+                 angular.z * orientation.y),
+        0.5f * (-angular.x * orientation.z + angular.y * orientation.w +
+                 angular.z * orientation.x),
+        0.5f * ( angular.x * orientation.y - angular.y * orientation.x +
+                 angular.z * orientation.w),
+        0.5f * (-angular.x * orientation.x - angular.y * orientation.y -
+                 angular.z * orientation.z),
+    };
+    orientation.x += derivative.x * dt;
+    orientation.y += derivative.y * dt;
+    orientation.z += derivative.z * dt;
+    orientation.w += derivative.w * dt;
+    return quaternion_normalize(orientation);
+}
+
+static Vec3 surface_normal(const CourseSurface *surface)
+{
+    return vec3_normalize((Vec3){-surface->slope_x, -surface->slope_y, 1.0f});
+}
+
+static void emit_event(NativeGame *game, NativeGameEventType type, Vec3 position,
+                       Vec3 normal, float strength, unsigned surface_index,
+                       SurfaceMaterial material)
+{
+    NativeGameEvent *event;
+    if (game->event_count >= NATIVE_GAME_MAX_EVENTS) return;
+    event = &game->events[game->event_count++];
+    *event = (NativeGameEvent){type, position, normal, strength,
+                               surface_index, material};
+}
+
 static const CourseSurface practice_surfaces[] = {
     {0, 0, 8, 6, 14, 0, 0, SURFACE_STONE, {77, 181, 221}},
     {8, 1, 16, 5, 14, -0.50f, 0, SURFACE_STONE, {231, 106, 165}},
@@ -78,13 +164,18 @@ void native_game_start(NativeGame *game)
     unsigned surface = 0;
     game->mode = GAME_PLAYING;
     game->marble_position = game->level->spawn;
+    game->previous_marble_position = game->marble_position;
     game->marble_velocity = (Vec3){0, 0, 0};
+    game->marble_angular_velocity = (Vec3){0, 0, 0};
+    game->marble_orientation = (Quaternion){0, 0, 0, 1};
+    game->previous_marble_orientation = game->marble_orientation;
     game->checkpoint = game->level->spawn;
     game->time_remaining = game->level->time_limit;
     game->elapsed = 0;
     game->fall_time = 0;
     game->finish_time = 0;
     game->falls = 0;
+    game->event_count = 0;
     game->grounded = true;
     if (native_level_height(game->level, game->marble_position.x,
                             game->marble_position.y, &ground, &surface)) {
@@ -102,6 +193,9 @@ void native_game_init(NativeGame *game, const NativeLevel *level)
     game->marble_radius = 0.72f;
     game->mode = GAME_TITLE;
     game->marble_position = level->spawn;
+    game->previous_marble_position = game->marble_position;
+    game->marble_orientation = (Quaternion){0, 0, 0, 1};
+    game->previous_marble_orientation = game->marble_orientation;
     game->checkpoint = level->spawn;
     game->camera_x = level->spawn.x;
     game->camera_y = level->spawn.y;
@@ -109,8 +203,12 @@ void native_game_init(NativeGame *game, const NativeLevel *level)
 
 static void respawn(NativeGame *game)
 {
+    const CourseSurface *surface = &game->level->surfaces[game->current_surface];
+    emit_event(game, GAME_EVENT_FALL, game->marble_position, (Vec3){0, 0, 1},
+               game->fall_time, game->current_surface, surface->material);
     game->marble_position = game->checkpoint;
     game->marble_velocity = (Vec3){0, 0, 0};
+    game->marble_angular_velocity = (Vec3){0, 0, 0};
     game->grounded = true;
     game->fall_time = 0;
     ++game->falls;
@@ -134,6 +232,10 @@ static void update_bumpers(NativeGame *game)
             game->marble_position.y += ny * overlap;
             game->marble_velocity.x += nx * bumper->impulse;
             game->marble_velocity.y += ny * bumper->impulse;
+            emit_event(game, GAME_EVENT_BUMPER_HIT, game->marble_position,
+                       (Vec3){nx, ny, 0}, bumper->impulse,
+                       game->current_surface,
+                       game->level->surfaces[game->current_surface].material);
         }
     }
 }
@@ -160,6 +262,11 @@ static void update_playing(NativeGame *game, float dt, uint32_t input)
                                      game->marble_position.y, &ground, &surface_index);
     if (game->grounded && on_surface) {
         const CourseSurface *surface = &game->level->surfaces[surface_index];
+        Vec3 normal = surface_normal(surface);
+        Vec3 velocity = game->marble_velocity;
+        Vec3 tangent = vec3_sub(velocity, vec3_scale(normal, vec3_dot(velocity, normal)));
+        Vec3 rolling = vec3_scale(vec3_cross(normal, tangent),
+                                  1.0f / game->marble_radius);
         friction = surface->material == SURFACE_ICE ? 0.7f :
                    surface->material == SURFACE_RUBBER ? 3.6f : 2.4f;
         acceleration = surface->material == SURFACE_ICE ? 13.0f : 22.0f;
@@ -172,6 +279,9 @@ static void update_playing(NativeGame *game, float dt, uint32_t input)
         game->marble_position.z = ground + game->marble_radius;
         game->marble_velocity.z = 0;
         game->current_surface = surface_index;
+        game->marble_angular_velocity =
+            vec3_add(vec3_scale(game->marble_angular_velocity, 0.88f),
+                     vec3_scale(rolling, 0.12f));
     } else {
         game->grounded = false;
         game->marble_velocity.z -= 18.0f * dt;
@@ -198,6 +308,12 @@ static void update_playing(NativeGame *game, float dt, uint32_t input)
         game->current_surface = surface_index;
         if (surface_index != previous_surface) {
             game->checkpoint = game->marble_position;
+            emit_event(game, GAME_EVENT_SURFACE_CHANGE, game->marble_position,
+                       surface_normal(&game->level->surfaces[surface_index]), 0,
+                       surface_index, game->level->surfaces[surface_index].material);
+            emit_event(game, GAME_EVENT_CHECKPOINT, game->marble_position,
+                       (Vec3){0, 0, 1}, 0, surface_index,
+                       game->level->surfaces[surface_index].material);
         }
     }
 
@@ -218,6 +334,10 @@ static void update_playing(NativeGame *game, float dt, uint32_t input)
                                   game->level->goal_radius * game->level->goal_radius) {
             game->mode = GAME_FINISHED;
             game->finish_time = game->elapsed;
+            emit_event(game, GAME_EVENT_FINISH, game->marble_position,
+                       (Vec3){0, 0, 1}, game->time_remaining,
+                       game->current_surface,
+                       game->level->surfaces[game->current_surface].material);
         }
     }
 }
@@ -228,6 +348,9 @@ void native_game_update(NativeGame *game, float dt, uint32_t input)
                          (game->previous_input & INPUT_START) == 0;
     bool restart_pressed = (input & INPUT_RESTART) != 0 &&
                            (game->previous_input & INPUT_RESTART) == 0;
+    game->event_count = 0;
+    game->previous_marble_position = game->marble_position;
+    game->previous_marble_orientation = game->marble_orientation;
     if (game->mode == GAME_TITLE) {
         if (start_pressed) {
             native_game_start(game);
@@ -238,6 +361,8 @@ void native_game_update(NativeGame *game, float dt, uint32_t input)
     } else if (game->mode == GAME_PLAYING) {
         update_playing(game, dt, input);
     }
+    game->marble_orientation = quaternion_integrate(
+        game->marble_orientation, game->marble_angular_velocity, dt);
     game->camera_x += (game->marble_position.x - game->camera_x) * fminf(1.0f, dt * 3.5f);
     game->camera_y += (game->marble_position.y - game->camera_y) * fminf(1.0f, dt * 3.5f);
     game->previous_input = input;
@@ -260,6 +385,10 @@ uint64_t native_game_state_hash(const NativeGame *game)
     hash = hash_bytes(hash, &game->mode, sizeof(game->mode));
     hash = hash_bytes(hash, &game->marble_position, sizeof(game->marble_position));
     hash = hash_bytes(hash, &game->marble_velocity, sizeof(game->marble_velocity));
+    hash = hash_bytes(hash, &game->marble_angular_velocity,
+                      sizeof(game->marble_angular_velocity));
+    hash = hash_bytes(hash, &game->marble_orientation,
+                      sizeof(game->marble_orientation));
     hash = hash_bytes(hash, &game->time_remaining, sizeof(game->time_remaining));
     hash = hash_bytes(hash, &game->falls, sizeof(game->falls));
     return hash;
