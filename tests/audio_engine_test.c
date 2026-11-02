@@ -309,8 +309,8 @@ static void test_stress(AeLayout layout, const char *name)
     while (chunk < frames) {
         int v;
         size_t take = frames - chunk < 512 ? frames - chunk : 512;
-        for (v = 0; v < 7; ++v) {
-            AeEvent ev = {(AeEventType)(v % 7), {(float)v * 3 - 8, 9, 2}, 10.0f, v % 4};
+        for (v = 0; v < 10; ++v) {
+            AeEvent ev = {(AeEventType)(v % 10), {(float)v * 3 - 8, 9, 2}, 10.0f, v % 4};
             ae_trigger(e, &ev);
         }
         ae_render(e, out + chunk * (size_t)channels, take);
@@ -408,44 +408,56 @@ static void test_beat(void)
     ae_destroy(e);
 }
 
-/* Counts kick onsets in the LFE, which tracks the score's tempo. */
-static int kick_onsets(float clock)
+/* Measures the bar length from the rhythm of the LFE using autocorrelation. */
+static double bar_seconds(float clock, uint32_t race)
 {
+    enum { ENV_RATE = 200, SECONDS = 24 };
     AeConfig config = ae_default_config(AE_LAYOUT_7_1);
     AeEngine *e = ae_create(&config);
     AeParams p = idle_params();
-    const size_t frames = (size_t)AE_RATE * 20;
+    const size_t frames = (size_t)AE_RATE * SECONDS;
+    const size_t hop = AE_RATE / ENV_RATE;
+    const size_t count = frames / hop;
+    double *env = calloc(count, sizeof(double));
+    double mean = 0, best = -1e30;
+    size_t i, lag, best_lag = 0;
     float *out;
-    size_t n;
-    int onsets = 0;
-    float env = 0;
-    bool armed = true;
     p.goal = (AeVec3){0, 300, 0};
     p.time_remaining = clock;
     p.beat = true;
+    p.tonal_seed = race;
     ae_set_params(e, &p);
     free(render(e, AE_RATE, 8));
     out = render(e, frames, 8);
-    for (n = 0; n < frames; ++n) {
-        float x = fabsf(out[n * 8 + AE_CH_LFE]);
-        env = fmaxf(x, env * 0.9995f);
-        if (armed && env > 0.05f) {
-            ++onsets;
-            armed = false;
-        } else if (env < 0.012f) {
-            armed = true;
+    for (i = 0; i < count; ++i) {
+        size_t n;
+        for (n = 0; n < hop; ++n) {
+            double x = (double)out[(i * hop + n) * 8 + AE_CH_LFE];
+            env[i] += x * x;
+        }
+        mean += env[i] / (double)count;
+    }
+    /* One bar is sixteen steps, between about 1.2 and 1.9 seconds here. */
+    for (lag = (size_t)(1.2 * ENV_RATE); lag < (size_t)(1.9 * ENV_RATE); ++lag) {
+        double sum = 0;
+        for (i = 0; i + lag < count; ++i) sum += (env[i] - mean) * (env[i + lag] - mean);
+        sum /= (double)(count - lag);
+        if (sum > best) {
+            best = sum;
+            best_lag = lag;
         }
     }
     free(out);
+    free(env);
     ae_destroy(e);
-    return onsets;
+    return (double)best_lag / (double)ENV_RATE;
 }
 
 static void test_urgency(void)
 {
     /* Compare two fixed clocks; the sequencer reads time remaining directly. */
-    int calm = kick_onsets(50.0f);
-    int late = kick_onsets(3.0f);
+    double calm = bar_seconds(50.0f, 0);
+    double late = bar_seconds(3.0f, 0);
     double loud_calm, loud_late;
     AeConfig config = ae_default_config(AE_LAYOUT_7_1);
     AeEngine *e = ae_create(&config);
@@ -467,9 +479,67 @@ static void test_urgency(void)
     loud_late = rms(out, (size_t)AE_RATE * 32);
     free(out);
     ae_destroy(e);
-    CHECK(late > calm, "the tempo rises as time runs out (%d to %d hits in 20 s)", calm, late);
+    CHECK(fabs(calm - 240.0 / 148.0) < 0.03, "the calm bar is 148 BPM (%.3f s)", calm);
+    CHECK(late < calm * 0.92, "the tempo rises as time runs out (%.3f to %.3f s per bar)", calm, late);
     CHECK(loud_late > loud_calm, "the score intensifies as time runs out (%.4f to %.4f)",
           loud_calm, loud_late);
+}
+
+static void test_race_scores(void)
+{
+    double previous = -1;
+    uint32_t race;
+    bool all_differ = true;
+    double ultimate = bar_seconds(50.0f, 5);
+    puts("every race has its own score");
+    for (race = 0; race < 6; ++race) {
+        AeConfig config = ae_default_config(AE_LAYOUT_7_1);
+        AeEngine *e;
+        AeParams p = idle_params();
+        float *out;
+        double level;
+        config.ambience_gain = 0;
+        e = ae_create(&config);
+        p.goal = (AeVec3){0, 300, 0};
+        p.beat = true;
+        p.tonal_seed = race;
+        ae_set_params(e, &p);
+        free(render(e, AE_RATE, 8));
+        out = render(e, AE_RATE * 2, 8);
+        level = crossings_per_second(out, AE_RATE * 2, 8, AE_CH_SL);
+        if (level == previous) all_differ = false;
+        previous = level;
+        free(out);
+        ae_destroy(e);
+    }
+    CHECK(all_differ, "consecutive races don't render the same score");
+    CHECK(fabs(ultimate - 240.0 / 168.0) < 0.03, "Ultimate runs at 168 BPM (%.3f s per bar)", ultimate);
+}
+
+static void test_cues(void)
+{
+    static const struct { AeEventType type; const char *name; } cues[] = {
+        {AE_EVENT_DIZZY, "dizzy"}, {AE_EVENT_SHATTER, "shatter"}, {AE_EVENT_TIME_UP, "time up"},
+    };
+    size_t i;
+    puts("cues");
+    for (i = 0; i < sizeof(cues) / sizeof(cues[0]); ++i) {
+        AeConfig config = dry_config(AE_LAYOUT_7_1);
+        AeEngine *e = ae_create(&config);
+        AeEvent ev = {cues[i].type, {0, 9, 0}, 1, 0};
+        float *first, *late;
+        double a, b;
+        ae_trigger(e, &ev);
+        first = render(e, AE_RATE / 2, 8);
+        late = render(e, AE_RATE / 2, 8);
+        a = rms(first, (size_t)AE_RATE * 4);
+        b = rms(late, (size_t)AE_RATE * 4);
+        CHECK(a > 0.002 && b > 0.0001, "%s sounds and continues past half a second (%.4f, %.4f)",
+              cues[i].name, a, b);
+        free(first);
+        free(late);
+        ae_destroy(e);
+    }
 }
 
 static void test_determinism(void)
@@ -854,6 +924,8 @@ int main(int argc, char **argv)
     test_separation();
     test_beat();
     test_urgency();
+    test_race_scores();
+    test_cues();
     test_determinism();
     test_chunking();
     test_decay();

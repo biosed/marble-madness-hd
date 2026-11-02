@@ -54,6 +54,9 @@ typedef enum AeEventType {
     AE_EVENT_FINISH,
     AE_EVENT_COUNTDOWN, /* Strength 0 is a count tick, 1 is the start signal. */
     AE_EVENT_RESPAWN,
+    AE_EVENT_DIZZY,
+    AE_EVENT_SHATTER,
+    AE_EVENT_TIME_UP,
 } AeEventType;
 
 typedef struct AeEvent {
@@ -73,7 +76,7 @@ typedef struct AeParams {
     float angular_speed;
     float time_remaining;
     int material;
-    uint32_t tonal_seed;
+    uint32_t tonal_seed; /* Selects the race's score: 0 to 5, Practice to Ultimate. */
     bool grounded;
     bool playing;
     bool falling;

@@ -45,6 +45,7 @@ struct NativeAudio {
     int steps_until_device_poll;
     float previous_countdown;
     float previous_respawn_cue;
+    GameMode previous_mode;
     bool audio_initialized;
     SDL_AtomicInt read_index;
     SDL_AtomicInt write_index;
@@ -187,13 +188,17 @@ static AeVec3 to_listener(const NativeGame *game, Vec3 position, float reference
     return result;
 }
 
-static uint32_t hash_name(const char *name)
+/* Picks the race's score from its level name; unknown levels use the first. */
+static uint32_t race_score_index(const char *name)
 {
-    uint32_t hash = UINT32_C(2166136261);
-    while (name != NULL && *name != '\0') {
-        hash = (hash ^ (uint8_t)*name++) * UINT32_C(16777619);
+    static const char *const races[] = {
+        "PRACTICE", "BEGINNER", "INTERMEDIATE", "AERIAL", "SILLY", "ULTIMATE",
+    };
+    size_t i;
+    for (i = 0; name != NULL && i < sizeof(races) / sizeof(races[0]); ++i) {
+        if (SDL_strncmp(name, races[i], SDL_strlen(races[i])) == 0) return (uint32_t)i;
     }
-    return hash;
+    return 0;
 }
 
 static void push_cue(NativeAudio *audio, AeEventType type, float strength, AeVec3 position);
@@ -209,6 +214,10 @@ static void push_state_cues(NativeAudio *audio, const NativeGame *game)
         push_cue(audio, AE_EVENT_RESPAWN, 1.0f,
                  to_listener(game, game->marble_position, game->marble_position.z));
     }
+    if (game->mode == GAME_TIME_UP && audio->previous_mode != GAME_TIME_UP) {
+        push_cue(audio, AE_EVENT_TIME_UP, 1.0f, ahead);
+    }
+    audio->previous_mode = game->mode;
     audio->previous_countdown = game->countdown_time;
     audio->previous_respawn_cue = game->respawn_cue_time;
 }
@@ -254,7 +263,7 @@ void native_audio_update(NativeAudio *audio, const NativeGame *game)
     p->time_remaining = game->time_remaining;
     p->material = game->current_surface < level->surface_count
                       ? (int)level->surfaces[game->current_surface].material : 0;
-    p->tonal_seed = hash_name(level->name);
+    p->tonal_seed = race_score_index(level->name);
     p->grounded = game->grounded;
     p->playing = game->mode == GAME_PLAYING;
     p->falling = game->mode == GAME_PLAYING && !game->grounded && v.z < -6.0f;

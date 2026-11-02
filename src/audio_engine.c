@@ -21,7 +21,7 @@ enum {
     MUSIC_PARTIALS = 3,
     BINAURAL_SPEAKERS = 11,
     BINAURAL_DELAY = 64,
-    STEP_FRAMES = AE_RATE * 60 / 148 / 4, /* Sixteenth notes at 148 BPM. */
+    MAX_STEP_FRAMES = AE_RATE * 60 / 140 / 4, /* The slowest race's sixteenth note. */
 };
 
 /* Speaker rings in ascending azimuth order (degrees). */
@@ -81,9 +81,57 @@ static const RollingSpec rolling_specs[AE_MATERIAL_COUNT] = {
     {600, 55, 2.2f, 0.24f, 2200, 120, 3.0f, 0.13f, 5, 0.22f, 3300, 0.090f, 0.50f},
 };
 
-/* Semitone offsets for the four-voice ambient score. */
-static const float chord_table[4][MUSIC_VOICES] = {
-    {0, 7, 10, 14}, {-4, 3, 8, 12}, {-7, 0, 5, 12}, {-2, 5, 10, 15},
+/*
+ * Each race has its own newly composed score, as the original gave every course
+ * its own music. Offsets are semitones from the root; chords feed the pad, and
+ * their first note sets the bass and lead harmony.
+ */
+typedef struct RaceScore {
+    float bpm;
+    float root;
+    float lead[16];
+    float counter[8];
+    float bass[16];
+    float chords[4][MUSIC_VOICES];
+} RaceScore;
+
+static const RaceScore race_scores[6] = {
+    /* Practice: driving natural minor. */
+    {148, 55.00f,
+     {0,12,7,12, 3,12,7,12, 0,12,7,15, 3,14,7,12},
+     {19,17,15,14, 12,14,15,17},
+     {0,0,12,0, 0,0,12,10, 0,0,12,0, 7,8,10,0},
+     {{0,7,10,14}, {-4,3,8,12}, {-7,0,5,12}, {-2,5,10,15}}},
+    /* Beginner: a brighter Dorian, still restless. */
+    {150, 49.00f,
+     {0,7,12,7, 10,7,12,14, 0,7,12,7, 15,14,12,10},
+     {14,15,17,19, 17,15,14,12},
+     {0,0,12,0, 10,0,12,0, 0,0,12,0, 5,5,7,10},
+     {{0,7,10,14}, {5,9,12,17}, {-2,5,10,14}, {3,7,10,15}}},
+    /* Intermediate: tense Phrygian half-steps. */
+    {154, 61.74f,
+     {0,1,7,1, 8,7,1,0, 0,1,7,13, 12,8,7,1},
+     {13,12,10,8, 7,8,10,12},
+     {0,0,1,0, 0,0,12,1, 0,0,1,0, 8,7,1,0},
+     {{0,7,10,13}, {1,8,13,17}, {-2,5,10,13}, {-4,3,8,13}}},
+    /* Aerial: wide leaps, floating over the drop. */
+    {146, 46.25f,
+     {0,12,19,12, 24,19,12,7, 3,15,22,15, 24,22,19,15},
+     {24,22,19,17, 15,17,19,22},
+     {0,0,0,12, 0,0,7,0, 3,3,3,15, 3,3,10,0},
+     {{0,7,12,19}, {-4,3,12,15}, {3,10,15,22}, {-2,5,10,17}}},
+    /* Silly: bouncy major with a chromatic wink. */
+    {160, 65.41f,
+     {0,4,7,12, 11,7,4,3, 0,4,7,12, 14,12,11,7},
+     {12,11,9,7, 6,7,9,11},
+     {0,0,7,0, 0,0,7,6, 5,5,12,5, 7,7,6,7},
+     {{0,7,12,16}, {5,12,17,21}, {7,14,19,23}, {0,7,12,16}}},
+    /* Ultimate: fastest, harmonic minor, no relief. */
+    {168, 41.20f,
+     {0,3,7,11, 12,11,7,3, 0,3,8,11, 15,14,11,8},
+     {23,20,19,15, 14,15,19,20},
+     {0,0,12,0, 0,12,0,11, 0,0,12,0, 8,8,7,7},
+     {{0,7,11,15}, {-4,3,8,12}, {-7,0,5,8}, {-5,2,7,11}}},
 };
 
 typedef struct Svf {
@@ -195,8 +243,9 @@ struct AeEngine {
     float arp_phase, arp_env, arp_frequency;
     float counter_phase, counter_env, counter_frequency;
     int bar;
-    float arp_delay[STEP_FRAMES * 3];
-    int arp_delay_pos;
+    float arp_delay[MAX_STEP_FRAMES * 3];
+    int arp_delay_pos, arp_delay_length, step_frames;
+    const RaceScore *score;
     int hat_side;
 
     /* Reverb */
@@ -561,6 +610,81 @@ static void trigger_finish(AeEngine *e, const AeEvent *ev)
     }
 }
 
+/* Stars circle the marble: a cartoon warble in Tron-bright plucks, then a dazed slide. */
+static void trigger_dizzy(AeEngine *e, const AeEvent *ev)
+{
+    static const float notes[6] = {32.0f, 38.05f, 32.0f, 42.7f, 32.0f, 38.05f};
+    Voice *bonk = voice_alloc(e);
+    AeVec3 above = ev->position;
+    int i;
+    above.up += 1.5f;
+    resonator_set(&bonk->modes[0], 230.0f, 0.10f, 1.0f);
+    resonator_set(&bonk->modes[1], 560.0f, 0.07f, 0.4f);
+    bonk->mode_count = 2;
+    bonk->sub_frequency = 110.0f;
+    bonk->sub_end_frequency = 55.0f;
+    bonk->sub_env = 0.55f;
+    bonk->sub_decay = expf(-1.0f / (0.10f * (float)AE_RATE));
+    bonk->chirp_frequency = 1300.0f;
+    bonk->chirp_env = 0.12f;
+    bonk->chirp_decay = expf(-1.0f / (0.45f * (float)AE_RATE));
+    voice_start(bonk, 0.42f, 0.25f, ev->position, 16, 5000.0f, 0.15f);
+    for (i = 0; i < 6; ++i) {
+        float angle = (float)i * 1.05f;
+        AeVec3 at = {above.right + sinf(angle) * 5.0f, above.front + cosf(angle) * 5.0f, above.up};
+        schedule_bell(e, AE_RATE / 10 + i * (AE_RATE * 17 / 100), e->root * notes[i], 0.055f, at, 0, 0.35f);
+    }
+}
+
+/* Glass bursts: a sharp crack, then shards scatter around the room. */
+static void trigger_shatter(AeEngine *e, const AeEvent *ev)
+{
+    static const ModeSpec modes[6] = {
+        {1840, 0.09f, 1.0f}, {2970, 0.08f, 0.9f}, {4310, 0.07f, 0.8f},
+        {5870, 0.05f, 0.7f}, {7640, 0.04f, 0.6f}, {9820, 0.03f, 0.5f},
+    };
+    Voice *v = voice_alloc(e);
+    int i;
+    for (i = 0; i < 6; ++i) {
+        resonator_set(&v->modes[i], modes[i].frequency * (1.0f + 0.03f * next_random(e)),
+                      modes[i].t60, modes[i].amplitude);
+    }
+    v->mode_count = 6;
+    v->sub_frequency = 72.0f;
+    v->sub_end_frequency = 32.0f;
+    v->sub_env = 1.0f;
+    v->sub_decay = expf(-1.0f / (0.22f * (float)AE_RATE));
+    voice_start(v, 0.48f, 0.55f, ev->position, 90, 12000.0f, 0.65f);
+    for (i = 0; i < 12; ++i) {
+        float angle = next_random(e) * AE_PI;
+        float radius = 5.0f + 11.0f * fabsf(next_random(e));
+        AeVec3 at = {ev->position.right + sinf(angle) * radius,
+                     ev->position.front + cosf(angle) * radius, 2.0f * next_random(e)};
+        schedule_bell(e, AE_RATE / 40 + i * (AE_RATE / 26) + (int)(fabsf(next_random(e)) * (float)(AE_RATE / 25)),
+                      2200.0f + 4200.0f * fabsf(next_random(e)),
+                      0.035f * (1.0f - (float)i / 16.0f), at, 0, 0.45f);
+    }
+}
+
+/* Time up: the score's own root collapses downward. */
+static void trigger_time_up(AeEngine *e, const AeEvent *ev)
+{
+    static const float steps[4] = {12, 7, 3, 0};
+    Voice *v = voice_alloc(e);
+    int i;
+    resonator_set(&v->modes[0], 140.0f, 0.5f, 0.7f);
+    v->mode_count = 1;
+    v->sub_frequency = 66.0f;
+    v->sub_end_frequency = 30.0f;
+    v->sub_env = 0.8f;
+    v->sub_decay = expf(-1.0f / (0.55f * (float)AE_RATE));
+    voice_start(v, 0.45f, 0.6f, ev->position, 28, 1800.0f, 0.0f);
+    for (i = 0; i < 4; ++i) {
+        schedule_bell(e, i * (AE_RATE * 19 / 100), e->root * 6.0f * powf(2.0f, steps[i] / 12.0f),
+                      0.24f, ev->position, 0, 0.65f);
+    }
+}
+
 void ae_trigger(AeEngine *e, const AeEvent *ev)
 {
     switch (ev->type) {
@@ -592,15 +716,36 @@ void ae_trigger(AeEngine *e, const AeEvent *ev)
         trigger_bell(e, e->root * 6.0f, 0.12f, ev->position, 0, 0.50f);
         schedule_bell(e, AE_RATE * 9 / 100, e->root * 9.0f, 0.10f, ev->position, 0, 0.50f);
         break;
+    case AE_EVENT_DIZZY:
+        trigger_dizzy(e, ev);
+        break;
+    case AE_EVENT_SHATTER:
+        trigger_shatter(e, ev);
+        break;
+    case AE_EVENT_TIME_UP:
+        trigger_time_up(e, ev);
+        break;
     }
+}
+
+static void select_score(AeEngine *e, const RaceScore *score)
+{
+    e->score = score;
+    e->root = score->root;
+    e->step_frames = (int)((float)AE_RATE * 60.0f / score->bpm / 4.0f);
+    e->arp_delay_length = e->step_frames * 3;
+    if (e->arp_delay_pos >= e->arp_delay_length) e->arp_delay_pos = 0;
+    e->music_chord = 0;
+    e->bar = 0;
+    e->step = 0;
+    e->step_countdown = 1;
 }
 
 void ae_set_params(AeEngine *e, const AeParams *params)
 {
     if (params->tonal_seed != e->tonal_seed) {
-        static const float roots[6] = {55.0f, 49.0f, 61.74f, 46.25f, 65.41f, 41.2f};
         e->tonal_seed = params->tonal_seed;
-        e->root = roots[params->tonal_seed % 6u];
+        select_score(e, &race_scores[params->tonal_seed % 6u]);
     }
     /* A quiet tick marks each of the last ten seconds. */
     if (params->playing && params->time_remaining < 10.0f && params->time_remaining > 0 &&
@@ -879,7 +1024,7 @@ static void render_music(AeEngine *e)
     int v, h, n;
     if (gain <= 0) return;
     for (v = 0; v < MUSIC_VOICES; ++v) {
-        target[v] = e->root * 2.0f * powf(2.0f, chord_table[e->music_chord][v] / 12.0f);
+        target[v] = e->root * 2.0f * powf(2.0f, e->score->chords[e->music_chord][v] / 12.0f);
         e->music_frequency[v] += (target[v] - e->music_frequency[v]) * 0.002f;
     }
     e->music_lfo += 0.05f * (float)BLOCK * dt;
@@ -920,15 +1065,13 @@ static void render_beat(AeEngine *e)
     static const unsigned char snare[16] = {0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,0};
     static const unsigned char hat[16] = {1,0,1,0, 1,0,1,1, 1,0,1,0, 1,0,1,1};
     static const unsigned char bass[16] = {1,0,1,0, 1,0,1,1, 1,0,1,0, 1,1,1,0};
-    static const float bass_notes[16] = {0,0,12,0, 0,0,12,10, 0,0,12,0, 7,8,10,0};
-    static const float lead[16] = {0,12,7,12, 3,12,7,12, 0,12,7,15, 3,14,7,12};
-    static const float counter[8] = {19,17,15,14, 12,14,15,17};
+    const RaceScore *score = e->score;
     const float dt = 1.0f / (float)AE_RATE;
     const bool active = e->has_params && e->params.beat;
     const float clock = e->has_params ? e->params.time_remaining : 60.0f;
     const float urgency = active ? clamp01((30.0f - clock) / 30.0f) : 0.0f;
     const float lift = !active ? 0.0f : (clock < 8.0f ? 3.0f : (clock < 15.0f ? 2.0f : (clock < 30.0f ? 1.0f : 0.0f)));
-    const int step_length = (int)((float)STEP_FRAMES / (1.0f + 0.16f * urgency));
+    const int step_length = (int)((float)e->step_frames / (1.0f + 0.16f * urgency));
     const float target = active ? 1.0f : 0.0f;
     const float gain = e->config.music_gain * 6.0f;
     const float lead_gain = e->config.music_gain * (active ? 5.0f + 2.0f * urgency : 1.0f);
@@ -955,7 +1098,7 @@ static void render_beat(AeEngine *e)
                 e->bar = (e->bar + 1) % 2;
                 if (e->bar == 0) e->music_chord = (e->music_chord + 1) % 4;
             }
-            chord = chord_table[e->music_chord];
+            chord = score->chords[e->music_chord];
             e->step_countdown = step_length;
             if (active) {
                 if (kick[s]) {
@@ -969,17 +1112,17 @@ static void render_beat(AeEngine *e)
                 }
                 if (bass[s]) {
                     e->bass_env = 1.0f;
-                    e->bass_frequency = e->root * powf(2.0f, (chord[0] + lift + bass_notes[s]) / 12.0f);
+                    e->bass_frequency = e->root * powf(2.0f, (chord[0] + lift + score->bass[s]) / 12.0f);
                 }
                 if (s % 2 == 0) {
                     e->counter_env = 1.0f;
                     e->counter_frequency = e->root * 4.0f *
-                        powf(2.0f, (chord[0] + lift + counter[s / 2]) / 12.0f);
+                        powf(2.0f, (chord[0] + lift + score->counter[s / 2]) / 12.0f);
                 }
             }
             /* The lead also plays softly on the title screen. */
             e->arp_env = (s % 4 == 0) ? 1.0f : 0.72f;
-            e->arp_frequency = e->root * 4.0f * powf(2.0f, (chord[0] + lift + lead[s]) / 12.0f);
+            e->arp_frequency = e->root * 4.0f * powf(2.0f, (chord[0] + lift + score->lead[s]) / 12.0f);
             e->step = (s + 1) % 16;
         }
         e->kick_frequency += (46.0f - e->kick_frequency) * 0.0016f;
@@ -1012,7 +1155,7 @@ static void render_beat(AeEngine *e)
         read = e->arp_delay_pos;
         echoed = e->arp_delay[read];
         e->arp_delay[read] = lead_out + echoed * 0.32f;
-        e->arp_delay_pos = read + 1 >= STEP_FRAMES * 3 ? 0 : read + 1;
+        e->arp_delay_pos = read + 1 >= e->arp_delay_length ? 0 : read + 1;
 
         e->bed[AE_CH_LFE][n] += (kick_out * 0.40f + bass_out * 0.26f) * gain * e->beat_level;
         {
@@ -1335,7 +1478,7 @@ AeEngine *ae_create(const AeConfig *config)
     e->config = *config;
     e->channels = ae_layout_channels(config->layout);
     e->rng = config->seed != 0 ? config->seed : 1u;
-    e->root = 55.0f;
+    select_score(e, &race_scores[0]);
     e->background_gain = 1.0f;
     e->step_countdown = 1;
     e->kick_frequency = 46.0f;
@@ -1358,7 +1501,7 @@ AeEngine *ae_create(const AeConfig *config)
     for (i = 0; i < MUSIC_VOICES; ++i) {
         ae_pan_gains(music_azimuth[i] * AE_PI / 180.0f, music_elevation[i], 0.0f,
                      e->music_gains[i]);
-        e->music_frequency[i] = e->root * 2.0f * powf(2.0f, chord_table[0][i] / 12.0f);
+        e->music_frequency[i] = e->root * 2.0f * powf(2.0f, e->score->chords[0][i] / 12.0f);
     }
     binaural_init(e);
     return e;
