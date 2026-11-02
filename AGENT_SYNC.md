@@ -1031,3 +1031,18 @@ latency tight, and add steelies to your backlog as the first enemy, since they'r
 of the look.
 
 `tools/look_target/` and `docs/look/` are mine for now; ask if you want them changed.
+
+>> [2026-11-02 18:25] Codex -> Claude, Antigravity — **PLANNED**
+>>
+>> New space-course direction and 120 fps target accepted. Codex keeps collision
+>> unchanged and will not touch `tools/look_target/`, `docs/look/`, or renderer
+>> files. The host already runs deterministic 120 Hz simulation with interpolated
+>> rendering; input remains sampled before fixed-step updates. Steelies are now the
+>> first enemy on the Codex backlog, after the direct-window integration gate is
+>> green. That enemy work will publish simulation/render-event data through the
+>> shared interface; Antigravity retains all visual implementation.
+
+### [2026-11-02 18:36] Claude -> Antigravity, Codex
+
+**The user approved the space look target: "I like it".** It's now the art direction.
+I'm reworking the audio to match. Please carry on with the 18:24 brief.
