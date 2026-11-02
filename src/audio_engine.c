@@ -143,6 +143,8 @@ struct AeEngine {
     Scheduled scheduled[MAX_SCHEDULED];
 
     float bed[AE_BED_CHANNELS][BLOCK];
+    float background[AE_BED_CHANNELS][BLOCK];
+    float duck_env, background_gain;
     float reverb_in[REVERB_LINES][BLOCK];
     float mono[BLOCK];
 
@@ -322,7 +324,7 @@ static void obj_target(Obj *obj, AeVec3 p, float gain, float spread, float rever
     float elevation = atan2f(p.up, fmaxf(horizontal, 0.001f)) / (AE_PI * 0.5f);
     float attenuation = 1.0f / sqrtf(1.0f + (distance / reference) * (distance / reference));
     float cutoff = 18000.0f / (1.0f + distance / 25.0f);
-    float wet = clamp01(reverb * (0.6f + distance / 30.0f));
+    float wet = clamp01(reverb * (0.4f + distance / 30.0f));
     float pan[AE_BED_CHANNELS];
     int i;
 
@@ -610,7 +612,7 @@ static void render_voices(AeEngine *e)
             p.right = v->position.right * c - v->position.front * s;
             p.front = v->position.right * s + v->position.front * c;
         }
-        obj_target(&v->obj, p, v->gain, 0.12f, v->reverb, 22.0f);
+        obj_target(&v->obj, p, v->gain, 0.04f, v->reverb, 22.0f);
         for (n = 0; n < BLOCK; ++n) {
             float x = 0;
             float y = 0;
@@ -740,7 +742,7 @@ static void render_air(AeEngine *e)
         float gain = start + (end - start) * (float)n / (float)BLOCK;
         e->mono[n] = svf_tick(&e->air, next_random(e), NULL) * gain;
     }
-    obj_target(&e->air_obj, ahead, 1.0f, 0.70f, 0.12f, 40.0f);
+    obj_target(&e->air_obj, ahead, 1.0f, 0.50f, 0.10f, 40.0f);
     obj_mix(e, &e->air_obj, e->mono);
 }
 
@@ -804,15 +806,15 @@ static void render_ambience(AeEngine *e)
     static const float frequency[AMBIENCE_STREAMS] = {140, 190, 260, 340, 520};
     static const float rate[AMBIENCE_STREAMS] = {0.031f, 0.047f, 0.023f, 0.067f, 0.041f};
     static const int pair[AMBIENCE_STREAMS][2] = {
-        {AE_CH_FL, AE_CH_SL}, {AE_CH_FR, AE_CH_SR}, {AE_CH_BL, AE_CH_BR},
+        {AE_CH_SL, AE_CH_BL}, {AE_CH_SR, AE_CH_BR}, {AE_CH_BL, AE_CH_BR},
         {AE_CH_TFL, AE_CH_TFR}, {AE_CH_TBL, AE_CH_TBR},
     };
     const float gain = e->config.ambience_gain;
     int i, n;
     if (gain <= 0) return;
     for (i = 0; i < AMBIENCE_STREAMS; ++i) {
-        float *a = e->bed[pair[i][0]];
-        float *b = e->bed[pair[i][1]];
+        float *a = e->background[pair[i][0]];
+        float *b = e->background[pair[i][1]];
         float level;
         e->ambience_lfo[i] += rate[i] * (float)BLOCK / (float)AE_RATE;
         if (e->ambience_lfo[i] > 1.0f) e->ambience_lfo[i] -= 1.0f;
@@ -870,17 +872,22 @@ static void render_music(AeEngine *e)
         for (ch = 0; ch < AE_BED_CHANNELS; ++ch) {
             float g = e->music_gains[v][ch];
             if (g != 0) {
-                for (n = 0; n < BLOCK; ++n) e->bed[ch][n] += e->mono[n] * g;
+                for (n = 0; n < BLOCK; ++n) e->background[ch][n] += e->mono[n] * g;
             }
         }
         for (n = 0; n < BLOCK; ++n) {
-            e->reverb_in[v * 2][n] += e->mono[n] * 0.25f;
+            e->reverb_in[2 + v][n] += e->mono[n] * 0.15f;
         }
     }
 }
 
 static void render_reverb(AeEngine *e)
 {
+    /* A quieter tail up front keeps the direct sound clear. */
+    static const float wet_gain[REVERB_LINES] = {
+        0.45f, 0.45f, 0.75f, 0.75f, 0.75f, 0.75f, 0.80f, 0.80f,
+    };
+    const float duck = 1.0f - 0.35f * e->duck_env;
     int n, i;
     for (n = 0; n < BLOCK; ++n) {
         float out[REVERB_LINES];
@@ -905,11 +912,11 @@ static void render_reverb(AeEngine *e)
             e->reverb_line[i][e->reverb_pos[i]] = out[i] - sum + diffused;
             e->reverb_pos[i] = e->reverb_pos[i] + 1 >= reverb_delays[i] ? 0 : e->reverb_pos[i] + 1;
 
-            e->bed[reverb_line_channel[i]][n] += out[i];
+            e->bed[reverb_line_channel[i]][n] += out[i] * wet_gain[i] * duck;
         }
         /* The rear height channels take decorrelated mixes of the tail. */
-        e->bed[AE_CH_TBL][n] += (out[4] - out[6]) * 0.707f;
-        e->bed[AE_CH_TBR][n] += (out[5] - out[7]) * 0.707f;
+        e->bed[AE_CH_TBL][n] += (out[4] - out[6]) * 0.55f * duck;
+        e->bed[AE_CH_TBR][n] += (out[5] - out[7]) * 0.55f * duck;
     }
 }
 
@@ -1045,10 +1052,42 @@ static void apply_limiter(AeEngine *e, float *block)
     }
 }
 
+/* Hits push the score and ambience down briefly so they can punch through, and
+ * the background sits lower at speed, when the marble needs the attention. */
+static void mix_background(AeEngine *e)
+{
+    const float release = 1.0f - expf(-(float)BLOCK / (0.35f * (float)AE_RATE));
+    const AeParams *p = &e->params;
+    float foreground = 0;
+    float speed_duck = 1.0f;
+    float start = e->background_gain;
+    float end, step;
+    int i, n;
+    for (i = 0; i < MAX_VOICES; ++i) {
+        if (e->voices[i].active) foreground += e->voices[i].level;
+    }
+    foreground = clamp01((foreground - 0.03f) * 4.0f);
+    e->duck_env += (foreground - e->duck_env) * (foreground > e->duck_env ? 0.5f : release);
+    if (e->has_params && p->playing) {
+        speed_duck = 1.0f - 0.45f * clamp01(p->speed / 18.0f);
+    }
+    end = (1.0f - 0.70f * e->duck_env) * speed_duck;
+    e->background_gain = end;
+    step = (end - start) / (float)BLOCK;
+    for (i = 0; i < AE_BED_CHANNELS; ++i) {
+        float gain = start;
+        for (n = 0; n < BLOCK; ++n) {
+            e->bed[i][n] += e->background[i][n] * gain;
+            gain += step;
+        }
+    }
+}
+
 static void render_block(AeEngine *e)
 {
     int i;
     memset(e->bed, 0, sizeof(e->bed));
+    memset(e->background, 0, sizeof(e->background));
     memset(e->reverb_in, 0, sizeof(e->reverb_in));
     for (i = 0; i < MAX_SCHEDULED; ++i) {
         Scheduled *s = &e->scheduled[i];
@@ -1067,6 +1106,7 @@ static void render_block(AeEngine *e)
         render_air(e);
         render_world_objects(e);
     }
+    mix_background(e);
     render_reverb(e);
     fold_output(e, e->output);
     apply_limiter(e, e->output);
@@ -1130,8 +1170,9 @@ AeConfig ae_default_config(AeLayout layout)
 
 AeEngine *ae_create(const AeConfig *config)
 {
-    static const float music_azimuth[MUSIC_VOICES] = {-60.0f, 60.0f, -125.0f, 125.0f};
-    static const float music_elevation[MUSIC_VOICES] = {0.1f, 0.1f, 0.25f, 0.25f};
+    /* The world lives in the surrounds and heights; the front stays with the action. */
+    static const float music_azimuth[MUSIC_VOICES] = {-100.0f, 100.0f, -145.0f, 145.0f};
+    static const float music_elevation[MUSIC_VOICES] = {0.35f, 0.35f, 0.35f, 0.35f};
     AeEngine *e = calloc(1, sizeof(*e));
     int i;
     if (e == NULL) return NULL;
@@ -1139,6 +1180,7 @@ AeEngine *ae_create(const AeConfig *config)
     e->channels = ae_layout_channels(config->layout);
     e->rng = config->seed != 0 ? config->seed : 1u;
     e->root = 55.0f;
+    e->background_gain = 1.0f;
     e->limiter_env1 = 1.0f;
     e->limiter_env2 = 1.0f;
     e->chime_countdown = AE_RATE * 3;
@@ -1149,12 +1191,12 @@ AeEngine *ae_create(const AeConfig *config)
                       rolling_specs[i].grit_t60, 1.0f);
     }
     for (i = 0; i < REVERB_LINES; ++i) {
-        /* A 2.2 second decay suits the large architectural hall in the art direction. */
+        /* A 1.8 second decay suits the large architectural hall in the art direction. */
         e->reverb_feedback[i] = powf(10.0f, -3.0f * (float)reverb_delays[i] /
-                                                ((float)AE_RATE * 2.2f));
+                                                ((float)AE_RATE * 1.8f));
     }
     for (i = 0; i < MUSIC_VOICES; ++i) {
-        ae_pan_gains(music_azimuth[i] * AE_PI / 180.0f, music_elevation[i], 0.35f,
+        ae_pan_gains(music_azimuth[i] * AE_PI / 180.0f, music_elevation[i], 0.0f,
                      e->music_gains[i]);
         e->music_frequency[i] = e->root * 2.0f * powf(2.0f, chord_table[0][i] / 12.0f);
     }

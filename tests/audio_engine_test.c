@@ -313,6 +313,55 @@ static void test_stress(AeLayout layout, const char *name)
     ae_destroy(e);
 }
 
+/* Regression guard for the listening note that the mix felt "all together". */
+static void test_separation(void)
+{
+    AeConfig config = ae_default_config(AE_LAYOUT_7_1);
+    AeEngine *e = ae_create(&config);
+    double energy[8], before[8], front, total = 0;
+    AeParams p = idle_params();
+    AeEvent hit = {AE_EVENT_IMPACT, {7, 12, 0}, 8.0f, 0};
+    float *out;
+    int c;
+    puts("separation");
+    p.playing = false;
+    p.speed = 0;
+    ae_set_params(e, &p);
+    free(render(e, AE_RATE * 3, 8));
+    out = render(e, AE_RATE * 3, 8);
+    channel_energy(out, AE_RATE * 3, 8, energy);
+    free(out);
+    for (c = 0; c < 8; ++c) {
+        if (c != AE_CH_LFE) total += energy[c];
+    }
+    front = energy[AE_CH_FL] + energy[AE_CH_FR] + energy[AE_CH_FC];
+    CHECK(front / total < 0.20, "score and ambience stay out of the fronts (%.0f%%)",
+          front / total * 100.0);
+    ae_destroy(e);
+
+    e = ae_create(&config);
+    p = idle_params();
+    p.marble = (AeVec3){0, 9, 0};
+    p.speed = 10;
+    p.angular_speed = 14;
+    ae_set_params(e, &p);
+    free(render(e, AE_RATE * 3, 8));
+    out = render(e, AE_RATE * 3, 8);
+    channel_energy(out, AE_RATE * 3, 8, before);
+    free(out);
+    ae_trigger(e, &hit);
+    out = render(e, AE_RATE * 15 / 100, 8);
+    channel_energy(out, AE_RATE * 15 / 100, 8, energy);
+    free(out);
+    /* Energies are totals over different lengths, so compare per-frame power. */
+    {
+        double rise = 10.0 * log10((energy[AE_CH_FR] / (AE_RATE * 15.0 / 100.0)) /
+                                   (before[AE_CH_FR] / (AE_RATE * 3.0)));
+        CHECK(rise > 14.0, "a hit rises well above the bed in its speaker (%+.1f dB)", rise);
+    }
+    ae_destroy(e);
+}
+
 static void test_determinism(void)
 {
     AeConfig config = ae_default_config(AE_LAYOUT_7_1);
@@ -680,6 +729,7 @@ int main(int argc, char **argv)
     test_stress(AE_LAYOUT_5_1, "5.1");
     test_stress(AE_LAYOUT_STEREO, "stereo");
     test_stress(AE_LAYOUT_BINAURAL, "binaural");
+    test_separation();
     test_determinism();
     test_chunking();
     test_decay();
