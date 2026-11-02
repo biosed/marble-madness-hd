@@ -1,3 +1,4 @@
+#include "audio.h"
 #include "native_game.h"
 #include "native_render.h"
 #include "levels.h"
@@ -370,6 +371,7 @@ static int run_interactive(const Options *options)
     SDL_Window *window = NULL;
     SDL_Renderer *renderer = NULL;
     SDL_Gamepad *gamepad = NULL;
+    NativeAudio *audio = NULL;
     NativeGame game;
     bool running = true;
     uint32_t input = 0;
@@ -394,6 +396,12 @@ static int run_interactive(const Options *options)
     }
     SDL_SetRenderVSync(renderer, 1);
     gamepad = open_first_gamepad();
+    if (options->preview_path == NULL) {
+        audio = native_audio_create();
+        if (audio == NULL) {
+            fprintf(stderr, "audio disabled: %s\n", SDL_GetError());
+        }
+    }
     native_game_init(&game, native_level_by_index(selected_level));
     if (options->preview_path != NULL) {
         unsigned step;
@@ -465,6 +473,7 @@ static int run_interactive(const Options *options)
                                                            mouse_x, mouse_y);
             native_game_update_controls(&game, 1.0f / 120.0f, controls);
             rumble_for_events(gamepad, &game);
+            native_audio_update(audio, &game);
             mouse_x *= expf(-8.0f / 120.0f);
             mouse_y *= expf(-8.0f / 120.0f);
             accumulator -= 1.0 / 120.0;
@@ -487,6 +496,7 @@ static int run_interactive(const Options *options)
     result = 0;
 
 cleanup:
+    native_audio_destroy(audio);
     if (gamepad != NULL) SDL_CloseGamepad(gamepad);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
