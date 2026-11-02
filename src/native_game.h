@@ -101,6 +101,45 @@ typedef struct NativeHazardState {
     bool touching_player;
 } NativeHazardState;
 
+typedef enum NativeWaveDirection {
+    WAVE_POS_X = 0,
+    WAVE_NEG_X = 1,
+    WAVE_POS_Y = 2,
+    WAVE_NEG_Y = 3,
+} NativeWaveDirection;
+
+typedef struct NativeWaveRampSpec {
+    unsigned owner_surface_index;
+    float x0;
+    float y0;
+    float x1;
+    float y1;
+    NativeWaveDirection direction;
+    float blend_width;
+    float amplitude;
+    uint32_t period_ticks;
+    float launch_threshold;
+    float launch_speed;
+    float cell_size;
+} NativeWaveRampSpec;
+
+typedef struct NativeWaveRampState {
+    uint32_t previous_tick;
+    uint32_t tick;
+    uint32_t launch_cooldown_ticks;
+    bool active;
+} NativeWaveRampState;
+
+typedef struct NativeSurfaceSample {
+    float height;
+    Vec3 normal;
+    Vec3 surface_velocity;
+    unsigned surface_index;
+    unsigned wave_ramp_index;
+    SurfaceMaterial material;
+    bool dynamic;
+} NativeSurfaceSample;
+
 typedef struct NativeLevel {
     const char *name;
     const CourseSurface *surfaces;
@@ -113,6 +152,8 @@ typedef struct NativeLevel {
     float time_limit;
     const NativeHazardSpec *hazards;
     size_t hazard_count;
+    const NativeWaveRampSpec *wave_ramps;
+    size_t wave_ramp_count;
 } NativeLevel;
 
 typedef enum GameMode {
@@ -145,6 +186,7 @@ typedef struct NativeGameEvent {
 enum {
     NATIVE_GAME_MAX_EVENTS = 32,
     NATIVE_GAME_MAX_HAZARDS = 8,
+    NATIVE_GAME_MAX_WAVE_RAMPS = 4,
 };
 
 enum NativeInput {
@@ -185,6 +227,8 @@ typedef struct NativeGame {
     Vec3 shatter_position;
     NativeHazardState hazards[NATIVE_GAME_MAX_HAZARDS];
     size_t hazard_count;
+    NativeWaveRampState wave_ramps[NATIVE_GAME_MAX_WAVE_RAMPS];
+    size_t wave_ramp_count;
     float hazard_capture_time;
     float hazard_capture_duration;
     Vec3 hazard_capture_start;
@@ -226,6 +270,13 @@ void native_game_update_controls(NativeGame *game, float dt,
                                  NativeControls controls);
 bool native_level_height(const NativeLevel *level, float x, float y,
                          float *height, unsigned *surface_index);
+bool native_wave_ramp_sample(const NativeLevel *level,
+                             const NativeWaveRampSpec *spec, double tick,
+                             float x, float y, NativeSurfaceSample *sample);
+bool native_level_surface_sample(const NativeLevel *level,
+                                 const NativeWaveRampState *wave_ramps,
+                                 size_t wave_ramp_count, float x, float y,
+                                 NativeSurfaceSample *sample);
 uint64_t native_game_state_hash(const NativeGame *game);
 
 #endif

@@ -188,6 +188,8 @@ static const NativeLevel practice_level = {
     75.0f,
     NULL,
     0,
+    NULL,
+    0,
 };
 
 const NativeLevel *native_practice_level(void)
@@ -227,6 +229,260 @@ bool native_level_height(const NativeLevel *level, float x, float y,
         *height = best;
     }
     return found;
+}
+
+static bool wave_ramp_spec_valid(const NativeLevel *level,
+                                 const NativeWaveRampSpec *spec)
+{
+    const float pi = 3.14159265358979323846f;
+    const CourseSurface *owner;
+    bool along_x;
+    float along_span;
+    float cross_span;
+    float max_along_slope;
+    float max_cross_slope;
+    float max_vertical_speed;
+    if (level == NULL || spec == NULL ||
+        spec->owner_surface_index >= level->surface_count ||
+        !isfinite(spec->x0) || !isfinite(spec->y0) ||
+        !isfinite(spec->x1) || !isfinite(spec->y1) ||
+        !isfinite(spec->blend_width) || !isfinite(spec->amplitude) ||
+        !isfinite(spec->launch_threshold) ||
+        !isfinite(spec->launch_speed) || !isfinite(spec->cell_size) ||
+        spec->x1 <= spec->x0 ||
+        spec->y1 <= spec->y0 || spec->direction < WAVE_POS_X ||
+        spec->direction > WAVE_NEG_Y || spec->blend_width <= 0 ||
+        spec->amplitude <= 0 || spec->amplitude > 0.75f ||
+        spec->period_ticks < 60 || spec->launch_threshold <= 0 ||
+        spec->launch_speed <= 0 || spec->launch_speed > 4.0f ||
+        spec->cell_size < 0.10f || spec->cell_size > 1.0f) {
+        return false;
+    }
+    owner = &level->surfaces[spec->owner_surface_index];
+    if (spec->x0 < owner->x0 || spec->x1 > owner->x1 ||
+        spec->y0 < owner->y0 || spec->y1 > owner->y1) {
+        return false;
+    }
+    along_x = spec->direction == WAVE_POS_X ||
+              spec->direction == WAVE_NEG_X;
+    along_span = along_x ? spec->x1 - spec->x0 : spec->y1 - spec->y0;
+    cross_span = along_x ? spec->y1 - spec->y0 : spec->x1 - spec->x0;
+    if (along_span < 4.0f || spec->blend_width < spec->cell_size ||
+        cross_span - spec->blend_width * 2 < 1.5f ||
+        fabsf(along_span / spec->cell_size -
+              roundf(along_span / spec->cell_size)) > 0.0001f ||
+        fabsf(cross_span / spec->cell_size -
+              roundf(cross_span / spec->cell_size)) > 0.0001f) {
+        return false;
+    }
+    max_along_slope =
+        fabsf(along_x ? owner->slope_x : owner->slope_y) +
+        spec->amplitude * 3 * pi / along_span;
+    max_cross_slope =
+        fabsf(along_x ? owner->slope_y : owner->slope_x) +
+        spec->amplitude * 1.5f / spec->blend_width;
+    if (!isfinite(max_along_slope) || !isfinite(max_cross_slope) ||
+        hypotf(max_along_slope, max_cross_slope) > 1.5f) {
+        return false;
+    }
+    max_vertical_speed = spec->amplitude * 2 * pi * 120.0f /
+                         (float)spec->period_ticks;
+    return isfinite(max_vertical_speed) && max_vertical_speed <= 2.0f &&
+           spec->launch_threshold <= max_vertical_speed;
+}
+
+static void smoothstep_sample(float t, float *value, float *derivative)
+{
+    if (t <= 0) {
+        *value = 0;
+        *derivative = 0;
+    } else if (t >= 1) {
+        *value = 1;
+        *derivative = 0;
+    } else {
+        *value = t * t * (3 - 2 * t);
+        *derivative = 6 * t * (1 - t);
+    }
+}
+
+bool native_wave_ramp_sample(const NativeLevel *level,
+                             const NativeWaveRampSpec *spec, double tick,
+                             float x, float y, NativeSurfaceSample *sample)
+{
+    const float pi = 3.14159265358979323846f;
+    const CourseSurface *owner;
+    bool along_x;
+    bool positive;
+    float along;
+    float along0;
+    float along1;
+    float cross;
+    float cross0;
+    float cross1;
+    float u;
+    float signed_u;
+    float envelope;
+    float envelope_derivative;
+    float left;
+    float left_derivative;
+    float right;
+    float right_derivative;
+    float cross_envelope;
+    float cross_derivative;
+    float theta;
+    float sine;
+    float cosine;
+    float delta;
+    float along_slope;
+    float cross_slope;
+    float slope_x;
+    float slope_y;
+    float wrapped_tick;
+    if (sample == NULL || !isfinite(tick) ||
+        !wave_ramp_spec_valid(level, spec) || x < spec->x0 || x > spec->x1 ||
+        y < spec->y0 || y > spec->y1) {
+        return false;
+    }
+
+    owner = &level->surfaces[spec->owner_surface_index];
+    along_x = spec->direction == WAVE_POS_X ||
+              spec->direction == WAVE_NEG_X;
+    positive = spec->direction == WAVE_POS_X ||
+               spec->direction == WAVE_POS_Y;
+    along = along_x ? x : y;
+    along0 = along_x ? spec->x0 : spec->y0;
+    along1 = along_x ? spec->x1 : spec->y1;
+    cross = along_x ? y : x;
+    cross0 = along_x ? spec->y0 : spec->x0;
+    cross1 = along_x ? spec->y1 : spec->x1;
+    u = (along - along0) / (along1 - along0);
+    signed_u = positive ? u : 1 - u;
+    envelope = sinf(pi * u);
+    envelope *= envelope;
+    envelope_derivative = pi * sinf(2 * pi * u) / (along1 - along0);
+
+    smoothstep_sample((cross - cross0) / spec->blend_width,
+                      &left, &left_derivative);
+    smoothstep_sample((cross1 - cross) / spec->blend_width,
+                      &right, &right_derivative);
+    left_derivative /= spec->blend_width;
+    right_derivative /= -spec->blend_width;
+    cross_envelope = left * right;
+    cross_derivative = left_derivative * right + left * right_derivative;
+    wrapped_tick = (float)fmod(tick, (double)spec->period_ticks);
+    if (wrapped_tick < 0) wrapped_tick += (float)spec->period_ticks;
+    theta = 2 * pi *
+            (signed_u - wrapped_tick / (float)spec->period_ticks);
+    sine = sinf(theta);
+    cosine = cosf(theta);
+    delta = spec->amplitude * cross_envelope * envelope * sine;
+    along_slope = spec->amplitude * cross_envelope *
+                  (envelope_derivative * sine +
+                   envelope * cosine * 2 * pi *
+                       (positive ? 1 : -1) / (along1 - along0));
+    cross_slope = spec->amplitude * cross_derivative * envelope * sine;
+    slope_x = owner->slope_x + (along_x ? along_slope : cross_slope);
+    slope_y = owner->slope_y + (along_x ? cross_slope : along_slope);
+
+    *sample = (NativeSurfaceSample){
+        .height = surface_height(owner, x, y) + delta,
+        .normal = vec3_normalize((Vec3){-slope_x, -slope_y, 1}),
+        .surface_velocity = {
+            0,
+            0,
+            -spec->amplitude * cross_envelope * envelope * cosine *
+                2 * pi * 120.0f / (float)spec->period_ticks,
+        },
+        .surface_index = spec->owner_surface_index,
+        .wave_ramp_index = NATIVE_GAME_MAX_WAVE_RAMPS,
+        .material = owner->material,
+        .dynamic = true,
+    };
+    return true;
+}
+
+bool native_level_surface_sample(const NativeLevel *level,
+                                 const NativeWaveRampState *wave_ramps,
+                                 size_t wave_ramp_count, float x, float y,
+                                 NativeSurfaceSample *sample)
+{
+    float height;
+    unsigned surface_index;
+    size_t count;
+    if (sample == NULL ||
+        !native_level_height(level, x, y, &height, &surface_index)) {
+        return false;
+    }
+    *sample = (NativeSurfaceSample){
+        .height = height,
+        .normal = surface_normal(&level->surfaces[surface_index]),
+        .surface_velocity = {0, 0, 0},
+        .surface_index = surface_index,
+        .wave_ramp_index = NATIVE_GAME_MAX_WAVE_RAMPS,
+        .material = level->surfaces[surface_index].material,
+        .dynamic = false,
+    };
+    if (wave_ramps == NULL || level->wave_ramps == NULL) return true;
+    count = wave_ramp_count < level->wave_ramp_count
+                ? wave_ramp_count : level->wave_ramp_count;
+    for (size_t i = 0; i < count; ++i) {
+        NativeSurfaceSample dynamic_sample;
+        if (wave_ramps[i].active &&
+            level->wave_ramps[i].owner_surface_index == surface_index &&
+            native_wave_ramp_sample(level, &level->wave_ramps[i],
+                                    (double)wave_ramps[i].tick, x, y,
+                                    &dynamic_sample)) {
+            dynamic_sample.wave_ramp_index = (unsigned)i;
+            *sample = dynamic_sample;
+            break;
+        }
+    }
+    return true;
+}
+
+static bool native_game_surface_sample(const NativeGame *game,
+                                       bool previous_tick, float x, float y,
+                                       NativeSurfaceSample *sample)
+{
+    NativeWaveRampState states[NATIVE_GAME_MAX_WAVE_RAMPS];
+    if (!previous_tick) {
+        return native_level_surface_sample(
+            game->level, game->wave_ramps, game->wave_ramp_count, x, y, sample);
+    }
+    memcpy(states, game->wave_ramps, sizeof(states));
+    for (size_t i = 0; i < game->wave_ramp_count; ++i) {
+        states[i].tick = states[i].previous_tick;
+    }
+    return native_level_surface_sample(game->level, states,
+                                       game->wave_ramp_count, x, y, sample);
+}
+
+static void reset_wave_ramps(NativeGame *game)
+{
+    game->wave_ramp_count = game->level->wave_ramps != NULL
+                                ? game->level->wave_ramp_count
+                                : 0;
+    if (game->wave_ramp_count > NATIVE_GAME_MAX_WAVE_RAMPS) {
+        game->wave_ramp_count = NATIVE_GAME_MAX_WAVE_RAMPS;
+    }
+    memset(game->wave_ramps, 0, sizeof(game->wave_ramps));
+    for (size_t i = 0; i < game->wave_ramp_count; ++i) {
+        game->wave_ramps[i].active =
+            wave_ramp_spec_valid(game->level, &game->level->wave_ramps[i]);
+    }
+}
+
+static void update_wave_ramps(NativeGame *game)
+{
+    if (game->respawn_cue_time > 0) return;
+    for (size_t i = 0; i < game->wave_ramp_count; ++i) {
+        NativeWaveRampState *state = &game->wave_ramps[i];
+        if (!state->active) continue;
+        ++state->tick;
+        if (state->launch_cooldown_ticks > 0) {
+            --state->launch_cooldown_ticks;
+        }
+    }
 }
 
 static void reset_steelie(NativeGame *game)
@@ -428,6 +684,7 @@ void native_game_start_with_carry(NativeGame *game, float carried_time)
     game->camera_y = game->marble_position.y;
     reset_steelie(game);
     reset_hazards(game);
+    reset_wave_ramps(game);
 }
 
 void native_game_start(NativeGame *game)
@@ -450,6 +707,7 @@ void native_game_init(NativeGame *game, const NativeLevel *level)
     game->camera_y = level->spawn.y;
     reset_steelie(game);
     reset_hazards(game);
+    reset_wave_ramps(game);
 }
 
 bool native_game_advance_level(NativeGame *game, const NativeLevel *next_level)
@@ -486,6 +744,7 @@ static void respawn(NativeGame *game, bool emit_fall)
     game->respawn_cue_time = 0.45f;
     reset_steelie(game);
     reset_hazards(game);
+    reset_wave_ramps(game);
     ++game->falls;
 }
 
@@ -1219,12 +1478,48 @@ static bool update_steelie(NativeGame *game, float dt)
     return false;
 }
 
+static bool wave_launch_ready(const NativeGame *game,
+                              const NativeSurfaceSample *sample)
+{
+    const NativeWaveRampSpec *spec;
+    const NativeWaveRampState *state;
+    float along;
+    float along0;
+    float along1;
+    float cross;
+    float cross0;
+    float cross1;
+    float u;
+    bool along_x;
+    if (!sample->dynamic || sample->wave_ramp_index >= game->wave_ramp_count) {
+        return false;
+    }
+    spec = &game->level->wave_ramps[sample->wave_ramp_index];
+    state = &game->wave_ramps[sample->wave_ramp_index];
+    if (!state->active || state->launch_cooldown_ticks > 0 ||
+        sample->surface_velocity.z < spec->launch_threshold) {
+        return false;
+    }
+    along_x = spec->direction == WAVE_POS_X ||
+              spec->direction == WAVE_NEG_X;
+    along = along_x ? game->marble_position.x : game->marble_position.y;
+    along0 = along_x ? spec->x0 : spec->y0;
+    along1 = along_x ? spec->x1 : spec->y1;
+    cross = along_x ? game->marble_position.y : game->marble_position.x;
+    cross0 = along_x ? spec->y0 : spec->x0;
+    cross1 = along_x ? spec->y1 : spec->x1;
+    u = (along - along0) / (along1 - along0);
+    return u >= 0.25f && u <= 0.75f &&
+           cross >= cross0 + spec->blend_width &&
+           cross <= cross1 - spec->blend_width;
+}
+
 static void update_playing(NativeGame *game, float dt, float input_x,
                            float input_y)
 {
     const Vec3 gravity = {0, 0, -18.0f};
     const float contact_skin = 0.04f;
-    float ground = 0;
+    NativeSurfaceSample sample;
     unsigned surface_index = game->current_surface;
     unsigned previous_surface = game->current_surface;
     bool on_surface;
@@ -1232,6 +1527,9 @@ static void update_playing(NativeGame *game, float dt, float input_x,
     bool landed = false;
     bool was_grounded = game->grounded;
     bool shattered = false;
+    bool launched = false;
+
+    update_wave_ramps(game);
 
     if (game->dizzy_time > 0) {
         float phase = (dizzy_duration - game->dizzy_time) * 12.0f;
@@ -1244,15 +1542,21 @@ static void update_playing(NativeGame *game, float dt, float input_x,
         input_y = reduced_x * sine + reduced_y * cosine;
     }
 
-    on_surface = native_level_height(game->level, game->marble_position.x,
-                                     game->marble_position.y, &ground, &surface_index);
+    on_surface = native_game_surface_sample(
+        game, true, game->marble_position.x, game->marble_position.y, &sample);
     if (on_surface) {
+        surface_index = sample.surface_index;
         const CourseSurface *surface = &game->level->surfaces[surface_index];
-        Vec3 normal = surface_normal(surface);
-        float distance = surface_signed_distance(surface, game->marble_position);
-        float normal_speed = vec3_dot(game->marble_velocity, normal);
+        Vec3 normal = sample.normal;
+        Vec3 relative_velocity = vec3_sub(
+            game->marble_velocity, sample.surface_velocity);
+        float distance =
+            (game->marble_position.z - sample.height) * normal.z;
+        float normal_speed = vec3_dot(relative_velocity, normal);
+        float dynamic_skin = contact_skin +
+                             fabsf(sample.surface_velocity.z) * dt;
         supported = game->grounded &&
-                    distance <= game->marble_radius + contact_skin &&
+                    distance <= game->marble_radius + dynamic_skin &&
                     distance >= -game->marble_radius && normal_speed < 1.0f;
         if (supported) {
             Vec3 control = {input_x * material_acceleration(surface->material),
@@ -1263,36 +1567,59 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             float rolling_blend;
             float spin;
 
-            acceleration = vec3_sub(acceleration,
-                                    vec3_scale(normal, vec3_dot(acceleration, normal)));
-            game->marble_velocity = vec3_add(
-                game->marble_velocity, vec3_scale(acceleration, dt));
-            game->marble_velocity = vec3_sub(
-                game->marble_velocity,
-                vec3_scale(normal, vec3_dot(game->marble_velocity, normal)));
+            if (sample.dynamic) {
+                game->marble_position.z =
+                    sample.height + game->marble_radius / normal.z;
+            }
+            if (wave_launch_ready(game, &sample)) {
+                const NativeWaveRampSpec *spec =
+                    &game->level->wave_ramps[sample.wave_ramp_index];
+                float launch_delta = spec->launch_speed - normal_speed;
+                if (launch_delta > 0) {
+                    game->marble_velocity = vec3_add(
+                        game->marble_velocity,
+                        vec3_scale(normal, launch_delta));
+                }
+                game->wave_ramps[sample.wave_ramp_index]
+                    .launch_cooldown_ticks = 90;
+                game->grounded = false;
+                supported = false;
+                launched = true;
+            } else {
+                acceleration = vec3_sub(
+                    acceleration,
+                    vec3_scale(normal, vec3_dot(acceleration, normal)));
+                relative_velocity = vec3_add(
+                    relative_velocity, vec3_scale(acceleration, dt));
+                relative_velocity = vec3_sub(
+                    relative_velocity,
+                    vec3_scale(normal, vec3_dot(relative_velocity, normal)));
+                tangent_velocity = vec3_scale(
+                    relative_velocity,
+                    expf(-material_rolling_drag(surface->material) * dt));
+                game->marble_velocity = vec3_add(
+                    tangent_velocity, sample.surface_velocity);
 
-            tangent_velocity = game->marble_velocity;
-            tangent_velocity = vec3_scale(
-                tangent_velocity,
-                expf(-material_rolling_drag(surface->material) * dt));
-            game->marble_velocity = tangent_velocity;
-
-            rolling_target = vec3_scale(vec3_cross(normal, tangent_velocity),
-                                        1.0f / game->marble_radius);
-            rolling_blend = 1.0f - expf(-material_grip(surface->material) * dt);
-            game->marble_angular_velocity = vec3_add(
-                game->marble_angular_velocity,
-                vec3_scale(vec3_sub(rolling_target,
-                                    game->marble_angular_velocity),
-                           rolling_blend));
-            spin = vec3_dot(game->marble_angular_velocity, normal);
-            game->marble_angular_velocity = vec3_sub(
-                game->marble_angular_velocity,
-                vec3_scale(normal, spin * (1.0f - expf(-1.2f * dt))));
+                rolling_target = vec3_scale(
+                    vec3_cross(normal, tangent_velocity),
+                    1.0f / game->marble_radius);
+                rolling_blend =
+                    1.0f - expf(-material_grip(surface->material) * dt);
+                game->marble_angular_velocity = vec3_add(
+                    game->marble_angular_velocity,
+                    vec3_scale(vec3_sub(rolling_target,
+                                        game->marble_angular_velocity),
+                               rolling_blend));
+                spin = vec3_dot(game->marble_angular_velocity, normal);
+                game->marble_angular_velocity = vec3_sub(
+                    game->marble_angular_velocity,
+                    vec3_scale(normal,
+                               spin * (1.0f - expf(-1.2f * dt))));
+            }
         }
     }
 
-    if (!supported) {
+    if (!supported && !launched) {
         game->marble_velocity = vec3_add(game->marble_velocity,
                                          vec3_scale(gravity, dt));
         game->marble_velocity = vec3_scale(game->marble_velocity,
@@ -1301,18 +1628,26 @@ static void update_playing(NativeGame *game, float dt, float input_x,
     game->marble_position = vec3_add(game->marble_position,
                                      vec3_scale(game->marble_velocity, dt));
 
-    on_surface = native_level_height(game->level, game->marble_position.x,
-                                     game->marble_position.y, &ground, &surface_index);
+    on_surface = native_level_surface_sample(
+        game->level, game->wave_ramps, game->wave_ramp_count,
+        game->marble_position.x, game->marble_position.y, &sample);
     if (on_surface) {
+        surface_index = sample.surface_index;
         const CourseSurface *surface = &game->level->surfaces[surface_index];
-        Vec3 normal = surface_normal(surface);
-        float distance = surface_signed_distance(surface, game->marble_position);
+        Vec3 normal = sample.normal;
+        Vec3 relative_velocity = vec3_sub(
+            game->marble_velocity, sample.surface_velocity);
+        float distance =
+            (game->marble_position.z - sample.height) * normal.z;
         float penetration = game->marble_radius - distance;
-        float normal_speed = vec3_dot(game->marble_velocity, normal);
-        if (distance <= game->marble_radius + contact_skin &&
+        float normal_speed = vec3_dot(relative_velocity, normal);
+        float dynamic_skin = contact_skin +
+                             fabsf(sample.surface_velocity.z) * dt;
+        if (distance <= game->marble_radius + dynamic_skin &&
             distance >= -game->marble_radius && normal_speed <= 1.0f) {
             float impact_speed = fmaxf(0, -normal_speed);
-            float downward_speed = fmaxf(0, -game->marble_velocity.z);
+            float downward_speed = fmaxf(
+                0, -(game->marble_velocity.z - sample.surface_velocity.z));
             float air_time = game->fall_time;
             bool will_shatter = !was_grounded &&
                 impact_speed >= shatter_impact_speed &&
@@ -1330,7 +1665,8 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                     vec3_scale(normal, (1.0f + restitution) * normal_speed));
             }
             landed = impact_speed <= 0.9f ||
-                     vec3_dot(game->marble_velocity, normal) < 0.45f;
+                     vec3_dot(vec3_sub(game->marble_velocity,
+                                       sample.surface_velocity), normal) < 0.45f;
             game->grounded = landed;
             game->fall_time = 0;
             game->current_surface = surface_index;
@@ -1359,7 +1695,7 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             if (!shattered && surface_index != previous_surface) {
                 emit_event(game, GAME_EVENT_SURFACE_CHANGE, game->marble_position,
                            normal, impact_speed, surface_index, surface->material);
-                if (surface_is_safe_checkpoint(surface)) {
+                if (!sample.dynamic && surface_is_safe_checkpoint(surface)) {
                     game->checkpoint = game->marble_position;
                     emit_event(game, GAME_EVENT_CHECKPOINT, game->marble_position,
                                normal, 0, surface_index, surface->material);
@@ -1425,6 +1761,9 @@ void native_game_update_controls(NativeGame *game, float dt,
     game->previous_steelie_orientation = game->steelie_orientation;
     for (size_t i = 0; i < game->hazard_count; ++i) {
         game->hazards[i].previous_position = game->hazards[i].position;
+    }
+    for (size_t i = 0; i < game->wave_ramp_count; ++i) {
+        game->wave_ramps[i].previous_tick = game->wave_ramps[i].tick;
     }
     if (game->dizzy_time > 0) {
         game->dizzy_time = fmaxf(0, game->dizzy_time - dt);
@@ -1583,6 +1922,36 @@ uint64_t native_game_state_hash(const NativeGame *game)
         hash = hash_bytes(hash, &spec->dissolve_duration,
                           sizeof(spec->dissolve_duration));
         hash = hash_bytes(hash, &spec->impulse, sizeof(spec->impulse));
+    }
+    hash = hash_bytes(hash, &game->wave_ramp_count,
+                      sizeof(game->wave_ramp_count));
+    for (size_t i = 0; i < game->wave_ramp_count; ++i) {
+        const NativeWaveRampState *state = &game->wave_ramps[i];
+        const NativeWaveRampSpec *spec = &game->level->wave_ramps[i];
+        hash = hash_bytes(hash, &state->previous_tick,
+                          sizeof(state->previous_tick));
+        hash = hash_bytes(hash, &state->tick, sizeof(state->tick));
+        hash = hash_bytes(hash, &state->launch_cooldown_ticks,
+                          sizeof(state->launch_cooldown_ticks));
+        hash = hash_bytes(hash, &state->active, sizeof(state->active));
+        hash = hash_bytes(hash, &spec->owner_surface_index,
+                          sizeof(spec->owner_surface_index));
+        hash = hash_bytes(hash, &spec->x0, sizeof(spec->x0));
+        hash = hash_bytes(hash, &spec->y0, sizeof(spec->y0));
+        hash = hash_bytes(hash, &spec->x1, sizeof(spec->x1));
+        hash = hash_bytes(hash, &spec->y1, sizeof(spec->y1));
+        hash = hash_bytes(hash, &spec->direction,
+                          sizeof(spec->direction));
+        hash = hash_bytes(hash, &spec->blend_width,
+                          sizeof(spec->blend_width));
+        hash = hash_bytes(hash, &spec->amplitude, sizeof(spec->amplitude));
+        hash = hash_bytes(hash, &spec->period_ticks,
+                          sizeof(spec->period_ticks));
+        hash = hash_bytes(hash, &spec->launch_threshold,
+                          sizeof(spec->launch_threshold));
+        hash = hash_bytes(hash, &spec->launch_speed,
+                          sizeof(spec->launch_speed));
+        hash = hash_bytes(hash, &spec->cell_size, sizeof(spec->cell_size));
     }
     hash = hash_bytes(hash, &game->hazard_capture_time,
                       sizeof(game->hazard_capture_time));

@@ -62,6 +62,8 @@ static const NativeLevel aerial_level = {
     90.0f,
     aerial_hazards,
     sizeof(aerial_hazards) / sizeof(aerial_hazards[0]),
+    NULL,
+    0,
 };
 
 /*
@@ -109,6 +111,8 @@ static const NativeLevel silly_level = {
     {3.5f, 53.0f, 4.22f},
     1.20f,
     100.0f,
+    NULL,
+    0,
     NULL,
     0,
 };

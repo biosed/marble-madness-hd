@@ -8,9 +8,9 @@
 /*
  * Read-only boundary from the deterministic simulation to rendering. The
  * renderer interpolates previous/current transforms and never mutates game
- * state. Event and hazard storage remain owned by NativeGame and are valid
- * until the next native_game_update call; callers must not cache either
- * borrowed pointer across updates or level changes.
+ * state. Event, hazard, and wave storage remain owned by NativeGame and are
+ * valid until the next simulation update; callers must not cache these
+ * borrowed pointers across updates or level changes.
  */
 typedef struct RenderView {
     const NativeLevel *level;
@@ -48,6 +48,9 @@ typedef struct RenderView {
     float hazard_capture_duration;
     unsigned capturing_hazard;
     bool player_captured;
+
+    const NativeWaveRampState *wave_ramps;
+    size_t wave_ramp_count;
 
     bool steelie_active;
     bool steelie_chasing;
@@ -105,6 +108,8 @@ static inline RenderView native_game_render_view(const NativeGame *game,
         .hazard_capture_duration = game->hazard_capture_duration,
         .capturing_hazard = game->capturing_hazard,
         .player_captured = game->player_captured,
+        .wave_ramps = game->wave_ramps,
+        .wave_ramp_count = game->wave_ramp_count,
         .steelie_active = game->steelie_active,
         .steelie_chasing = game->steelie_chasing,
         .steelie_grounded = game->steelie_grounded,

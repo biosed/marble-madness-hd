@@ -37,6 +37,8 @@ static const NativeLevel test_level = {
     60.0f,
     NULL,
     0,
+    NULL,
+    0,
 };
 
 static const NativeLevel next_test_level = {
@@ -49,6 +51,8 @@ static const NativeLevel next_test_level = {
     {18, 18, 0.72f},
     0.5f,
     35.0f,
+    NULL,
+    0,
     NULL,
     0,
 };
@@ -84,6 +88,8 @@ static const NativeLevel muncher_test_level = {
     60.0f,
     &test_muncher,
     1,
+    NULL,
+    0,
 };
 
 static const NativeHazardSpec acid_test_spec = {
@@ -117,6 +123,8 @@ static const NativeLevel acid_test_level = {
     60.0f,
     &acid_test_spec,
     1,
+    NULL,
+    0,
 };
 
 static const CourseSurface popup_test_surface = {
@@ -153,6 +161,43 @@ static const NativeLevel popup_test_level = {
     0.5f,
     60.0f,
     &popup_test_spec,
+    1,
+    NULL,
+    0,
+};
+
+static const CourseSurface wave_test_surface = {
+    18, 33, 29, 44, 2.5f, 0, 0, SURFACE_ICE, {97, 165, 239},
+};
+
+static const NativeWaveRampSpec wave_test_spec = {
+    0,
+    22.0f,
+    34.0f,
+    27.0f,
+    42.0f,
+    WAVE_POS_Y,
+    1.0f,
+    0.50f,
+    240,
+    1.10f,
+    2.60f,
+    0.25f,
+};
+
+static const NativeLevel wave_test_level = {
+    "WAVE TEST",
+    &wave_test_surface,
+    1,
+    NULL,
+    0,
+    {20, 35, 3.22f},
+    {28, 43, 3.22f},
+    0.5f,
+    60.0f,
+    NULL,
+    0,
+    &wave_test_spec,
     1,
 };
 
@@ -1258,6 +1303,373 @@ static void test_popup_bumper(void)
     }
 }
 
+static void test_wave_ramp(void)
+{
+    NativeGame game;
+    NativeGame twin;
+    NativeSurfaceSample sample;
+    NativeSurfaceSample plus;
+    NativeSurfaceSample minus;
+    NativeSurfaceSample reference;
+    RenderView view;
+    float max_contact_error = 0;
+    bool false_event = false;
+    unsigned step;
+
+    puts("Intermediate-style travelling wave shortcut");
+    native_game_init(&game, &wave_test_level);
+    CHECK(game.wave_ramp_count == 1 && game.wave_ramps[0].active &&
+              wave_test_spec.cell_size == 0.25f,
+          "the level publishes one validated wave ramp and canonical grid");
+    CHECK(native_wave_ramp_sample(&wave_test_level, &wave_test_spec, 0,
+                                  24.5f, 38.0f, &sample) &&
+              fabsf(sample.height - 2.5f) < 0.0001f &&
+              sample.surface_velocity.z > 1.56f,
+          "the center starts level on its maximum upstroke (%.3f u/s)",
+          sample.surface_velocity.z);
+    CHECK(native_wave_ramp_sample(&wave_test_level, &wave_test_spec, 60,
+                                  24.5f, 38.0f, &sample) &&
+              fabsf(sample.height - 3.0f) < 0.0001f &&
+              fabsf(sample.surface_velocity.z) < 0.0001f,
+          "quarter-cycle center is the exact +0.50 crest");
+    CHECK(native_wave_ramp_sample(&wave_test_level, &wave_test_spec, 180,
+                                  24.5f, 38.0f, &sample) &&
+              fabsf(sample.height - 2.0f) < 0.0001f,
+          "three-quarter-cycle center is a real -0.50 trough");
+    CHECK(native_wave_ramp_sample(&wave_test_level, &wave_test_spec, 240,
+                                  24.5f, 38.0f, &sample) &&
+              fabsf(sample.height - 2.5f) < 0.0001f,
+          "the analytic wave repeats exactly every 240 ticks");
+    {
+        const double long_tick = 16777216.0;
+        native_wave_ramp_sample(&wave_test_level, &wave_test_spec, long_tick,
+                                24.5f, 37.1f, &sample);
+        native_wave_ramp_sample(&wave_test_level, &wave_test_spec,
+                                fmod(long_tick, 240.0),
+                                24.5f, 37.1f, &reference);
+        native_wave_ramp_sample(&wave_test_level, &wave_test_spec,
+                                long_tick + 1.0, 24.5f, 37.1f, &plus);
+        native_wave_ramp_sample(&wave_test_level, &wave_test_spec,
+                                fmod(long_tick + 1.0, 240.0),
+                                24.5f, 37.1f, &minus);
+        CHECK(sample.height == reference.height && plus.height == minus.height &&
+                  plus.height != sample.height,
+              "double tick sampling preserves adjacent phases beyond 2^24");
+    }
+
+    CHECK(native_wave_ramp_sample(&wave_test_level, &wave_test_spec, 37,
+                                  22.0f, 38.0f, &sample) &&
+              fabsf(sample.height - 2.5f) < 0.0001f &&
+              fabsf(sample.normal.x) < 0.0001f &&
+              fabsf(sample.normal.y) < 0.0001f &&
+              fabsf(sample.surface_velocity.z) < 0.0001f,
+          "lateral boundary is C1-flat with zero surface velocity");
+    CHECK(native_wave_ramp_sample(&wave_test_level, &wave_test_spec, 37,
+                                  24.5f, 34.0f, &sample) &&
+              fabsf(sample.height - 2.5f) < 0.0001f &&
+              fabsf(sample.normal.x) < 0.0001f &&
+              fabsf(sample.normal.y) < 0.0001f &&
+              fabsf(sample.surface_velocity.z) < 0.0001f,
+          "longitudinal boundary is C1-flat with zero surface velocity");
+
+    {
+        const float epsilon = 0.001f;
+        float slope_x;
+        float slope_y;
+        float normal_slope_x;
+        float normal_slope_y;
+        native_wave_ramp_sample(&wave_test_level, &wave_test_spec, 37,
+                                22.5f + epsilon, 37.1f, &plus);
+        native_wave_ramp_sample(&wave_test_level, &wave_test_spec, 37,
+                                22.5f - epsilon, 37.1f, &minus);
+        slope_x = (plus.height - minus.height) / (2 * epsilon);
+        native_wave_ramp_sample(&wave_test_level, &wave_test_spec, 37,
+                                22.5f, 37.1f + epsilon, &plus);
+        native_wave_ramp_sample(&wave_test_level, &wave_test_spec, 37,
+                                22.5f, 37.1f - epsilon, &minus);
+        slope_y = (plus.height - minus.height) / (2 * epsilon);
+        native_wave_ramp_sample(&wave_test_level, &wave_test_spec, 37,
+                                22.5f, 37.1f, &sample);
+        normal_slope_x = -sample.normal.x / sample.normal.z;
+        normal_slope_y = -sample.normal.y / sample.normal.z;
+        CHECK(fabsf(slope_x - normal_slope_x) < 0.003f &&
+                  fabsf(slope_y - normal_slope_y) < 0.003f,
+              "analytic normal matches finite-difference height slopes");
+    }
+    {
+        const float tick_epsilon = 0.01f;
+        float finite_velocity;
+        native_wave_ramp_sample(&wave_test_level, &wave_test_spec,
+                                37 + tick_epsilon, 22.5f, 37.1f, &plus);
+        native_wave_ramp_sample(&wave_test_level, &wave_test_spec,
+                                37 - tick_epsilon, 22.5f, 37.1f, &minus);
+        finite_velocity = (plus.height - minus.height) /
+                          (2 * tick_epsilon / 120.0f);
+        native_wave_ramp_sample(&wave_test_level, &wave_test_spec, 37,
+                                22.5f, 37.1f, &sample);
+        CHECK(fabsf(finite_velocity - sample.surface_velocity.z) < 0.003f,
+              "analytic surface velocity matches finite differences");
+    }
+
+    CHECK(native_level_surface_sample(&wave_test_level, game.wave_ramps,
+                                      game.wave_ramp_count, 20.0f, 38.0f,
+                                      &sample) && !sample.dynamic &&
+              sample.surface_index == 0 && sample.material == SURFACE_ICE,
+          "the static side bypass preserves owner material and identity");
+    game.wave_ramps[0].tick = 180;
+    CHECK(native_level_surface_sample(&wave_test_level, game.wave_ramps,
+                                      game.wave_ramp_count, 24.5f, 38.0f,
+                                      &sample) && sample.dynamic &&
+              sample.height < 2.5f && sample.surface_index == 0,
+          "dynamic sampling replaces the owner plane instead of clipping troughs");
+
+    native_game_start(&game);
+    for (step = 0; step < 60; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.wave_ramps[0].tick == 0,
+          "wave phase remains frozen throughout countdown");
+    game.countdown_time = 0;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    view = native_game_render_view(&game, 0.5f);
+    CHECK(game.wave_ramps[0].previous_tick == 0 &&
+              game.wave_ramps[0].tick == 1 && view.wave_ramp_count == 1 &&
+              view.wave_ramps[0].tick == 1,
+          "RenderView publishes previous/current unwrapped wave ticks");
+    game.shatter_time = 0.5f;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(game.wave_ramps[0].tick == 1 &&
+              game.wave_ramps[0].previous_tick == 1,
+          "wave phase freezes coherently during shatter");
+    native_game_start(&game);
+    CHECK(game.wave_ramps[0].tick == 0 &&
+              game.wave_ramps[0].previous_tick == 0 &&
+              game.wave_ramps[0].launch_cooldown_ticks == 0,
+          "restart resets phase and launch cooldown");
+
+    game.countdown_time = 0;
+    game.wave_ramps[0].launch_cooldown_ticks = 1000;
+    native_level_surface_sample(&wave_test_level, game.wave_ramps,
+                                game.wave_ramp_count, 24.5f, 38.0f, &sample);
+    game.marble_position = (Vec3){
+        24.5f, 38.0f, sample.height + game.marble_radius / sample.normal.z};
+    game.previous_marble_position = game.marble_position;
+    game.marble_velocity = sample.surface_velocity;
+    game.current_surface = 0;
+    game.grounded = true;
+    for (step = 0; step < 240; ++step) {
+        float contact_error;
+        game.marble_position.x = 24.5f;
+        game.marble_position.y = 38.0f;
+        game.marble_velocity.x = 0;
+        game.marble_velocity.y = 0;
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+        native_level_surface_sample(&wave_test_level, game.wave_ramps,
+                                    game.wave_ramp_count, 24.5f, 38.0f,
+                                    &sample);
+        contact_error = fabsf((game.marble_position.z - sample.height) *
+                                  sample.normal.z -
+                              game.marble_radius);
+        if (contact_error > max_contact_error) {
+            max_contact_error = contact_error;
+        }
+        if (!game.grounded || has_event(&game, GAME_EVENT_IMPACT, NULL) ||
+            has_event(&game, GAME_EVENT_DIZZY, NULL) ||
+            has_event(&game, GAME_EVENT_SHATTER, NULL) ||
+            has_event(&game, GAME_EVENT_FALL, NULL)) {
+            false_event = true;
+        }
+    }
+    CHECK(!false_event && max_contact_error < 0.003f,
+          "a carried marble rides a full cycle grounded without false events (%.4f)",
+          max_contact_error);
+
+    native_game_start(&game);
+    game.countdown_time = 0;
+    native_level_surface_sample(&wave_test_level, game.wave_ramps,
+                                game.wave_ramp_count, 24.5f, 38.0f, &sample);
+    game.marble_position = (Vec3){
+        24.5f, 38.0f, sample.height + game.marble_radius / sample.normal.z};
+    game.previous_marble_position = game.marble_position;
+    game.marble_velocity = sample.surface_velocity;
+    game.current_surface = 0;
+    game.grounded = true;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    native_level_surface_sample(&wave_test_level, game.wave_ramps,
+                                game.wave_ramp_count, game.marble_position.x,
+                                game.marble_position.y, &sample);
+    {
+        Vec3 relative = {
+            game.marble_velocity.x - sample.surface_velocity.x,
+            game.marble_velocity.y - sample.surface_velocity.y,
+            game.marble_velocity.z - sample.surface_velocity.z,
+        };
+        float relative_normal_speed =
+            relative.x * sample.normal.x + relative.y * sample.normal.y +
+            relative.z * sample.normal.z;
+        CHECK(!game.grounded &&
+                  game.wave_ramps[0].launch_cooldown_ticks == 90 &&
+                  fabsf(relative_normal_speed - 2.60f) < 0.02f &&
+                  game.marble_velocity.y > 0,
+              "core upstroke launches forward once at controlled speed (%.2f)",
+              relative_normal_speed);
+    }
+    CHECK(!has_event(&game, GAME_EVENT_IMPACT, NULL) &&
+              !has_event(&game, GAME_EVENT_DIZZY, NULL) &&
+              !has_event(&game, GAME_EVENT_SHATTER, NULL),
+          "wave launch itself emits no impact, dizzy or shatter cue");
+
+    native_game_start(&game);
+    game.countdown_time = 0;
+    native_level_surface_sample(&wave_test_level, game.wave_ramps,
+                                game.wave_ramp_count, 22.5f, 38.0f, &sample);
+    game.marble_position = (Vec3){
+        22.5f, 38.0f, sample.height + game.marble_radius / sample.normal.z};
+    game.previous_marble_position = game.marble_position;
+    game.marble_velocity = sample.surface_velocity;
+    game.current_surface = 0;
+    game.grounded = true;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(game.grounded && game.wave_ramps[0].launch_cooldown_ticks == 0,
+          "the lateral blend remains a non-launching seam zone");
+
+    native_game_start(&game);
+    game.countdown_time = 0;
+    game.wave_ramps[0].tick = 60;
+    game.wave_ramps[0].previous_tick = 60;
+    game.wave_ramps[0].launch_cooldown_ticks = 100;
+    native_level_surface_sample(&wave_test_level, game.wave_ramps,
+                                game.wave_ramp_count, 24.5f, 38.0f, &sample);
+    game.marble_position = (Vec3){
+        24.5f, 38.0f, sample.height + game.marble_radius / sample.normal.z +
+                           0.01f};
+    game.previous_marble_position = game.marble_position;
+    game.marble_velocity = (Vec3){0, 0, -2.0f};
+    game.current_surface = 1;
+    game.grounded = false;
+    game.fall_time = 0.10f;
+    {
+        Vec3 checkpoint = game.checkpoint;
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+        CHECK(game.current_surface == 0 &&
+                  has_event(&game, GAME_EVENT_IMPACT, NULL),
+              "a genuine airborne drop lands using relative deck motion");
+        CHECK(game.checkpoint.x == checkpoint.x &&
+                  game.checkpoint.y == checkpoint.y &&
+                  game.checkpoint.z == checkpoint.z &&
+                  !has_event(&game, GAME_EVENT_CHECKPOINT, NULL),
+              "the moving shortcut never stores a phase-dependent checkpoint");
+    }
+
+    game.wave_ramps[0].tick = 17;
+    game.wave_ramps[0].previous_tick = 17;
+    game.respawn_cue_time = 0.10f;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(game.wave_ramps[0].tick == 17,
+          "wave phase freezes throughout the respawn cue");
+    game.respawn_cue_time = 0;
+    game.marble_position.z = -20;
+    game.previous_marble_position = game.marble_position;
+    game.marble_velocity = (Vec3){0, 0, 0};
+    game.grounded = false;
+    game.fall_time = 1.11f;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(game.falls == 1 && game.wave_ramps[0].tick == 0 &&
+              game.wave_ramps[0].launch_cooldown_ticks == 0,
+          "ordinary fall respawn resets phase and cooldown");
+    game.mode = GAME_TIME_UP;
+    game.wave_ramps[0].tick = 23;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(game.wave_ramps[0].tick == 23,
+          "wave phase freezes after time-up");
+
+    native_game_init(&game, &wave_test_level);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    twin = game;
+    for (step = 0; step < 500; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+        native_game_update_controls(&twin, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(native_game_state_hash(&game) == native_game_state_hash(&twin),
+          "wave phase and physics remain deterministic across twins");
+    {
+        uint64_t before = native_game_state_hash(&game);
+        ++game.wave_ramps[0].tick;
+        CHECK(native_game_state_hash(&game) != before,
+              "state hash includes mutable wave phase");
+    }
+    {
+        NativeWaveRampSpec alternate_spec = wave_test_spec;
+        NativeLevel alternate_level = wave_test_level;
+        alternate_spec.amplitude = 0.45f;
+        alternate_level.wave_ramps = &alternate_spec;
+        native_game_init(&game, &wave_test_level);
+        native_game_init(&twin, &alternate_level);
+        CHECK(native_game_state_hash(&game) != native_game_state_hash(&twin),
+              "state hash includes immutable wave configuration");
+    }
+    {
+        NativeWaveRampSpec malformed_spec = wave_test_spec;
+        NativeLevel malformed_level = wave_test_level;
+        malformed_spec.amplitude = INFINITY;
+        malformed_level.wave_ramps = &malformed_spec;
+        native_game_init(&game, &malformed_level);
+        CHECK(!game.wave_ramps[0].active,
+              "non-finite wave metadata safely disables the lane");
+    }
+    {
+        NativeWaveRampSpec malformed_spec = wave_test_spec;
+        NativeLevel malformed_level = wave_test_level;
+        malformed_spec.period_ticks = 1200;
+        malformed_level.wave_ramps = &malformed_spec;
+        native_game_init(&game, &malformed_level);
+        CHECK(!game.wave_ramps[0].active,
+              "unsafe launch thresholds versus deck speed disable safely");
+    }
+    {
+        NativeWaveRampSpec malformed_spec = wave_test_spec;
+        NativeLevel malformed_level = wave_test_level;
+        malformed_spec.y1 = malformed_spec.y0 + 0.25f;
+        malformed_level.wave_ramps = &malformed_spec;
+        native_game_init(&game, &malformed_level);
+        CHECK(!game.wave_ramps[0].active,
+              "a finite near-zero longitudinal span disables safely");
+    }
+    {
+        NativeWaveRampSpec malformed_spec = wave_test_spec;
+        NativeLevel malformed_level = wave_test_level;
+        malformed_spec.blend_width = 0.01f;
+        malformed_level.wave_ramps = &malformed_spec;
+        native_game_init(&game, &malformed_level);
+        CHECK(!game.wave_ramps[0].active,
+              "an unsafe cross-slope blend disables safely");
+    }
+    {
+        NativeWaveRampSpec malformed_spec = wave_test_spec;
+        NativeLevel malformed_level = wave_test_level;
+        malformed_spec.period_ticks = 1;
+        malformed_spec.amplitude = 0.001f;
+        malformed_spec.launch_threshold = 0.001f;
+        malformed_level.wave_ramps = &malformed_spec;
+        native_game_init(&game, &malformed_level);
+        CHECK(!game.wave_ramps[0].active,
+              "aliased one-tick periods disable safely");
+    }
+}
+
 int main(void)
 {
     test_landing_threshold();
@@ -1271,6 +1683,7 @@ int main(void)
     test_marble_muncher();
     test_acid_ooze();
     test_popup_bumper();
+    test_wave_ramp();
     if (failures != 0) {
         fprintf(stderr, "%d native game test(s) failed\n", failures);
         return 1;

@@ -73,6 +73,24 @@ static const NativeHazardSpec intermediate_hazards[] = {
     },
 };
 
+/* Optional travelling-wave shortcut with a wide static bypass on its left. */
+static const NativeWaveRampSpec intermediate_wave_ramps[] = {
+    {
+        10,
+        22.0f,
+        34.0f,
+        27.0f,
+        42.0f,
+        WAVE_POS_Y,
+        1.0f,
+        0.50f,
+        240,
+        1.10f,
+        2.60f,
+        0.25f,
+    },
+};
+
 static const NativeLevel beginner_level = {
     "BEGINNER RACE",
     beginner_surfaces,
@@ -85,6 +103,8 @@ static const NativeLevel beginner_level = {
     70.0f,
     beginner_hazards,
     sizeof(beginner_hazards) / sizeof(beginner_hazards[0]),
+    NULL,
+    0,
 };
 
 /*
@@ -115,7 +135,6 @@ static const Bumper intermediate_bumpers[] = {
     {24.0f, 20.0f, 0.72f, 13.0f, {255, 202,  69}},
     { 2.2f, 20.0f, 0.68f, 12.0f, {104, 240, 184}},
     { 4.0f, 37.2f, 0.78f, 14.0f, {237,  91, 207}},
-    {24.0f, 38.0f, 0.74f, 13.5f, { 91, 217, 242}},
     {22.0f, 56.0f, 0.70f, 13.0f, {244, 124,  76}},
 };
 
@@ -131,6 +150,8 @@ static const NativeLevel intermediate_level = {
     65.0f,
     intermediate_hazards,
     sizeof(intermediate_hazards) / sizeof(intermediate_hazards[0]),
+    intermediate_wave_ramps,
+    sizeof(intermediate_wave_ramps) / sizeof(intermediate_wave_ramps[0]),
 };
 
 const NativeLevel *native_beginner_level(void)
