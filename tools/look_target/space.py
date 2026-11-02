@@ -1,3 +1,6 @@
+# Look target for the space art direction. Run with:
+#   blender -b --factory-startup --python space.py -- OUT.png WIDTH SAMPLES
+#   python3 grade.py OUT.png GRADED.png
 import bpy, math, random, sys
 from mathutils import Vector
 random.seed(11)
