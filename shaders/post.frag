@@ -11,13 +11,24 @@ layout(set = 3, binding = 0) uniform PostFragUBO {
     vec4 u_hdr_params; /* x: hdr_mode (0=SDR, 1=HDR10_ST2084), y: paper_white_nits, z: peak_nits, w: time */
 };
 
-vec3 aces_tonemap(vec3 x) {
-    const float a = 2.51;
+/* Saturation-preserving tonemap: prevents neon rails & Tron grid lines from blowing out to white */
+vec3 saturation_preserving_tonemap(vec3 x) {
+    x = max(x, vec3(0.0));
+    float peak = max(x.r, max(x.g, x.b));
+    if (peak < 0.0001) return vec3(0.0);
+
+    vec3 chroma = x / peak;
+    /* Filmic curve on peak intensity */
+    const float a = 2.15;
     const float b = 0.03;
-    const float c = 2.43;
+    const float c = 2.05;
     const float d = 0.59;
     const float e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+    float mapped_peak = clamp((peak * (a * peak + b)) / (peak * (c * peak + d) + e), 0.0, 1.0);
+
+    /* Keep color deeply saturated; only gently warm-brighten the very hottest core */
+    float core_whiten = smoothstep(2.4, 8.5, peak) * 0.28;
+    return mix(chroma * mapped_peak, vec3(mapped_peak), core_whiten);
 }
 
 vec3 bt709_to_bt2020(vec3 c) {
@@ -53,12 +64,12 @@ float luma(vec3 c) {
 }
 
 vec3 bright_pass(vec3 c) {
-    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    float knee = smoothstep(0.95, 2.2, lum);
+    float peak = max(c.r, max(c.g, c.b));
+    float knee = clamp((peak - 0.85) / 1.6, 0.0, 1.0);
     return c * knee;
 }
 
-/* Directional Luma-Edge FXAA for Silky Diagonal Course Edges */
+/* Directional Luma-Edge FXAA */
 vec3 sample_fxaa_hdr(vec2 uv, vec2 texel) {
     vec3 rgbM  = texture(u_hdr_tex, uv).rgb;
     vec3 rgbNW = texture(u_hdr_tex, uv + vec2(-1.0, -1.0) * texel).rgb;
@@ -75,7 +86,7 @@ vec3 sample_fxaa_hdr(vec2 uv, vec2 texel) {
     float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
     float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
     float range = lumaMax - lumaMin;
-    if (range < max(0.0312, lumaMax * 0.085)) {
+    if (range < max(0.025, lumaMax * 0.075)) {
         return rgbM;
     }
 
@@ -110,39 +121,26 @@ void main() {
 
     vec3 hdr = sample_fxaa_hdr(uv, texel);
 
-    /* Subtle Tilt-Shift Miniature Depth-of-Field at Far Top/Bottom Margins */
-    float tilt_dist = abs(uv.y - 0.52);
-    float dof_mix = smoothstep(0.35, 0.50, tilt_dist) * 0.42;
+    /* Subtle colored neon bloom matching tools/look_target/grade.py */
     const vec2 ring1[6] = vec2[6](
-        vec2(-1.8, -1.0), vec2(1.8, -1.0),
-        vec2(-1.8,  1.0), vec2(1.8,  1.0),
-        vec2( 0.0, -2.2), vec2(0.0,  2.2)
+        vec2(-2.0, -1.2), vec2(2.0, -1.2),
+        vec2(-2.0,  1.2), vec2(2.0,  1.2),
+        vec2( 0.0, -2.4), vec2(0.0,  2.4)
     );
     const vec2 ring2[6] = vec2[6](
-        vec2(-5.5, -2.5), vec2(5.5, -2.5),
-        vec2(-5.5,  2.5), vec2(5.5,  2.5),
-        vec2(-9.0,  0.0), vec2(9.0,  0.0)
+        vec2(-6.0, -3.5), vec2(6.0, -3.5),
+        vec2(-6.0,  3.5), vec2(6.0,  3.5),
+        vec2(-9.5,  0.0), vec2(9.5,  0.0)
     );
 
     vec3 bloom_tight = bright_pass(hdr);
     vec3 bloom_wide  = vec3(0.0);
-    vec3 dof_accum   = hdr;
     for (int i = 0; i < 6; ++i) {
-        vec3 s1 = texture(u_hdr_tex, uv + ring1[i] * texel).rgb;
-        vec3 s2 = texture(u_hdr_tex, uv + ring2[i] * texel).rgb;
-        bloom_tight += bright_pass(s1);
-        bloom_wide  += bright_pass(s2);
-        dof_accum   += s1;
+        bloom_tight += bright_pass(texture(u_hdr_tex, uv + ring1[i] * texel).rgb);
+        bloom_wide  += bright_pass(texture(u_hdr_tex, uv + ring2[i] * texel).rgb);
     }
-    hdr = mix(hdr, dof_accum / 7.0, dof_mix);
-    vec3 bloom = (bloom_tight / 7.0) * 0.60 + (bloom_wide / 6.0) * 0.45;
-
+    vec3 bloom = (bloom_tight / 7.0) * 0.35 + (bloom_wide / 6.0) * 0.22;
     vec3 combined = (hdr + bloom * bloom_strength) * exposure;
-
-    /* Gentle optical vignette */
-    vec2 centered = uv - 0.5;
-    float vig = clamp(1.0 - dot(centered, centered) * 0.30, 0.76, 1.0);
-    combined *= vig;
 
     if (u_hdr_params.x > 0.5) {
         float paper_white = max(u_hdr_params.y, 80.0);
@@ -152,7 +150,7 @@ void main() {
         vec3 pq = linear_to_st2084_pq(nits_2020 / 10000.0);
         out_color = vec4(pq, 1.0);
     } else {
-        vec3 ldr = aces_tonemap(combined);
+        vec3 ldr = saturation_preserving_tonemap(combined);
         vec3 srgb = pow(ldr, vec3(1.0 / 2.2));
         out_color = vec4(srgb, 1.0);
     }

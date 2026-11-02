@@ -124,6 +124,7 @@ typedef struct HdGpuState {
     const NativeLevel *cached_level;
     SDL_GPUBuffer *vb_course;
     SDL_GPUBuffer *ib_course;
+    uint32_t shadow_index_count;
     uint32_t course_index_count;
 
     SDL_GPUBuffer *vb_marble_box;
@@ -265,43 +266,14 @@ static Quaternion nlerp_quat(Quaternion a, Quaternion b, float t)
 }
 
 /*
- * Luxury Architectural Stone & Mineral Palette:
- * Replaces flat pastel colors with high-contrast Calacatta marble, Nero Marquina
- * obsidian-slate, burnished terracotta porphyry, and warm Roman travertine.
+ * Rainbow Road / Tron / WipEout Linear Segment Color (tools/look_target/space.py):
+ * Converts CourseSurface.color directly to saturated linear RGB.
  */
-static void mineral_palette_linear(Rgb design, SurfaceMaterial mat,
-                                   float *out_r, float *out_g, float *out_b)
+static void srgb_to_linear_rgb(Rgb design, float *out_r, float *out_g, float *out_b)
 {
-    float sr = (float)design.r / 255.0f;
-    float sg = (float)design.g / 255.0f;
-    float sb = (float)design.b / 255.0f;
-
-    if (mat == SURFACE_STONE) {
-        if (sb > sr && sb > sg * 0.95f) {
-            /* Deep Imperial Slate & Sapphire-Veined Calacatta Marble */
-            sr = 0.24f; sg = 0.34f; sb = 0.48f;
-        } else if (sr > 0.80f && sg < 0.55f && sb > 0.50f) {
-            /* Burnished Porphyry & Rose-Copper Travertine (replaces flat pastel pink) */
-            sr = 0.48f; sg = 0.28f; sb = 0.26f;
-        } else if (sr > 0.80f && sg > 0.60f) {
-            /* Warm Honed Roman Travertine & Gold Sandstone */
-            sr = 0.78f; sg = 0.66f; sb = 0.48f;
-        } else {
-            /* Nero Marquina & Warm Basalt-Limestone */
-            sr = 0.36f + sr * 0.28f;
-            sg = 0.34f + sg * 0.25f;
-            sb = 0.32f + sb * 0.22f;
-        }
-    } else if (mat == SURFACE_RUBBER) {
-        sr = 0.14f; sg = 0.36f; sb = 0.28f;
-    } else if (mat == SURFACE_ICE) {
-        sr = 0.55f; sg = 0.82f; sb = 0.96f;
-    } else if (mat == SURFACE_GOAL) {
-        sr = 0.90f; sg = 0.86f; sb = 0.78f;
-    }
-    *out_r = powf(clamp_f(sr, 0.02f, 1.0f), 2.2f);
-    *out_g = powf(clamp_f(sg, 0.02f, 1.0f), 2.2f);
-    *out_b = powf(clamp_f(sb, 0.02f, 1.0f), 2.2f);
+    *out_r = powf(clamp_f((float)design.r / 255.0f, 0.01f, 1.0f), 2.2f);
+    *out_g = powf(clamp_f((float)design.g / 255.0f, 0.01f, 1.0f), 2.2f);
+    *out_b = powf(clamp_f((float)design.b / 255.0f, 0.01f, 1.0f), 2.2f);
 }
 
 /* --- Shader Loading via SDL_GetBasePath() + Embedded Fallback --- */
@@ -523,138 +495,20 @@ static void mb_add_box(MeshBuilder *mb,
                 (Vec3){0.0f, -1.0f, 0.0f}, x0, 0.0f, x1, z1 - z0, r, g, b, mat);
 }
 
-static void mb_add_monumental_pier(MeshBuilder *mb, float cx, float cy,
-                                   float z_top, float z_bot, float radius)
+/*
+ * Bright Neon Perimeter Rails on Open Edges (space.py lines 72-87):
+ * w = 0.038m, z - 0.20 .. z + 0.11, mat_id = 4.0 (emits col * 5.2 in course.frag)
+ */
+static void mb_add_tron_edge_rail(MeshBuilder *mb, const NativeLevel *level,
+                                  size_t self_index, const CourseSurface *s,
+                                  float ax, float ay, float bx, float by,
+                                  float out_nx, float out_ny,
+                                  float r, float g, float b)
 {
-    enum { SEGMENTS = 16 };
-    int i;
-    float height = z_top - z_bot;
-    float base_h = 1.05f;
-    float cap_h  = 0.78f;
-    float shaft_bot = z_bot + base_h;
-    float shaft_top = z_top - cap_h;
-    if (height < 1.8f) return;
-
-    /* 1. Stepped Roman Travertine & Bronze Plinth Base in the Sunken Courtyard */
-    {
-        float w1 = radius * 1.65f;
-        float w2 = radius * 1.32f;
-        float w3 = radius * 1.14f;
-        mb_add_box(mb, cx - w1, cy - w1, z_bot,         cx + w1, cy + w1, z_bot + 0.48f,
-                   0.52f, 0.45f, 0.36f, 6.0f);
-        mb_add_box(mb, cx - w2, cy - w2, z_bot + 0.48f, cx + w2, cy + w2, z_bot + 0.88f,
-                   0.58f, 0.50f, 0.40f, 6.0f);
-        mb_add_box(mb, cx - w3, cy - w3, z_bot + 0.88f, cx + w3, cy + w3, shaft_bot,
-                   0.76f, 0.58f, 0.28f, 4.0f);
-    }
-
-    /* 2. Classical Abacus Slab + 4 Cantilevered Stone Corbel Brackets Supporting the Deck */
-    {
-        float ab_w = radius * 1.48f;
-        float cb_len = radius * 2.15f;
-        float cb_thick = radius * 0.48f;
-        mb_add_box(mb, cx - ab_w, cy - ab_w, z_top - 0.32f, cx + ab_w, cy + ab_w, z_top,
-                   0.58f, 0.50f, 0.40f, 6.0f);
-        /* X-axis & Y-axis stepped corbel brackets under the deck */
-        mb_add_box(mb, cx - cb_len, cy - cb_thick, z_top - 0.56f, cx + cb_len, cy + cb_thick, z_top - 0.28f,
-                   0.52f, 0.44f, 0.35f, 6.0f);
-        mb_add_box(mb, cx - cb_thick, cy - cb_len, z_top - 0.56f, cx + cb_thick, cy + cb_len, z_top - 0.28f,
-                   0.52f, 0.44f, 0.35f, 6.0f);
-    }
-
-    /* 3. Fluted Cylindrical Column Shaft (mat_id = 10) + Flared Bronze Echinus Capital */
-    for (i = 0; i < SEGMENTS; ++i) {
-        float u0 = (float)i / (float)SEGMENTS;
-        float u1 = (float)(i + 1) / (float)SEGMENTS;
-        float a0 = u0 * TAU_F;
-        float a1 = u1 * TAU_F;
-        Vec3 n0 = {cosf(a0), sinf(a0), 0.0f};
-        Vec3 n1 = {cosf(a1), sinf(a1), 0.0f};
-
-        /* Flared Echinus Capital */
-        {
-            float r_top  = radius * 1.36f;
-            float r_neck = radius * 1.02f;
-            Vec3 p0 = {cx + n0.x * r_top,  cy + n0.y * r_top,  z_top - 0.32f};
-            Vec3 p1 = {cx + n1.x * r_top,  cy + n1.y * r_top,  z_top - 0.32f};
-            Vec3 p2 = {cx + n1.x * r_neck, cy + n1.y * r_neck, shaft_top};
-            Vec3 p3 = {cx + n0.x * r_neck, cy + n0.y * r_neck, shaft_top};
-            mb_add_smooth_quad(mb, p0, p1, p2, p3, n0, n1, n1, n0,
-                               u0, 0.0f, u1, 1.0f, 0.78f, 0.60f, 0.28f, 4.0f);
-        }
-
-        /* Classical Concave Fluted Stone Column Shaft */
-        if (shaft_top > shaft_bot + 0.1f) {
-            Vec3 p0 = {cx + n0.x * radius, cy + n0.y * radius, shaft_top};
-            Vec3 p1 = {cx + n1.x * radius, cy + n1.y * radius, shaft_top};
-            Vec3 p2 = {cx + n1.x * radius, cy + n1.y * radius, shaft_bot};
-            Vec3 p3 = {cx + n0.x * radius, cy + n0.y * radius, shaft_bot};
-            mb_add_smooth_quad(mb, p0, p1, p2, p3, n0, n1, n1, n0,
-                               u0, 0.0f, u1, shaft_top - shaft_bot,
-                               0.56f, 0.49f, 0.40f, 10.0f);
-        }
-    }
-}
-
-/* Spans a 3D segmented Classical stone arch between two adjacent support piers */
-static void mb_add_stone_arch(MeshBuilder *mb,
-                              float x0, float y0, float z0,
-                              float x1, float y1, float z1,
-                              float floor_z, float thickness)
-{
-    enum { ARCH_SEGS = 10 };
-    float dx = x1 - x0;
-    float dy = y1 - y0;
-    float span = hypotf(dx, dy);
-    float z_top = fminf(z0, z1);
-    float arch_rise = fminf(1.65f, span * 0.30f);
-    float z_spring = z_top - arch_rise - 0.35f;
-    float nx = (span > 0.001f) ? (-dy / span) : 0.0f;
-    float ny = (span > 0.001f) ? ( dx / span) : 1.0f;
-    int s;
-    if (fabsf(z0 - z1) > 0.25f || span < 2.5f || span > 9.2f || z_spring <= floor_z + 2.0f) {
-        return;
-    }
-
-    for (s = 0; s < ARCH_SEGS; ++s) {
-        float t0 = (float)s / (float)ARCH_SEGS;
-        float t1 = (float)(s + 1) / (float)ARCH_SEGS;
-        float sx0 = x0 + dx * t0;
-        float sy0 = y0 + dy * t0;
-        float sx1 = x0 + dx * t1;
-        float sy1 = y0 + dy * t1;
-        float bot0 = z_spring + sinf(t0 * PI_F) * arch_rise;
-        float bot1 = z_spring + sinf(t1 * PI_F) * arch_rise;
-
-        Vec3 f0 = {sx0 + nx * thickness, sy0 + ny * thickness, z_top};
-        Vec3 f1 = {sx1 + nx * thickness, sy1 + ny * thickness, z_top};
-        Vec3 f2 = {sx1 + nx * thickness, sy1 + ny * thickness, bot1};
-        Vec3 f3 = {sx0 + nx * thickness, sy0 + ny * thickness, bot0};
-
-        Vec3 b0 = {sx1 - nx * thickness, sy1 - ny * thickness, z_top};
-        Vec3 b1 = {sx0 - nx * thickness, sy0 - ny * thickness, z_top};
-        Vec3 b2 = {sx0 - nx * thickness, sy0 - ny * thickness, bot0};
-        Vec3 b3 = {sx1 - nx * thickness, sy1 - ny * thickness, bot1};
-
-        mb_add_quad(mb, f0, f1, f2, f3, (Vec3){nx, ny, 0.0f},
-                    t0 * span, 0.0f, t1 * span, z_top - bot0, 0.48f, 0.41f, 0.33f, 6.0f);
-        mb_add_quad(mb, b0, b1, b2, b3, (Vec3){-nx, -ny, 0.0f},
-                    t0 * span, 0.0f, t1 * span, z_top - bot0, 0.48f, 0.41f, 0.33f, 6.0f);
-        mb_add_quad(mb, f3, f2, b3, b2, (Vec3){0.0f, 0.0f, -1.0f},
-                    t0 * span, 0.0f, t1 * span, thickness * 2.0f, 0.36f, 0.31f, 0.25f, 6.0f);
-    }
-}
-
-static void mb_add_curb_rail(MeshBuilder *mb, const NativeLevel *level,
-                             size_t self_index, const CourseSurface *s,
-                             float ax, float ay, float bx, float by,
-                             float out_nx, float out_ny)
-{
-    const float w = 0.16f;
+    const float w = 0.038f;
     float span = hypotf(bx - ax, by - ay);
     int steps = (int)ceilf(fmaxf(1.0f, span));
     int i;
-    float r = 0.76f, g = 0.58f, b = 0.26f;
 
     for (i = 0; i < steps; ++i) {
         float t0 = (float)i / (float)steps;
@@ -670,63 +524,59 @@ static void mb_add_curb_rail(MeshBuilder *mb, const NativeLevel *level,
         float zb = surface_z(s, x1, y1);
         float adj_z = -1000.0f;
         unsigned adj_idx = (unsigned)self_index;
-        bool is_portal = false;
 
-        if (native_level_height(level, mx + out_nx * 0.30f, my + out_ny * 0.30f,
+        if (native_level_height(level, mx + out_nx * 0.25f, my + out_ny * 0.25f,
                                 &adj_z, &adj_idx) &&
             adj_idx != (unsigned)self_index &&
-            fabsf(adj_z - zm) < 0.75f) {
-            is_portal = true;
+            fabsf(adj_z - zm) < 0.70f) {
+            continue;
         }
 
-        if (is_portal) {
-            /* Flush inlaid brushed-bronze transition threshold strip between connected slabs */
-            float h = 0.008f;
-            Vec3 p0 = {x0 - out_nx * 0.06f, y0 - out_ny * 0.06f, za + h};
-            Vec3 p1 = {x1 - out_nx * 0.06f, y1 - out_ny * 0.06f, zb + h};
-            Vec3 p2 = {x1 + out_nx * 0.02f, y1 + out_ny * 0.02f, zb + h};
-            Vec3 p3 = {x0 + out_nx * 0.02f, y0 + out_ny * 0.02f, za + h};
-            mb_add_quad(mb, p0, p1, p2, p3, (Vec3){0.0f, 0.0f, 1.0f},
-                        (float)i, 0.0f, (float)(i + 1), 1.0f,
-                        r, g, b, 4.0f);
-        } else {
-            /* 3D beveled architectural bronze & stone curb rail */
-            float h = 0.16f;
-            Vec3 a_in_bot  = {x0 - out_nx * w, y0 - out_ny * w, za};
-            Vec3 b_in_bot  = {x1 - out_nx * w, y1 - out_ny * w, zb};
-            Vec3 a_in_top  = {x0 - out_nx * w * 0.72f, y0 - out_ny * w * 0.72f, za + h};
-            Vec3 b_in_top  = {x1 - out_nx * w * 0.72f, y1 - out_ny * w * 0.72f, zb + h};
-            Vec3 a_out_top = {x0 + out_nx * 0.05f, y0 + out_ny * 0.05f, za + h};
-            Vec3 b_out_top = {x1 + out_nx * 0.05f, y1 + out_ny * 0.05f, zb + h};
-            Vec3 a_out_bot = {x0 + out_nx * 0.05f, y0 + out_ny * 0.05f, za};
-            Vec3 b_out_bot = {x1 + out_nx * 0.05f, y1 + out_ny * 0.05f, zb};
+        {
+            float z_bot0 = za - 0.20f, z_top0 = za + 0.11f;
+            float z_bot1 = zb - 0.20f, z_top1 = zb + 0.11f;
+            Vec3 a_in_b  = {x0 - out_nx * w, y0 - out_ny * w, z_bot0};
+            Vec3 b_in_b  = {x1 - out_nx * w, y1 - out_ny * w, z_bot1};
+            Vec3 a_in_t  = {x0 - out_nx * w, y0 - out_ny * w, z_top0};
+            Vec3 b_in_t  = {x1 - out_nx * w, y1 - out_ny * w, z_top1};
+            Vec3 a_out_t = {x0 + out_nx * w, y0 + out_ny * w, z_top0};
+            Vec3 b_out_t = {x1 + out_nx * w, y1 + out_ny * w, z_top1};
+            Vec3 a_out_b = {x0 + out_nx * w, y0 + out_ny * w, z_bot0};
+            Vec3 b_out_b = {x1 + out_nx * w, y1 + out_ny * w, z_bot1};
 
-            mb_add_quad(mb, a_in_top, b_in_top, b_out_top, a_out_top,
+            /* Top, Inner, Outer faces of the glowing perimeter rail */
+            mb_add_quad(mb, a_in_t, b_in_t, b_out_t, a_out_t,
                         (Vec3){0.0f, 0.0f, 1.0f}, (float)i, 0.0f, (float)(i + 1), 1.0f,
                         r, g, b, 4.0f);
-            mb_add_quad(mb, a_in_bot, b_in_bot, b_in_top, a_in_top,
-                        (Vec3){-out_nx, -out_ny, 0.38f}, (float)i, 0.0f, (float)(i + 1), 1.0f,
-                        r * 0.88f, g * 0.88f, b * 0.88f, 4.0f);
-            mb_add_quad(mb, a_out_top, b_out_top, b_out_bot, a_out_bot,
-                        (Vec3){out_nx, out_ny, 0.1f}, (float)i, 0.0f, (float)(i + 1), 1.0f,
-                        r * 0.74f, g * 0.74f, b * 0.74f, 4.0f);
+            mb_add_quad(mb, a_in_b, b_in_b, b_in_t, a_in_t,
+                        (Vec3){-out_nx, -out_ny, 0.0f}, (float)i, 0.0f, (float)(i + 1), 1.0f,
+                        r, g, b, 4.0f);
+            mb_add_quad(mb, a_out_t, b_out_t, b_out_b, a_out_b,
+                        (Vec3){out_nx, out_ny, 0.0f}, (float)i, 0.0f, (float)(i + 1), 1.0f,
+                        r, g, b, 4.0f);
         }
     }
 }
 
-static void mb_add_retaining_wall(MeshBuilder *mb,
-                                  const NativeLevel *level,
-                                  size_t self_index,
-                                  const CourseSurface *s,
-                                  float ax, float ay, float bx, float by,
-                                  float out_nx, float out_ny)
+/*
+ * Sheer Dark Metallic Hull Walls + 5 Protruding Horizontal Glowing Tron Bands
+ * (space.py lines 55-71: z - 0.25 .. z - 3.0, bands at -0.55, -1.05, -1.55, -2.05, -2.50)
+ */
+static void mb_add_hull_wall_and_bands(MeshBuilder *mb,
+                                       const NativeLevel *level,
+                                       size_t self_index,
+                                       const CourseSurface *s,
+                                       float ax, float ay, float bx, float by,
+                                       float out_nx, float out_ny,
+                                       float r, float g, float b)
 {
+    static const float band_dz[5] = {-0.55f, -1.05f, -1.55f, -2.05f, -2.50f};
+    static const float band_th[5] = { 0.10f,  0.07f,  0.05f,  0.035f, 0.025f};
     float span = hypotf(bx - ax, by - ay);
     int steps = (int)ceilf(fmaxf(1.0f, span));
-    int i;
-    const float wall_h = 2.35f;
+    int i, b_idx;
+    const float wall_h = 3.0f;
     Vec3 n = {out_nx, out_ny, 0.0f};
-    const float wr = 0.50f, wg = 0.43f, wb = 0.35f;
 
     for (i = 0; i < steps; ++i) {
         float t0 = (float)i / (float)steps;
@@ -744,7 +594,7 @@ static void mb_add_retaining_wall(MeshBuilder *mb,
         unsigned adj_idx = (unsigned)self_index;
         float drop = wall_h;
 
-        if (native_level_height(level, mx + out_nx * 0.30f, my + out_ny * 0.30f,
+        if (native_level_height(level, mx + out_nx * 0.25f, my + out_ny * 0.25f,
                                 &adj_z, &adj_idx) &&
             adj_idx != (unsigned)self_index) {
             if (adj_z >= zm - 0.15f) {
@@ -755,97 +605,166 @@ static void mb_add_retaining_wall(MeshBuilder *mb,
             }
         }
 
-        /* 3D projecting stone cornice molding at deck lip */
+        /* Sheer dark metallic hull face (z - 0.20 .. z - drop) */
         {
-            float cov_h = fminf(0.28f, drop * 0.32f);
-            Vec3 c0 = {x0 + out_nx * 0.08f, y0 + out_ny * 0.08f, z0};
-            Vec3 c1 = {x1 + out_nx * 0.08f, y1 + out_ny * 0.08f, z1};
-            Vec3 c2 = {x1 + out_nx * 0.08f, y1 + out_ny * 0.08f, z1 - cov_h};
-            Vec3 c3 = {x0 + out_nx * 0.08f, y0 + out_ny * 0.08f, z0 - cov_h};
-            mb_add_quad(mb, c0, c1, c2, c3, n, (float)i, 0.0f, (float)(i + 1), cov_h,
-                        0.66f, 0.56f, 0.42f, 6.0f);
-        }
-
-        /* Dressed ashlar stone retaining wall */
-        {
-            Vec3 p0 = {x0, y0, z0 - 0.24f};
-            Vec3 p1 = {x1, y1, z1 - 0.24f};
+            Vec3 p0 = {x0, y0, z0 - 0.20f};
+            Vec3 p1 = {x1, y1, z1 - 0.20f};
             Vec3 p2 = {x1, y1, z1 - drop};
             Vec3 p3 = {x0, y0, z0 - drop};
-            mb_add_quad(mb, p0, p1, p2, p3, n, (float)i, 0.24f, (float)(i + 1), drop,
-                        wr, wg, wb, 6.0f);
+            mb_add_quad(mb, p0, p1, p2, p3, n, (float)i, 0.20f, (float)(i + 1), drop,
+                        r, g, b, 6.0f);
+        }
+
+        /* 5 Protruding Horizontal Glowing Tron Bands (space.py lines 62-70) */
+        for (b_idx = 0; b_idx < 5; ++b_idx) {
+            float dz = band_dz[b_idx];
+            float th = band_th[b_idx];
+            float outset = 0.015f;
+            if (drop < -dz + th + 0.05f) {
+                continue;
+            }
+            {
+                Vec3 f0 = {x0 + out_nx * outset, y0 + out_ny * outset, z0 + dz};
+                Vec3 f1 = {x1 + out_nx * outset, y1 + out_ny * outset, z1 + dz};
+                Vec3 f2 = {x1 + out_nx * outset, y1 + out_ny * outset, z1 + dz - th};
+                Vec3 f3 = {x0 + out_nx * outset, y0 + out_ny * outset, z0 + dz - th};
+                mb_add_quad(mb, f0, f1, f2, f3, n, (float)i, 0.0f, (float)(i + 1), 1.0f,
+                            r * 2.6f, g * 2.6f, b * 2.6f, 9.0f);
+            }
         }
     }
 }
 
-/* Builds a 3D Sunken Classical Courtyard with Coffered Plazas, Aqueduct Bridges & Reflecting Pools */
-static void mb_add_sunken_courtyard(MeshBuilder *mb,
-                                    float min_x, float max_x,
-                                    float min_y, float max_y,
-                                    float floor_z)
+/*
+ * WipEout V-Shaped Amber Speed-Pad Chevrons on Sloped Ramps (space.py lines 89-106)
+ */
+static void mb_add_wipeout_chevrons(MeshBuilder *mb, const CourseSurface *s)
 {
-    float pad = 140.0f;
-    float gx, gy;
-    float step = 12.0f;
-    float start_x = floorf((min_x - 36.0f) / step) * step;
-    float end_x   = ceilf((max_x + 36.0f) / step) * step;
-    float start_y = floorf((min_y - 36.0f) / step) * step;
-    float end_y   = ceilf((max_y + 36.0f) / step) * step;
+    float dx = s->x1 - s->x0;
+    float dy = s->y1 - s->y0;
+    float mx0 = 0.5f * (s->x0 + s->x1);
+    float my0 = 0.5f * (s->y0 + s->y1);
+    bool along_y;
+    float d, length, widthv;
+    int n_chev, k;
+    float hw, th, sw;
+    Vec3 n;
 
-    /* 1. Calm Subterranean Reflecting Water Basin */
-    mb_add_quad(mb,
-                (Vec3){min_x - pad, min_y - pad, floor_z},
-                (Vec3){max_x + pad, min_y - pad, floor_z},
-                (Vec3){max_x + pad, max_y + pad, floor_z},
-                (Vec3){min_x - pad, max_y + pad, floor_z},
-                (Vec3){0.0f, 0.0f, 1.0f},
-                min_x - pad, min_y - pad, max_x + pad, max_y + pad,
-                0.02f, 0.04f, 0.06f, 7.0f);
+    if (fabsf(s->slope_x) + fabsf(s->slope_y) <= 0.05f) {
+        return;
+    }
+    n = surface_norm(s);
+    if (fabsf(s->slope_y) >= fabsf(s->slope_x)) {
+        along_y = true;
+        d = (s->slope_y < 0.0f) ? 1.0f : -1.0f;
+        length = dy;
+        widthv = dx;
+    } else {
+        along_y = false;
+        d = (s->slope_x < 0.0f) ? 1.0f : -1.0f;
+        length = dx;
+        widthv = dy;
+    }
+    n_chev = (int)(length / 1.35f);
+    if (n_chev < 2) n_chev = 2;
+    hw = widthv * 0.27f;
+    th = 0.13f;
+    sw = 0.48f;
 
-    /* 2. 3D Raised Coffered Stone Courtyard Terraces, Bridges & Lantern Pavilions */
-    for (gy = start_y; gy <= end_y; gy += step) {
-        for (gx = start_x; gx <= end_x; gx += step) {
-            int ix = (int)floorf(gx / step + 0.5f);
-            int iy = (int)floorf(gy / step + 0.5f);
-            float p_w = 4.2f;
-            float p_h = 0.72f;
-
-            /* Stepped dark basalt-slate courtyard island */
-            mb_add_box(mb, gx - p_w, gy - p_w, floor_z, gx + p_w, gy + p_w, floor_z + p_h,
-                       0.12f, 0.14f, 0.18f, 6.0f);
-            /* Upper honed basalt terrace deck with tile seams */
-            mb_add_quad(mb,
-                        (Vec3){gx - (p_w - 0.35f), gy - (p_w - 0.35f), floor_z + p_h + 0.02f},
-                        (Vec3){gx + (p_w - 0.35f), gy - (p_w - 0.35f), floor_z + p_h + 0.02f},
-                        (Vec3){gx + (p_w - 0.35f), gy + (p_w - 0.35f), floor_z + p_h + 0.02f},
-                        (Vec3){gx - (p_w - 0.35f), gy + (p_w - 0.35f), floor_z + p_h + 0.02f},
-                        (Vec3){0.0f, 0.0f, 1.0f},
-                        gx - (p_w - 0.35f), gy - (p_w - 0.35f),
-                        gx + (p_w - 0.35f), gy + (p_w - 0.35f),
-                        0.14f, 0.17f, 0.22f, 0.0f);
-
-            /* Stone causeway bridges spanning across the reflecting pool between islands */
-            if (gx + step <= end_x) {
-                mb_add_box(mb, gx + p_w, gy - 1.35f, floor_z, gx + step - p_w, gy + 1.35f, floor_z + 0.48f,
-                           0.10f, 0.12f, 0.16f, 6.0f);
+    for (k = 0; k < n_chev; ++k) {
+        float t_off = ((float)k + 0.5f) / (float)n_chev * (length - 0.8f) + 0.4f;
+        Vec3 pts[6];
+        int p_idx;
+        if (along_y) {
+            float cy = s->y0 + t_off;
+            float cx = mx0;
+            float xy[6][2] = {
+                {cx - hw, cy - d * sw},
+                {cx,      cy + d * sw * 0.5f},
+                {cx + hw, cy - d * sw},
+                {cx + hw, cy - d * (sw + th)},
+                {cx,      cy + d * (sw * 0.5f - th)},
+                {cx - hw, cy - d * (sw + th)},
+            };
+            for (p_idx = 0; p_idx < 6; ++p_idx) {
+                pts[p_idx] = (Vec3){
+                    xy[p_idx][0],
+                    xy[p_idx][1],
+                    surface_z(s, xy[p_idx][0], xy[p_idx][1]) + 0.015f
+                };
             }
-            if (gy + step <= end_y) {
-                mb_add_box(mb, gx - 1.35f, gy + p_w, floor_z, gx + 1.35f, gy + step - p_w, floor_z + 0.48f,
-                           0.10f, 0.12f, 0.16f, 6.0f);
-            }
-
-            /* Warm bronze courtyard lantern obelisk on alternating outer courtyard plazas */
-            if (((ix + iy) & 1) == 0 &&
-                (gx < min_x - 3.5f || gx > max_x + 3.5f || gy < min_y - 3.5f || gy > max_y + 3.5f)) {
-                mb_add_box(mb, gx - 0.55f, gy - 0.55f, floor_z + p_h, gx + 0.55f, gy + 0.55f, floor_z + p_h + 1.65f,
-                           0.24f, 0.22f, 0.20f, 6.0f);
-                mb_add_box(mb, gx - 0.36f, gy - 0.36f, floor_z + p_h + 1.65f, gx + 0.36f, gy + 0.36f, floor_z + p_h + 2.15f,
-                           1.0f, 0.68f, 0.22f, 9.0f);
+        } else {
+            float cx = s->x0 + t_off;
+            float cy = my0;
+            float xy[6][2] = {
+                {cx - d * sw,               cy - hw},
+                {cx + d * sw * 0.5f,        cy},
+                {cx - d * sw,               cy + hw},
+                {cx - d * (sw + th),        cy + hw},
+                {cx + d * (sw * 0.5f - th), cy},
+                {cx - d * (sw + th),        cy - hw},
+            };
+            for (p_idx = 0; p_idx < 6; ++p_idx) {
+                pts[p_idx] = (Vec3){
+                    xy[p_idx][0],
+                    xy[p_idx][1],
+                    surface_z(s, xy[p_idx][0], xy[p_idx][1]) + 0.015f
+                };
             }
         }
+        /* Left and right wings of the V-shaped WipEout speed chevron (mat_id = 8.0) */
+        mb_add_quad(mb, pts[0], pts[1], pts[4], pts[5], n,
+                    0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.42f, 0.05f, 8.0f);
+        mb_add_quad(mb, pts[1], pts[2], pts[3], pts[4], n,
+                    0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.42f, 0.05f, 8.0f);
     }
 }
 
+/*
+ * Sleek Tapered Floating WipEout Underside Hull + Thruster Core (space.py lines 108-114)
+ */
+static void mb_add_tapered_hull(MeshBuilder *mb, const CourseSurface *s,
+                                float r, float g, float b)
+{
+    float dx = s->x1 - s->x0;
+    float dy = s->y1 - s->y0;
+    float mx0 = 0.5f * (s->x0 + s->x1);
+    float my0 = 0.5f * (s->y0 + s->y1);
+    float depth = 4.5f + fminf(dx, dy) * 0.55f;
+    float tx = dx * 0.25f;
+    float ty = dy * 0.25f;
+    float z_tip = surface_z(s, mx0, my0) - 3.0f - depth;
+
+    Vec3 t0 = {s->x0, s->y0, surface_z(s, s->x0, s->y0) - 3.0f};
+    Vec3 t1 = {s->x1, s->y0, surface_z(s, s->x1, s->y0) - 3.0f};
+    Vec3 t2 = {s->x1, s->y1, surface_z(s, s->x1, s->y1) - 3.0f};
+    Vec3 t3 = {s->x0, s->y1, surface_z(s, s->x0, s->y1) - 3.0f};
+
+    Vec3 b0 = {mx0 - tx * 0.5f, my0 - ty * 0.5f, z_tip};
+    Vec3 b1 = {mx0 + tx * 0.5f, my0 - ty * 0.5f, z_tip};
+    Vec3 b2 = {mx0 + tx * 0.5f, my0 + ty * 0.5f, z_tip};
+    Vec3 b3 = {mx0 - tx * 0.5f, my0 + ty * 0.5f, z_tip};
+
+    mb_add_quad(mb, t0, t1, b1, b0, (Vec3){0.0f, -0.85f, -0.52f},
+                0.0f, 3.0f, dx, 3.0f + depth, r, g, b, 6.0f);
+    mb_add_quad(mb, t1, t2, b2, b1, (Vec3){0.85f, 0.0f, -0.52f},
+                0.0f, 3.0f, dy, 3.0f + depth, r, g, b, 6.0f);
+    mb_add_quad(mb, t2, t3, b3, b2, (Vec3){0.0f, 0.85f, -0.52f},
+                0.0f, 3.0f, dx, 3.0f + depth, r, g, b, 6.0f);
+    mb_add_quad(mb, t3, t0, b0, b3, (Vec3){-0.85f, 0.0f, -0.52f},
+                0.0f, 3.0f, dy, 3.0f + depth, r, g, b, 6.0f);
+
+    /* Glowing Thruster Engine Tip at Bottom of Hull (space.py lines 113-114) */
+    mb_add_box(mb,
+               mx0 - tx * 0.38f, my0 - ty * 0.38f, z_tip - 0.25f,
+               mx0 + tx * 0.38f, my0 + ty * 0.38f, z_tip + 0.02f,
+               r * 4.2f, g * 4.2f, b * 4.2f, 9.0f);
+}
+
+/*
+ * Glowing Arcade Bumpers (space.py lines 125-129):
+ * Dark metal cylinder base + glowing neon ring + glossy clearcoat dome
+ */
 static void mb_add_bumper_mesh(MeshBuilder *mb, const NativeLevel *level,
                                const Bumper *bumper)
 {
@@ -854,38 +773,47 @@ static void mb_add_bumper_mesh(MeshBuilder *mb, const NativeLevel *level,
     float r, g, b;
     int ring, s;
     float rad = bumper->radius;
-    float h_scale = 0.82f;
 
     if (!native_level_height(level, bumper->x, bumper->y, &ground, NULL)) {
         return;
     }
-    r = powf((float)bumper->color.r / 255.0f, 2.2f);
-    g = powf((float)bumper->color.g / 255.0f, 2.2f);
-    b = powf((float)bumper->color.b / 255.0f, 2.2f);
+    srgb_to_linear_rgb(bumper->color, &r, &g, &b);
 
-    /* Recessed brushed-bronze floor bezel around bumper */
+    /* 1. Dark Metal Cylinder Base (rad * 1.18, ground .. ground + 0.20) + Glowing Ring (rad * 1.08) */
     for (s = 0; s < SLICES; ++s) {
         float a0 = (float)s * TAU_F / (float)SLICES;
         float a1 = (float)(s + 1) * TAU_F / (float)SLICES;
-        float ri = rad * 1.00f;
-        float ro = rad * 1.20f;
-        Vec3 p0 = {bumper->x + cosf(a0) * ri, bumper->y + sinf(a0) * ri, ground + 0.015f};
-        Vec3 p1 = {bumper->x + cosf(a1) * ri, bumper->y + sinf(a1) * ri, ground + 0.015f};
-        Vec3 p2 = {bumper->x + cosf(a1) * ro, bumper->y + sinf(a1) * ro, ground + 0.015f};
-        Vec3 p3 = {bumper->x + cosf(a0) * ro, bumper->y + sinf(a0) * ro, ground + 0.015f};
-        mb_add_quad(mb, p0, p1, p2, p3, (Vec3){0.0f, 0.0f, 1.0f},
-                    0.0f, 0.0f, 1.0f, 1.0f, 0.78f, 0.60f, 0.28f, 4.0f);
+        Vec3 n0 = {cosf(a0), sinf(a0), 0.0f};
+        Vec3 n1 = {cosf(a1), sinf(a1), 0.0f};
+        float rb = rad * 1.18f;
+        float rg = rad * 1.19f;
+
+        mb_add_smooth_quad(mb,
+                           (Vec3){bumper->x + n0.x * rb, bumper->y + n0.y * rb, ground + 0.20f},
+                           (Vec3){bumper->x + n1.x * rb, bumper->y + n1.y * rb, ground + 0.20f},
+                           (Vec3){bumper->x + n1.x * rb, bumper->y + n1.y * rb, ground},
+                           (Vec3){bumper->x + n0.x * rb, bumper->y + n0.y * rb, ground},
+                           n0, n1, n1, n0, 0.0f, 3.0f, 1.0f, 3.2f, r, g, b, 6.0f);
+
+        mb_add_smooth_quad(mb,
+                           (Vec3){bumper->x + n0.x * rg, bumper->y + n0.y * rg, ground + 0.23f},
+                           (Vec3){bumper->x + n1.x * rg, bumper->y + n1.y * rg, ground + 0.23f},
+                           (Vec3){bumper->x + n1.x * rg, bumper->y + n1.y * rg, ground + 0.17f},
+                           (Vec3){bumper->x + n0.x * rg, bumper->y + n0.y * rg, ground + 0.17f},
+                           n0, n1, n1, n0, 0.0f, 0.0f, 1.0f, 1.0f,
+                           r * 5.2f, g * 5.2f, b * 5.2f, 9.0f);
     }
 
+    /* 2. Glossy Clearcoated Bumper Dome (rad * 0.90) */
     for (ring = 0; ring < RINGS; ++ring) {
         float v0 = (float)ring / (float)RINGS;
         float v1 = (float)(ring + 1) / (float)RINGS;
         float phi0 = v0 * (PI_F * 0.5f);
         float phi1 = v1 * (PI_F * 0.5f);
-        float r0 = cosf(phi0) * rad;
-        float z0 = sinf(phi0) * rad * h_scale + ground;
-        float r1 = cosf(phi1) * rad;
-        float z1 = sinf(phi1) * rad * h_scale + ground;
+        float r0 = cosf(phi0) * (rad * 0.90f);
+        float z0 = sinf(phi0) * (rad * 0.58f) + ground + 0.18f;
+        float r1 = cosf(phi1) * (rad * 0.90f);
+        float z1 = sinf(phi1) * (rad * 0.58f) + ground + 0.18f;
 
         for (s = 0; s < SLICES; ++s) {
             float u0 = (float)s / (float)SLICES;
@@ -906,66 +834,76 @@ static void mb_add_bumper_mesh(MeshBuilder *mb, const NativeLevel *level,
     }
 }
 
-static void mb_add_goal_ring(MeshBuilder *mb, const NativeLevel *level)
+/*
+ * 3D Vertical Tron Light-Cycle Ribbon Trail (space.py lines 148-155)
+ */
+static void mb_add_tron_trail_ribbon(MeshBuilder *mb, const NativeLevel *level)
 {
-    enum { SEGMENTS = 36 };
-    float ground = level->goal.z;
-    float r_outer = level->goal_radius * 0.98f;
-    float r_mid   = level->goal_radius * 0.80f;
-    float r_inner = level->goal_radius * 0.68f;
-    int i;
-    native_level_height(level, level->goal.x, level->goal.y, &ground, NULL);
-    for (i = 0; i < SEGMENTS; ++i) {
-        float a0 = (float)i * TAU_F / (float)SEGMENTS;
-        float a1 = (float)(i + 1) * TAU_F / (float)SEGMENTS;
-        Vec3 p0 = {level->goal.x + cosf(a0) * r_mid,   level->goal.y + sinf(a0) * r_mid,   ground + 0.055f};
-        Vec3 p1 = {level->goal.x + cosf(a1) * r_mid,   level->goal.y + sinf(a1) * r_mid,   ground + 0.055f};
-        Vec3 p2 = {level->goal.x + cosf(a1) * r_outer, level->goal.y + sinf(a1) * r_outer, ground + 0.025f};
-        Vec3 p3 = {level->goal.x + cosf(a0) * r_outer, level->goal.y + sinf(a0) * r_outer, ground + 0.025f};
-        mb_add_quad(mb, p0, p1, p2, p3, (Vec3){0.0f, 0.0f, 1.0f},
-                    (float)i / (float)SEGMENTS, 0.0f, (float)(i + 1) / (float)SEGMENTS, 1.0f,
-                    0.92f, 0.72f, 0.28f, 4.0f);
-        {
-            Vec3 g0 = {level->goal.x + cosf(a0) * r_inner, level->goal.y + sinf(a0) * r_inner, ground + 0.045f};
-            Vec3 g1 = {level->goal.x + cosf(a1) * r_inner, level->goal.y + sinf(a1) * r_inner, ground + 0.045f};
-            mb_add_quad(mb, g0, g1, p1, p0, (Vec3){0.0f, 0.0f, 1.0f},
-                        0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.82f, 0.32f, 9.0f);
-        }
+    static const float trail[9][2] = {
+        {8.4f, 3.0f},  {10.0f, 3.0f}, {12.0f, 3.05f},
+        {13.8f, 3.1f}, {15.4f, 3.2f}, {16.6f, 3.5f},
+        {17.6f, 4.1f}, {18.5f, 4.9f}, {19.0f, 5.4f},
+    };
+    int k;
+    if (level != native_practice_level()) {
+        return;
+    }
+    for (k = 0; k < 8; ++k) {
+        float x0 = trail[k][0],     y0 = trail[k][1];
+        float x1 = trail[k + 1][0], y1 = trail[k + 1][1];
+        float z0 = 10.0f, z1 = 10.0f;
+        float f0 = (float)k / 8.0f;
+        float f1 = (float)(k + 1) / 8.0f;
+        float f_mid = (float)(k + 1) / 8.0f;
+        float h0 = 0.02f + 0.42f * f0;
+        float h1 = 0.02f + 0.42f * f1;
+        float dx = x1 - x0, dy = y1 - y0;
+        float len = hypotf(dx, dy);
+        float nx = (len > 0.001f) ? (-dy / len * 0.014f) : 0.0f;
+        float ny = (len > 0.001f) ? ( dx / len * 0.014f) : 0.014f;
+        float er = 0.10f * 3.6f * f_mid * f_mid;
+        float eg = 0.55f * 3.6f * f_mid * f_mid;
+        float eb = 1.00f * 3.6f * f_mid * f_mid;
+
+        native_level_height(level, x0, y0, &z0, NULL);
+        native_level_height(level, x1, y1, &z1, NULL);
+
+        /* Both sides + top edge of the vertical Tron light-cycle ribbon */
+        mb_add_quad(mb,
+                    (Vec3){x0 + nx, y0 + ny, z0 + h0},
+                    (Vec3){x1 + nx, y1 + ny, z1 + h1},
+                    (Vec3){x1 + nx, y1 + ny, z1 + 0.02f},
+                    (Vec3){x0 + nx, y0 + ny, z0 + 0.02f},
+                    (Vec3){nx, ny, 0.0f}, 0.0f, 0.0f, 1.0f, 1.0f, er, eg, eb, 9.0f);
+        mb_add_quad(mb,
+                    (Vec3){x1 - nx, y1 - ny, z1 + h1},
+                    (Vec3){x0 - nx, y0 - ny, z0 + h0},
+                    (Vec3){x0 - nx, y0 - ny, z0 + 0.02f},
+                    (Vec3){x1 - nx, y1 - ny, z1 + 0.02f},
+                    (Vec3){-nx, -ny, 0.0f}, 0.0f, 0.0f, 1.0f, 1.0f, er, eg, eb, 9.0f);
+        mb_add_quad(mb,
+                    (Vec3){x0 - nx, y0 - ny, z0 + h0},
+                    (Vec3){x1 - nx, y1 - ny, z1 + h1},
+                    (Vec3){x1 + nx, y1 + ny, z1 + h1},
+                    (Vec3){x0 + nx, y0 + ny, z0 + h0},
+                    (Vec3){0.0f, 0.0f, 1.0f}, 0.0f, 0.0f, 1.0f, 1.0f, er * 1.25f, eg * 1.25f, eb * 1.25f, 9.0f);
     }
 }
 
-typedef struct PierPos {
-    float x, y, z_top;
-} PierPos;
-
-static void register_pier(PierPos *piers, size_t *count, size_t max_piers,
-                          float x, float y, float z_top)
+/*
+ * Enclosing Deep Space Sky Box (mat_id = 7.0: Nebula, Voronoi Stars & Banded Gas Giant Planet)
+ * Drawn only in PASS 2A (excluded from PASS 1 shadow map via st->shadow_index_count).
+ */
+static void mb_add_space_skybox(MeshBuilder *mb)
 {
-    size_t i;
-    for (i = 0; i < *count; ++i) {
-        if (hypotf(piers[i].x - x, piers[i].y - y) < 2.35f) {
-            if (z_top > piers[i].z_top) {
-                piers[i].z_top = z_top;
-            }
-            return;
-        }
-    }
-    if (*count < max_piers) {
-        piers[*count] = (PierPos){x, y, z_top};
-        (*count)++;
-    }
+    const float S = 95.0f;
+    mb_add_box(mb, -S, -S, -S, S, S, S, 0.02f, 0.04f, 0.08f, 7.0f);
 }
 
 static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
 {
     MeshBuilder mb;
-    PierPos piers[256];
-    size_t pier_count = 0;
-    size_t i, j;
-    float min_x = 1000.0f, max_x = -1000.0f;
-    float min_y = 1000.0f, max_y = -1000.0f;
-    float min_z = 1000.0f;
-    float floor_z;
+    size_t i;
 
     if (st->cached_level == level && st->vb_course != NULL && st->ib_course != NULL) {
         return true;
@@ -989,30 +927,15 @@ static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
         return false;
     }
 
-    for (i = 0; i < level->surface_count; ++i) {
-        const CourseSurface *s = &level->surfaces[i];
-        float z_low = fminf(surface_z(s, s->x0, s->y0), surface_z(s, s->x1, s->y1));
-        if (s->x0 < min_x) min_x = s->x0;
-        if (s->x1 > max_x) max_x = s->x1;
-        if (s->y0 < min_y) min_y = s->y0;
-        if (s->y1 > max_y) max_y = s->y1;
-        if (z_low < min_z) min_z = z_low;
-    }
-    floor_z = min_z - 11.5f;
-
-    /* 1. 3D Sunken Classical Courtyard, Coffered Plazas, Causeways & Reflecting Basin */
-    mb_add_sunken_courtyard(&mb, min_x, max_x, min_y, max_y, floor_z);
-
-    /* 2. Subdivided 1.0 x 1.0 architectural stone slabs, inlaid chevrons, curbs & ashlar walls */
+    /* 1. Subdivided 1.0 x 1.0 Rainbow Road / Tron Grid Decks, WipEout Chevrons, Rails & Hulls */
     for (i = 0; i < level->surface_count; ++i) {
         const CourseSurface *s = &level->surfaces[i];
         Vec3 n = surface_norm(s);
         float r, g, b;
         float mat = (float)s->material;
         float x, y;
-        bool sloped = fabsf(s->slope_x) > 0.02f || fabsf(s->slope_y) > 0.02f;
 
-        mineral_palette_linear(s->color, s->material, &r, &g, &b);
+        srgb_to_linear_rgb(s->color, &r, &g, &b);
 
         for (y = s->y0; y < s->y1 - 0.001f; y += 1.0f) {
             float y1 = fminf(s->y1, y + 1.0f);
@@ -1023,75 +946,36 @@ static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
                 Vec3 p11 = {x1, y1, surface_z(s, x1, y1)};
                 Vec3 p01 = {x,  y1, surface_z(s, x,  y1)};
                 mb_add_quad(&mb, p00, p10, p11, p01, n, x, y, x1, y1, r, g, b, mat);
-
-                /* Inlaid Brushed-Brass Speed Chevron on Sloped Ramps */
-                if (sloped && (((int)floorf(x) + (int)floorf(y)) & 1) == 0 &&
-                    (x1 - x) > 0.8f && (y1 - y) > 0.8f) {
-                    float cx = 0.5f * (x + x1);
-                    float cy = 0.5f * (y + y1);
-                    float dx = -s->slope_x;
-                    float dy = -s->slope_y;
-                    float dlen = hypotf(dx, dy);
-                    if (dlen > 0.001f) {
-                        float ux = dx / dlen * 0.25f;
-                        float uy = dy / dlen * 0.25f;
-                        float px = -uy * 0.90f;
-                        float py = ux * 0.90f;
-                        Vec3 tip  = {cx + ux, cy + uy, surface_z(s, cx + ux, cy + uy) + 0.016f};
-                        Vec3 back = {cx - ux * 0.30f, cy - uy * 0.30f, surface_z(s, cx - ux * 0.30f, cy - uy * 0.30f) + 0.016f};
-                        Vec3 lw   = {cx - ux * 0.45f + px, cy - uy * 0.45f + py, surface_z(s, cx - ux * 0.45f + px, cy - uy * 0.45f + py) + 0.012f};
-                        Vec3 rw   = {cx - ux * 0.45f - px, cy - uy * 0.45f - py, surface_z(s, cx - ux * 0.45f - px, cy - uy * 0.45f - py) + 0.012f};
-                        mb_add_quad(&mb, lw, tip, rw, back, n, 0.0f, 0.0f, 1.0f, 1.0f,
-                                    0.92f, 0.72f, 0.28f, 8.0f);
-                    }
-                }
             }
         }
 
-        mb_add_retaining_wall(&mb, level, i, s, s->x1, s->y0, s->x1, s->y1,  1.0f,  0.0f);
-        mb_add_retaining_wall(&mb, level, i, s, s->x0, s->y1, s->x1, s->y1,  0.0f,  1.0f);
-        mb_add_retaining_wall(&mb, level, i, s, s->x0, s->y0, s->x0, s->y1, -1.0f,  0.0f);
-        mb_add_retaining_wall(&mb, level, i, s, s->x0, s->y0, s->x1, s->y0,  0.0f, -1.0f);
+        /* Sheer Dark Metallic Hull Walls + 5 Protruding Horizontal Glowing Tron Bands */
+        mb_add_hull_wall_and_bands(&mb, level, i, s, s->x1, s->y0, s->x1, s->y1,  1.0f,  0.0f, r, g, b);
+        mb_add_hull_wall_and_bands(&mb, level, i, s, s->x0, s->y1, s->x1, s->y1,  0.0f,  1.0f, r, g, b);
+        mb_add_hull_wall_and_bands(&mb, level, i, s, s->x0, s->y0, s->x0, s->y1, -1.0f,  0.0f, r, g, b);
+        mb_add_hull_wall_and_bands(&mb, level, i, s, s->x0, s->y0, s->x1, s->y0,  0.0f, -1.0f, r, g, b);
 
-        mb_add_curb_rail(&mb, level, i, s, s->x0, s->y0, s->x1, s->y0,  0.0f, -1.0f);
-        mb_add_curb_rail(&mb, level, i, s, s->x0, s->y1, s->x1, s->y1,  0.0f,  1.0f);
-        mb_add_curb_rail(&mb, level, i, s, s->x0, s->y0, s->x0, s->y1, -1.0f,  0.0f);
-        mb_add_curb_rail(&mb, level, i, s, s->x1, s->y0, s->x1, s->y1,  1.0f,  0.0f);
+        /* Bright Neon Perimeter Rails on Open Edges */
+        mb_add_tron_edge_rail(&mb, level, i, s, s->x0, s->y0, s->x1, s->y0,  0.0f, -1.0f, r, g, b);
+        mb_add_tron_edge_rail(&mb, level, i, s, s->x0, s->y1, s->x1, s->y1,  0.0f,  1.0f, r, g, b);
+        mb_add_tron_edge_rail(&mb, level, i, s, s->x0, s->y0, s->x0, s->y1, -1.0f,  0.0f, r, g, b);
+        mb_add_tron_edge_rail(&mb, level, i, s, s->x1, s->y0, s->x1, s->y1,  1.0f,  0.0f, r, g, b);
 
-        /* Register deduplicated corner piers inset slightly under each platform */
-        {
-            const float inset = 0.62f;
-            float cx0 = s->x0 + inset, cx1 = s->x1 - inset;
-            float cy0 = s->y0 + inset, cy1 = s->y1 - inset;
-            if (cx1 > cx0 + 0.5f && cy1 > cy0 + 0.5f) {
-                register_pier(piers, &pier_count, 256, cx0, cy0, surface_z(s, cx0, cy0) - 1.95f);
-                register_pier(piers, &pier_count, 256, cx1, cy0, surface_z(s, cx1, cy0) - 1.95f);
-                register_pier(piers, &pier_count, 256, cx1, cy1, surface_z(s, cx1, cy1) - 1.95f);
-                register_pier(piers, &pier_count, 256, cx0, cy1, surface_z(s, cx0, cy1) - 1.95f);
-            }
-        }
-    }
+        /* WipEout V-Shaped Amber Speed-Pad Chevrons on Ramps */
+        mb_add_wipeout_chevrons(&mb, s);
 
-    /* 3. Emit Monumental Classical Piers & Spanning Under-Deck Stone Arches */
-    for (i = 0; i < pier_count; ++i) {
-        mb_add_monumental_pier(&mb, piers[i].x, piers[i].y, piers[i].z_top, floor_z, 0.46f);
-        for (j = i + 1; j < pier_count; ++j) {
-            float dx = fabsf(piers[i].x - piers[j].x);
-            float dy = fabsf(piers[i].y - piers[j].y);
-            if ((dx < 0.45f && dy > 2.3f && dy < 9.5f) ||
-                (dy < 0.45f && dx > 2.3f && dx < 9.5f)) {
-                mb_add_stone_arch(&mb,
-                                  piers[i].x, piers[i].y, piers[i].z_top,
-                                  piers[j].x, piers[j].y, piers[j].z_top,
-                                  floor_z, 0.34f);
-            }
-        }
+        /* Tapered Floating WipEout Underside Hull + Thruster Core */
+        mb_add_tapered_hull(&mb, s, r, g, b);
     }
 
     for (i = 0; i < level->bumper_count; ++i) {
         mb_add_bumper_mesh(&mb, level, &level->bumpers[i]);
     }
-    mb_add_goal_ring(&mb, level);
+    mb_add_tron_trail_ribbon(&mb, level);
+
+    /* Record shadow caster index count before appending the enclosing Space Skybox */
+    st->shadow_index_count = mb.icount;
+    mb_add_space_skybox(&mb);
 
     st->vb_course = upload_gpu_buffer(st->device, SDL_GPU_BUFFERUSAGE_VERTEX,
                                       mb.verts, mb.vcount * (uint32_t)sizeof(CourseVertex));
@@ -1878,6 +1762,8 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                                         view->interpolation_alpha);
     float speed = hypotf(view->marble_velocity.x, view->marble_velocity.y);
     float ground_z = marble_pos.z - view->marble_radius;
+    float marble_radius = view->marble_radius;
+    bool look_target_mode = (SDL_getenv("MARBLE_LOOK_TARGET") != NULL);
     Vec3 target, eye, light_dir;
     float view_mat[16], proj_mat[16], view_proj[16];
     float light_view[16], light_proj[16], light_vp[16];
@@ -1903,8 +1789,15 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         st->smooth_frame_ms = 1.0f;
     }
 
-    if (!native_level_height(view->level, view->camera_x, view->camera_y, &ground_z, NULL)) {
-        ground_z = marble_pos.z - view->marble_radius;
+    if (look_target_mode) {
+        float mz = 10.0f;
+        native_level_height(view->level, 19.0f, 5.4f, &mz, NULL);
+        marble_radius = 0.72f;
+        marble_pos = (Vec3){19.0f, 5.4f, mz + marble_radius};
+        marble_quat = (Quaternion){0.0f, 0.0f, 0.0f, 1.0f};
+        ground_z = 10.0f;
+    } else if (!native_level_height(view->level, view->camera_x, view->camera_y, &ground_z, NULL)) {
+        ground_z = marble_pos.z - marble_radius;
     }
 
     /* Update kinetic marble trail & impact shockwave rings */
@@ -1922,7 +1815,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                 st->trail_pos[i] = st->trail_pos[i - 1];
                 st->trail_strength[i] = st->trail_strength[i - 1] * 0.78f;
             }
-            st->trail_pos[0] = (Vec3){marble_pos.x, marble_pos.y, marble_pos.z - view->marble_radius};
+            st->trail_pos[0] = (Vec3){marble_pos.x, marble_pos.y, marble_pos.z - marble_radius};
             st->trail_strength[0] = clamp_f(speed / 7.5f, 0.15f, 1.0f);
             st->last_trail_time = view->elapsed;
         }
@@ -1947,10 +1840,18 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
     }
     st->cam_shake *= 0.86f;
 
-    {
-        float look_x = view->camera_x + clamp_f(view->marble_velocity.x * 0.09f, -1.5f, 1.5f);
-        float look_y = view->camera_y + clamp_f(view->marble_velocity.y * 0.09f, -1.5f, 1.5f);
+    if (look_target_mode) {
+        target = (Vec3){19.5f, 6.5f, 10.0f};
+        eye = (Vec3){
+            target.x + 31.0f,
+            target.y + 31.0f,
+            target.z + 36.5f,
+        };
+    } else {
+        float look_x = view->camera_x + clamp_f(view->marble_velocity.x * 0.08f, -1.2f, 1.2f);
+        float look_y = view->camera_y + clamp_f(view->marble_velocity.y * 0.08f, -1.2f, 1.2f);
         float look_z = ground_z;
+        float pullback = 1.0f + clamp_f(speed * 0.008f, 0.0f, 0.06f);
         if (!st->cam_initialized || view->elapsed < 0.05f) {
             st->cam_smooth_x = look_x;
             st->cam_smooth_y = look_y;
@@ -1961,41 +1862,37 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             st->cam_smooth_y += (look_y - st->cam_smooth_y) * 0.15f;
             st->cam_smooth_z += (look_z - st->cam_smooth_z) * 0.12f;
         }
-    }
-
-    target = (Vec3){
-        st->cam_smooth_x + sinf(view->elapsed * 38.0f) * st->cam_shake,
-        st->cam_smooth_y + cosf(view->elapsed * 43.0f) * st->cam_shake,
-        st->cam_smooth_z - 0.35f,
-    };
-    /* Cinematic perspective isometric framing (24 deg FOV at 36m distance) */
-    {
-        float pullback = 1.0f + clamp_f(speed * 0.012f, 0.0f, 0.10f);
+        target = (Vec3){
+            st->cam_smooth_x + sinf(view->elapsed * 38.0f) * st->cam_shake,
+            st->cam_smooth_y + cosf(view->elapsed * 43.0f) * st->cam_shake,
+            st->cam_smooth_z,
+        };
+        /* Exact space.py isometric camera framing: eye = target + (31.0, 31.0, 36.5), 18 deg FOV */
         eye = (Vec3){
-            target.x + 21.5f * pullback,
-            target.y + 21.5f * pullback,
-            target.z + 24.5f * pullback,
+            target.x + 31.0f * pullback,
+            target.y + 31.0f * pullback,
+            target.z + 36.5f * pullback,
         };
     }
     mat4_look_at(view_mat, eye, target, (Vec3){0.0f, 0.0f, 1.0f});
-    mat4_perspective_vk(proj_mat, 24.0f * (PI_F / 180.0f),
-                        (float)width / fmaxf(1.0f, (float)height), 2.5f, 160.0f);
+    mat4_perspective_vk(proj_mat, 18.0f * (PI_F / 180.0f),
+                        (float)width / fmaxf(1.0f, (float)height), 4.0f, 260.0f);
     mat4_mul(view_proj, proj_mat, view_mat);
 
-    /* Directional sun orthographic shadow matrix centered on camera focus */
-    light_dir = (Vec3){-0.38f, 0.48f, 0.790569f};
+    /* Directional sun orthographic shadow matrix (matching space.py lines 177-178) */
+    light_dir = (Vec3){-0.3141f, 0.6483f, 0.6934f};
     {
         Vec3 light_eye = {
-            target.x + light_dir.x * 38.0f,
-            target.y + light_dir.y * 38.0f,
-            target.z + light_dir.z * 38.0f,
+            target.x + light_dir.x * 42.0f,
+            target.y + light_dir.y * 42.0f,
+            target.z + light_dir.z * 42.0f,
         };
         mat4_look_at(light_view, light_eye, target, (Vec3){0.0f, 0.0f, 1.0f});
-        mat4_ortho_vk(light_proj, -23.5f, 23.5f, -23.5f, 23.5f, 2.0f, 96.0f);
+        mat4_ortho_vk(light_proj, -22.0f, 22.0f, -22.0f, 22.0f, 2.0f, 105.0f);
         mat4_mul(light_vp, light_proj, light_view);
     }
 
-    ui_vert_count = build_hud_vertices(st, view, width, height);
+    ui_vert_count = look_target_mode ? 0u : build_hud_vertices(st, view, width, height);
 
     cmd = (window_cmd != NULL) ? window_cmd : SDL_AcquireGPUCommandBuffer(st->device);
     if (cmd == NULL) return false;
@@ -2029,11 +1926,11 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         SDL_PushGPUVertexUniformData(cmd, 0, &sv_ubo, sizeof(sv_ubo));
         SDL_BindGPUVertexBuffers(pass, 0, &vbind, 1);
         SDL_BindGPUIndexBuffer(pass, &ibind, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-        SDL_DrawGPUIndexedPrimitives(pass, st->course_index_count, 1, 0, 0, 0);
+        SDL_DrawGPUIndexedPrimitives(pass, st->shadow_index_count, 1, 0, 0, 0);
         SDL_EndGPURenderPass(pass);
     }
 
-    /* --- PASS 2: Linear HDR PBR Course + Analytic Ray-Sphere Hero Marble --- */
+    /* --- PASS 2: Linear HDR PBR Course + Analytic Ray-Sphere Hero Marble & Black Steelie --- */
     {
         SDL_GPUColorTargetInfo cti;
         SDL_GPUDepthStencilTargetInfo dti;
@@ -2045,10 +1942,18 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         SceneFragUBO sf_ubo;
         MarbleVertUBO mv_ubo;
         MarbleFragUBO mf_ubo;
+        bool has_steelie = (view->level == native_practice_level());
+        Vec3 steelie_pos = {22.6f, 6.2f, 10.72f};
+        float steelie_rad = 0.72f;
+        if (has_steelie) {
+            float steelie_z = 10.0f;
+            native_level_height(view->level, 22.6f, 6.2f, &steelie_z, NULL);
+            steelie_pos = (Vec3){22.6f, 6.2f, steelie_z + 0.72f};
+        }
 
         memset(&cti, 0, sizeof(cti));
         cti.texture = st->tex_hdr;
-        cti.clear_color = (SDL_FColor){0.014f, 0.022f, 0.038f, 1.0f};
+        cti.clear_color = (SDL_FColor){0.008f, 0.012f, 0.028f, 1.0f};
         cti.load_op = SDL_GPU_LOADOP_CLEAR;
         cti.store_op = SDL_GPU_STOREOP_STORE;
         cti.cycle = true;
@@ -2062,7 +1967,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
 
         pass = SDL_BeginGPURenderPass(cmd, &cti, 1, &dti);
 
-        /* 2A: 3D Architectural Course, Curbs, Columns, and Bumpers */
+        /* 2A: Space Skybox, Rainbow Road / Tron Course, WipEout Hulls & Bumpers */
         SDL_BindGPUGraphicsPipeline(pass, st->pipe_course);
         memcpy(cv_ubo.view_proj, view_proj, sizeof(view_proj));
         memcpy(cv_ubo.light_vp, light_vp, sizeof(light_vp));
@@ -2076,15 +1981,22 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         sf_ubo.marble_pos_radius[0] = marble_pos.x;
         sf_ubo.marble_pos_radius[1] = marble_pos.y;
         sf_ubo.marble_pos_radius[2] = marble_pos.z;
-        sf_ubo.marble_pos_radius[3] = view->marble_radius;
+        sf_ubo.marble_pos_radius[3] = marble_radius;
         sf_ubo.light_dir_speed[0] = light_dir.x;
         sf_ubo.light_dir_speed[1] = light_dir.y;
         sf_ubo.light_dir_speed[2] = light_dir.z;
         sf_ubo.light_dir_speed[3] = speed;
-        sf_ubo.goal_pos_radius[0] = view->level->goal.x;
-        sf_ubo.goal_pos_radius[1] = view->level->goal.y;
-        sf_ubo.goal_pos_radius[2] = view->level->goal.z;
-        sf_ubo.goal_pos_radius[3] = view->level->goal_radius;
+        if (has_steelie) {
+            sf_ubo.goal_pos_radius[0] = steelie_pos.x;
+            sf_ubo.goal_pos_radius[1] = steelie_pos.y;
+            sf_ubo.goal_pos_radius[2] = steelie_pos.z;
+            sf_ubo.goal_pos_radius[3] = steelie_rad;
+        } else {
+            sf_ubo.goal_pos_radius[0] = view->level->goal.x;
+            sf_ubo.goal_pos_radius[1] = view->level->goal.y;
+            sf_ubo.goal_pos_radius[2] = view->level->goal.z;
+            sf_ubo.goal_pos_radius[3] = 0.0f;
+        }
 
         for (i = 0; i < 4 && i < view->level->bumper_count; ++i) {
             const Bumper *bm = &view->level->bumpers[i];
@@ -2117,27 +2029,138 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         SDL_BindGPUIndexBuffer(pass, &ibind, SDL_GPU_INDEXELEMENTSIZE_32BIT);
         SDL_DrawGPUIndexedPrimitives(pass, st->course_index_count, 1, 0, 0, 0);
 
-        /* 2B: Analytic Ray-Sphere Hero Marble with Quaternion Dichroic Swirl */
+        /* 2B: Analytic Ray-Sphere Hero Blue Glass Marble, Dizzy Stars, Shatter Shards & Steelie */
         SDL_BindGPUGraphicsPipeline(pass, st->pipe_marble);
-        memcpy(mv_ubo.view_proj, view_proj, sizeof(view_proj));
-        memcpy(mv_ubo.marble_pos_radius, sf_ubo.marble_pos_radius, sizeof(mv_ubo.marble_pos_radius));
-        SDL_PushGPUVertexUniformData(cmd, 0, &mv_ubo, sizeof(mv_ubo));
-
-        memcpy(mf_ubo.view_proj, view_proj, sizeof(view_proj));
-        memcpy(mf_ubo.camera_pos_time, sf_ubo.camera_pos_time, sizeof(mf_ubo.camera_pos_time));
-        memcpy(mf_ubo.marble_pos_radius, sf_ubo.marble_pos_radius, sizeof(mf_ubo.marble_pos_radius));
-        mf_ubo.marble_quat[0] = marble_quat.x;
-        mf_ubo.marble_quat[1] = marble_quat.y;
-        mf_ubo.marble_quat[2] = marble_quat.z;
-        mf_ubo.marble_quat[3] = marble_quat.w;
-        memcpy(mf_ubo.light_dir_speed, sf_ubo.light_dir_speed, sizeof(mf_ubo.light_dir_speed));
-        SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
-
         vbind.buffer = st->vb_marble_box;
         ibind.buffer = st->ib_marble_box;
         SDL_BindGPUVertexBuffers(pass, 0, &vbind, 1);
         SDL_BindGPUIndexBuffer(pass, &ibind, SDL_GPU_INDEXELEMENTSIZE_16BIT);
-        SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
+
+        memcpy(mv_ubo.view_proj, view_proj, sizeof(view_proj));
+        memcpy(mf_ubo.view_proj, view_proj, sizeof(view_proj));
+        memcpy(mf_ubo.camera_pos_time, sf_ubo.camera_pos_time, sizeof(mf_ubo.camera_pos_time));
+        memcpy(mf_ubo.light_dir_speed, sf_ubo.light_dir_speed, sizeof(mf_ubo.light_dir_speed));
+
+        if (!look_target_mode && view->shatter_time > 0.0f) {
+            /* Shatter Effect (18:44 backlog item 4): 10 flying faceted refractive glass shards */
+            float t_sh = clamp_f(0.65f - view->shatter_time, 0.0f, 0.65f);
+            float u_sh = t_sh / 0.65f;
+            int sh_i;
+            for (sh_i = 0; sh_i < 10; ++sh_i) {
+                float ang = (float)sh_i * (TAU_F / 10.0f) + 0.37f * (float)(sh_i & 1);
+                float elev = 0.35f + 0.28f * (float)(sh_i % 3);
+                float v_out = (2.8f + 0.45f * (float)(sh_i % 4)) * cosf(elev);
+                float v_up  = (3.4f + 0.55f * (float)(sh_i % 3)) * sinf(elev);
+                float sx = view->shatter_position.x + cosf(ang) * v_out * t_sh;
+                float sy = view->shatter_position.y + sinf(ang) * v_out * t_sh;
+                float sz = view->shatter_position.z + v_up * t_sh - 7.8f * t_sh * t_sh;
+                float floor_h = view->shatter_position.z - marble_radius;
+                float s_rad = marble_radius * (0.36f - 0.14f * u_sh);
+                float tumble = t_sh * (8.5f + 1.7f * (float)sh_i) + (float)sh_i * 1.1f;
+                float ct = cosf(tumble * 0.5f), st_a = sinf(tumble * 0.5f);
+                Vec3 ax = {cosf(ang + 1.2f), sinf(ang + 1.2f), 0.5f};
+                float alen = sqrtf(ax.x * ax.x + ax.y * ax.y + ax.z * ax.z);
+                ax.x /= alen; ax.y /= alen; ax.z /= alen;
+
+                if (native_level_height(view->level, sx, sy, &floor_h, NULL)) {
+                    if (sz < floor_h + s_rad * 0.5f) {
+                        sz = floor_h + s_rad * 0.5f + fabsf(sz - (floor_h + s_rad * 0.5f)) * 0.35f;
+                    }
+                }
+
+                mv_ubo.marble_pos_radius[0] = sx;
+                mv_ubo.marble_pos_radius[1] = sy;
+                mv_ubo.marble_pos_radius[2] = sz;
+                mv_ubo.marble_pos_radius[3] = s_rad;
+                SDL_PushGPUVertexUniformData(cmd, 0, &mv_ubo, sizeof(mv_ubo));
+
+                mf_ubo.marble_pos_radius[0] = sx;
+                mf_ubo.marble_pos_radius[1] = sy;
+                mf_ubo.marble_pos_radius[2] = sz;
+                mf_ubo.marble_pos_radius[3] = -(2.0f + s_rad); /* <= -1.5 selects glass shard */
+                mf_ubo.marble_quat[0] = ax.x * st_a;
+                mf_ubo.marble_quat[1] = ax.y * st_a;
+                mf_ubo.marble_quat[2] = ax.z * st_a;
+                mf_ubo.marble_quat[3] = ct;
+                SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
+                SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
+            }
+        } else {
+            /* Intact Hero Blue Glass Marble (with subtle dizzy wobble when dizzy_time > 0) */
+            float wob_x = 0.0f, wob_y = 0.0f;
+            if (!look_target_mode && view->dizzy_time > 0.0f) {
+                float dz_amp = clamp_f(view->dizzy_time / 1.2f, 0.0f, 1.0f) * 0.065f;
+                wob_x = cosf(view->elapsed * 22.0f) * dz_amp;
+                wob_y = sinf(view->elapsed * 22.0f) * dz_amp;
+            }
+            mv_ubo.marble_pos_radius[0] = sf_ubo.marble_pos_radius[0] + wob_x;
+            mv_ubo.marble_pos_radius[1] = sf_ubo.marble_pos_radius[1] + wob_y;
+            mv_ubo.marble_pos_radius[2] = sf_ubo.marble_pos_radius[2];
+            mv_ubo.marble_pos_radius[3] = sf_ubo.marble_pos_radius[3];
+            SDL_PushGPUVertexUniformData(cmd, 0, &mv_ubo, sizeof(mv_ubo));
+
+            memcpy(mf_ubo.marble_pos_radius, mv_ubo.marble_pos_radius, sizeof(mf_ubo.marble_pos_radius));
+            mf_ubo.marble_quat[0] = marble_quat.x;
+            mf_ubo.marble_quat[1] = marble_quat.y;
+            mf_ubo.marble_quat[2] = marble_quat.z;
+            mf_ubo.marble_quat[3] = marble_quat.w;
+            SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
+            SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
+
+            /* Dizzy Orbiting Tron-Bright 5-Pointed Neon Stars (18:44 backlog item 3) */
+            if (!look_target_mode && view->dizzy_time > 0.0f) {
+                static const float star_colors[5][3] = {
+                    {1.00f, 0.82f, 0.12f}, /* Tron Gold */
+                    {0.12f, 0.88f, 1.00f}, /* Electric Cyan */
+                    {1.00f, 0.22f, 0.68f}, /* Neon Magenta */
+                    {1.00f, 0.88f, 0.18f}, /* Warm Gold */
+                    {0.25f, 1.00f, 0.58f}, /* Neon Mint */
+                };
+                float dz_fade = clamp_f(view->dizzy_time / 0.25f, 0.0f, 1.0f);
+                float orbit_r = marble_radius * 1.12f;
+                float star_r  = marble_radius * 0.28f * dz_fade;
+                int st_i;
+                for (st_i = 0; st_i < 5; ++st_i) {
+                    float theta = view->elapsed * 6.8f + (float)st_i * (TAU_F / 5.0f);
+                    float sx = marble_pos.x + wob_x + cosf(theta) * orbit_r;
+                    float sy = marble_pos.y + wob_y + sinf(theta) * orbit_r;
+                    float sz = marble_pos.z + marble_radius * 0.92f + sinf(theta * 2.0f + view->elapsed * 4.0f) * 0.11f;
+
+                    mv_ubo.marble_pos_radius[0] = sx;
+                    mv_ubo.marble_pos_radius[1] = sy;
+                    mv_ubo.marble_pos_radius[2] = sz;
+                    mv_ubo.marble_pos_radius[3] = star_r;
+                    SDL_PushGPUVertexUniformData(cmd, 0, &mv_ubo, sizeof(mv_ubo));
+
+                    mf_ubo.marble_pos_radius[0] = sx;
+                    mf_ubo.marble_pos_radius[1] = sy;
+                    mf_ubo.marble_pos_radius[2] = sz;
+                    mf_ubo.marble_pos_radius[3] = -star_r; /* in (-0.45, 0) selects 5-pointed Tron star */
+                    mf_ubo.marble_quat[0] = view->elapsed * 5.2f + (float)st_i * 0.8f;
+                    mf_ubo.marble_quat[1] = star_colors[st_i][0];
+                    mf_ubo.marble_quat[2] = star_colors[st_i][1];
+                    mf_ubo.marble_quat[3] = star_colors[st_i][2];
+                    SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
+                    SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
+                }
+            }
+        }
+
+        /* Draw Black Chrome Steelie (dynamic from RenderView or at (22.6, 6.2) in look-target mode) */
+        if (has_steelie) {
+            mv_ubo.marble_pos_radius[0] = steelie_pos.x;
+            mv_ubo.marble_pos_radius[1] = steelie_pos.y;
+            mv_ubo.marble_pos_radius[2] = steelie_pos.z;
+            mv_ubo.marble_pos_radius[3] = steelie_rad;
+            SDL_PushGPUVertexUniformData(cmd, 0, &mv_ubo, sizeof(mv_ubo));
+
+            mf_ubo.marble_pos_radius[0] = steelie_pos.x;
+            mf_ubo.marble_pos_radius[1] = steelie_pos.y;
+            mf_ubo.marble_pos_radius[2] = steelie_pos.z;
+            mf_ubo.marble_pos_radius[3] = -steelie_rad; /* Negative radius selects Black Steelie in marble.frag */
+            SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
+            SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
+        }
 
         SDL_EndGPURenderPass(pass);
     }

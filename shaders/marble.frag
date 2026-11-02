@@ -7,10 +7,12 @@ layout(location = 0) out vec4 out_hdr;
 layout(set = 3, binding = 0) uniform MarbleFragUBO {
     mat4 u_view_proj;
     vec4 u_camera_pos_time;
-    vec4 u_marble_pos_radius;
-    vec4 u_marble_quat;
+    vec4 u_marble_pos_radius; /* xyz: center, w: +radius for Hero Blue Glass Marble, -radius for Black Steelie */
+    vec4 u_marble_quat;       /* xyzw: quaternion for Hero Marble, rgb: floor_seg_color for Steelie */
     vec4 u_light_dir_speed;
 };
+
+const float PI = 3.14159265359;
 
 vec3 quat_rotate_inv(vec4 q, vec3 v) {
     vec3 u = -q.xyz;
@@ -18,87 +20,163 @@ vec3 quat_rotate_inv(vec4 q, vec3 v) {
     return 2.0 * dot(u, v) * u + (s * s - dot(u, u)) * v + 2.0 * s * cross(u, v);
 }
 
-float hash12(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
+vec3 quat_rotate(vec4 q, vec3 v) {
+    vec3 u = q.xyz;
+    float s = q.w;
+    return 2.0 * dot(u, v) * u + (s * s - dot(u, u)) * v + 2.0 * s * cross(u, v);
 }
 
-float noise2d(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    float a = hash12(i + vec2(0.0, 0.0));
-    float b = hash12(i + vec2(1.0, 0.0));
-    float c = hash12(i + vec2(0.0, 1.0));
-    float d = hash12(i + vec2(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-/* Sunlit Courtyard & Sky Dome Reflection for Glass Exterior */
-vec3 eval_courtyard_env(vec3 R, float roughness) {
-    vec3 zenith  = vec3(0.18, 0.38, 0.76);
-    vec3 horizon = vec3(0.76, 0.62, 0.48);
-    vec3 ground  = vec3(0.24, 0.18, 0.12);
-
-    /* Architectural colonnade silhouette along horizon */
-    float arch_angle = atan(R.y, R.x);
-    float colonnade = step(0.15, sin(arch_angle * 16.0)) * smoothstep(0.28, 0.02, abs(R.z));
-    vec3 sky = (R.z >= 0.0)
-        ? mix(horizon, zenith, pow(clamp(R.z, 0.0, 1.0), 0.55))
-        : mix(horizon * 0.60, ground, pow(clamp(-R.z, 0.0, 1.0), 0.65));
-    sky = mix(sky, vec3(0.32, 0.25, 0.18), colonnade * 0.55);
-
-    vec3 sun_dir  = normalize(vec3(-0.38, 0.48, 0.790569));
-    vec3 fill_dir = normalize(vec3(0.62, -0.42, 0.66));
-    float exp_val = mix(180.0, 8.0, roughness);
-    float sun_box  = pow(max(dot(R, sun_dir), 0.0), exp_val) * mix(6.5, 0.4, roughness);
-    float fill_box = pow(max(dot(R, fill_dir), 0.0), exp_val * 0.45) * mix(1.8, 0.25, roughness);
-
-    return sky + vec3(1.65, 1.35, 0.98) * sun_box + vec3(0.55, 0.78, 1.15) * fill_box;
-}
-
-/* Evaluates the refracted course floor & grout pattern seen THROUGH the glass sphere lens */
-vec3 eval_refracted_course_floor(vec2 floor_xy, vec2 center_xy, float radius, vec3 L) {
+/* Evaluates the Dark Gloss Checker & Glowing Tron Grid floor beneath the sphere (for refraction & reflection) */
+vec3 eval_tron_floor(vec2 floor_xy, vec3 seg_col) {
     vec2 tuv = fract(floor_xy);
     vec2 c_dist = abs(tuv - 0.5);
     float min_edge = 0.5 - max(c_dist.x, c_dist.y);
     vec2 tile_id = floor(floor_xy);
     float checker = mod(tile_id.x + tile_id.y, 2.0);
+    const float gap = 0.038;
 
-    float q = noise2d(floor_xy * 2.4);
-    float vein = exp(-abs(q - 0.50) * 18.0);
-
-    /* Warm honed stone & slate checker magnified through the glass lens */
-    vec3 tile_col = (checker > 0.5)
-        ? mix(vec3(0.52, 0.46, 0.38), vec3(0.68, 0.60, 0.48), q)
-        : mix(vec3(0.22, 0.28, 0.36), vec3(0.34, 0.42, 0.52), q);
-    tile_col = mix(tile_col, vec3(0.86, 0.68, 0.32), vein * 0.45);
-
-    /* Crisp dark grout seams & brass corner inlays magnified by the sphere */
-    float corner_d = 1.0 - (c_dist.x + c_dist.y);
-    if (corner_d < 0.06) {
-        tile_col = vec3(0.88, 0.68, 0.30);
-    } else if (min_edge < 0.032) {
-        tile_col *= 0.14;
-    } else if (min_edge < 0.085) {
-        tile_col *= mix(0.55, 1.08, (min_edge - 0.032) / 0.053);
+    if (min_edge < gap) {
+        return seg_col * 3.4;
     }
+    vec3 panel = (checker < 0.5)
+        ? (seg_col * 0.05 + vec3(0.003) + seg_col * 0.015)
+        : (seg_col * 0.26 + vec3(0.006) + seg_col * 0.055);
+    float spill = exp(-(min_edge - gap) * 10.0);
+    return panel + seg_col * spill * 0.45;
+}
 
-    /* Sunlit refractive caustic hotspot on the floor directly under the glass lens */
-    vec2 caustic_center = center_xy - L.xy * (radius * 0.45);
-    float d_caustic = length(floor_xy - caustic_center) / (radius * 0.85);
-    float caustic = exp(-d_caustic * d_caustic * 2.8) * 1.45;
-    float shadow_ring = smoothstep(radius * 0.25, radius * 1.05, length(floor_xy - center_xy));
+vec3 eval_space_env(vec3 R, vec3 L) {
+    vec3 sky = mix(vec3(0.008, 0.012, 0.045), vec3(0.04, 0.14, 0.28), clamp(R.z * 0.5 + 0.5, 0.0, 1.0));
+    float sun_spec = pow(max(dot(R, L), 0.0), 180.0) * 6.5;
+    return sky + vec3(0.92, 0.94, 1.0) * sun_spec;
+}
 
-    return tile_col * (0.45 + 0.55 * shadow_ring + caustic * vec3(1.25, 1.05, 0.78));
+/* Signed distance to a 2D 5-pointed star (for Dizzy orbiting Tron neon stars) */
+float sd_star5(vec2 p, float r, float rf) {
+    const vec2 k1 = vec2(0.809016994375, -0.587785252292);
+    const vec2 k2 = vec2(-k1.x, k1.y);
+    p.x = abs(p.x);
+    p -= 2.0 * max(dot(k1, p), 0.0) * k1;
+    p -= 2.0 * max(dot(k2, p), 0.0) * k2;
+    p.x = abs(p.x);
+    p.y -= r;
+    vec2 ba = rf * vec2(-k1.y, k1.x) - vec2(0.0, 1.0);
+    float h = clamp(dot(p, ba) / dot(ba, ba), 0.0, r);
+    return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
 }
 
 void main() {
     vec3 ro = u_camera_pos_time.xyz;
     vec3 rd = normalize(v_world_pos - ro);
     vec3 center = u_marble_pos_radius.xyz;
-    float radius = u_marble_pos_radius.w;
+    float raw_w = u_marble_pos_radius.w;
+    bool is_dizzy_star = (raw_w < 0.0 && raw_w >= -0.45);
+    bool is_steelie    = (raw_w < -0.45 && raw_w > -1.5);
+    bool is_shard      = (raw_w <= -1.5);
+    float radius = is_shard ? (abs(raw_w) - 2.0) : abs(raw_w);
+
+    if (is_dizzy_star) {
+        /*
+         * Dizzy Orbiting 5-Pointed Tron Neon Star (18:44 backlog item 3):
+         * Billboard plane intersection + 2D 5-pointed star SDF with glowing neon core
+         */
+        vec3 cam_dir = normalize(ro - center);
+        float denom = dot(rd, -cam_dir);
+        if (abs(denom) < 0.001) discard;
+        float t_plane = dot(center - ro, -cam_dir) / denom;
+        if (t_plane <= 0.0) discard;
+        vec3 p_hit = ro + rd * t_plane;
+        vec3 rel = (p_hit - center) / radius;
+        if (length(rel) > 1.05) discard;
+
+        vec3 right_v = normalize(vec3(1.0, -1.0, 0.0));
+        vec3 up_v    = normalize(cross(right_v, -cam_dir));
+        vec2 uv = vec2(dot(rel, right_v), dot(rel, up_v));
+        float spin = u_marble_quat.x;
+        float cs = cos(spin), sn = sin(spin);
+        uv = vec2(uv.x * cs - uv.y * sn, uv.x * sn + uv.y * cs);
+
+        float d_star = sd_star5(uv, 0.78, 0.44);
+        if (d_star > 0.14) discard;
+
+        vec4 clip_s = u_view_proj * vec4(p_hit, 1.0);
+        gl_FragDepth = clip_s.z / clip_s.w;
+
+        vec3 star_tint = u_marble_quat.yzw;
+        float core = 1.0 - smoothstep(-0.18, 0.04, d_star);
+        float rim  = 1.0 - smoothstep(0.0, 0.14, abs(d_star));
+        vec3 star_hdr = mix(star_tint * 4.2, vec3(1.0, 0.98, 0.92) * 6.5, core * 0.75) * max(core, rim * 0.85);
+        out_hdr = vec4(star_hdr, 1.0);
+        return;
+    }
+
+    if (is_shard) {
+        /*
+         * Shatter Faceted Blue Glass Crystal Shard (18:44 backlog item 4):
+         * Ray-convex-polyhedron intersection in quaternion-rotated shard space
+         */
+        vec3 L = normalize(u_light_dir_speed.xyz);
+        vec3 ro_l = quat_rotate_inv(u_marble_quat, (ro - center) / radius);
+        vec3 rd_l = quat_rotate_inv(u_marble_quat, rd);
+
+        const vec3 planes[6] = vec3[6](
+            normalize(vec3( 0.85,  0.35,  0.40)),
+            normalize(vec3(-0.85,  0.35,  0.40)),
+            normalize(vec3( 0.00, -0.92,  0.38)),
+            normalize(vec3( 0.45,  0.45, -0.77)),
+            normalize(vec3(-0.45,  0.45, -0.77)),
+            normalize(vec3( 0.00, -0.35, -0.93))
+        );
+        const float dists[6] = float[6](0.58, 0.58, 0.55, 0.62, 0.62, 0.54);
+
+        float t0 = 0.0;
+        float t1 = 100.0;
+        vec3 n_enter = vec3(0.0, 0.0, 1.0);
+        for (int i = 0; i < 6; ++i) {
+            float numer = dists[i] - dot(planes[i], ro_l);
+            float denom = dot(planes[i], rd_l);
+            if (abs(denom) < 0.0001) {
+                if (numer < 0.0) discard;
+            } else {
+                float t = numer / denom;
+                if (denom < 0.0) {
+                    if (t > t0) {
+                        t0 = t;
+                        n_enter = planes[i];
+                    }
+                } else {
+                    if (t < t1) t1 = t;
+                }
+            }
+        }
+        if (t0 >= t1 || t1 <= 0.0) discard;
+
+        vec3 hit_local = ro_l + rd_l * t0;
+        vec3 hit_world = center + quat_rotate(u_marble_quat, hit_local) * radius;
+        vec3 N_w = normalize(quat_rotate(u_marble_quat, n_enter));
+        vec3 V = -rd;
+
+        vec4 clip_sh = u_view_proj * vec4(hit_world, 1.0);
+        gl_FragDepth = clip_sh.z / clip_sh.w;
+
+        /* Edge proximity glow on crystal fracture seams */
+        float min_edge_d = 1.0;
+        for (int i = 0; i < 6; ++i) {
+            float d_p = abs(dists[i] - dot(planes[i], hit_local));
+            if (d_p > 0.002) min_edge_d = min(min_edge_d, d_p);
+        }
+        float edge_glow = 1.0 - smoothstep(0.02, 0.14, min_edge_d);
+
+        float NdotV = clamp(dot(N_w, V), 0.0, 1.0);
+        float F_sh = 0.08 + 0.92 * pow(1.0 - NdotV, 4.0);
+        vec3 H = normalize(V + L);
+        float spec = pow(max(dot(N_w, H), 0.0), 140.0) * 5.5;
+        vec3 shard_col = vec3(0.04, 0.28, 1.0) * (0.65 + 0.85 * max(dot(N_w, L), 0.0)) +
+                         vec3(0.20, 0.78, 1.0) * (edge_glow * 3.8 + F_sh * 1.4) +
+                         vec3(0.95, 0.98, 1.0) * spec;
+        out_hdr = vec4(shard_col, 1.0);
+        return;
+    }
 
     vec3 oc = ro - center;
     float b = dot(oc, rd);
@@ -119,118 +197,128 @@ void main() {
     vec4 clip = u_view_proj * vec4(hit_pos, 1.0);
     gl_FragDepth = clip.z / clip.w;
 
-    /* 1. Crown-Glass Fresnel & Chromatic Dispersion */
+    float floor_z = center.z - radius;
+    /* Default floor color under sphere on the yellow/amber deck (16..25, 0..8) or active surface */
+    vec3 floor_seg_col = vec3(0.84, 0.42, 0.06);
+
+    if (is_steelie) {
+        /*
+         * Black Steelie (space.py lines 144-147):
+         * base = (.03, .03, .035), roughness = .07, metallic = 1.0
+         * Reflects the glowing yellow Tron grid lines on its bottom hemisphere
+         */
+        vec3 R_out = reflect(-V, N);
+        float NdotV = clamp(dot(N, V), 0.0, 1.0);
+        vec3 F0 = vec3(0.045, 0.045, 0.052);
+        vec3 F = F0 + (vec3(0.38) - F0) * pow(1.0 - NdotV, 4.0);
+
+        vec3 refl_col = eval_space_env(R_out, L);
+        if (R_out.z < -0.05) {
+            float t_fl = (floor_z - hit_pos.z) / R_out.z;
+            if (t_fl > 0.0 && t_fl < radius * 6.0) {
+                vec2 fp = hit_pos.xy + R_out.xy * t_fl;
+                vec3 fl_c = eval_tron_floor(fp, floor_seg_col);
+                float fade = exp(-t_fl * 0.45);
+                refl_col = mix(refl_col, fl_c, fade);
+            }
+        }
+
+        vec3 H = normalize(V + L);
+        float NdotH = max(dot(N, H), 0.0);
+        float NdotL = max(dot(N, L), 0.0);
+        float spec = pow(NdotH, 96.0) * 1.85 * NdotL;
+        vec3 base_diff = vec3(0.012, 0.014, 0.020) * (0.3 + 0.7 * NdotL);
+        vec3 rim_light = mix(floor_seg_col, vec3(1.0, 0.25, 0.48), 0.35) * pow(1.0 - NdotV, 5.2) * 0.68;
+
+        out_hdr = vec4(base_diff + refl_col * F + vec3(0.92, 0.94, 1.0) * spec + rim_light, 1.0);
+        return;
+    }
+
+    /*
+     * Hero Blue Glass Marble with Double-Helix Glowing Ribbon Core (space.py lines 131-143):
+     * IOR = 1.50, Volume Absorption color = (.03, .25, .95), density = 2.4
+     * Core ribbon: 2 strands, rr = 0.34 * R * sqrt(sin(t * pi)), q = base + t * 3.4, w = 0.07 * R
+     */
     float NdotV = clamp(dot(N, V), 0.0, 1.0);
-    vec3 F0 = vec3(0.043);
+    vec3 F0 = vec3(0.04);
     vec3 F = F0 + (1.0 - F0) * pow(1.0 - NdotV, 5.0);
 
-    /* 2. True Two-Surface Optical Refraction of the Course Beneath the Marble */
-    vec3 R_in_r = refract(rd, N, 1.0 / 1.505);
-    vec3 R_in_g = refract(rd, N, 1.0 / 1.520);
-    vec3 R_in_b = refract(rd, N, 1.0 / 1.535);
-
+    vec3 R_in = refract(rd, N, 1.0 / 1.50);
     float chord = max(t_far - t_near, 0.01);
-    vec3 exit_pos = hit_pos + R_in_g * chord;
+    vec3 exit_pos = hit_pos + R_in * chord;
     vec3 N_back = normalize((exit_pos - center) / radius);
+    vec3 R_exit = refract(R_in, -N_back, 1.35);
+    if (length(R_exit) < 0.01) R_exit = R_in;
 
-    vec3 R_out_r = refract(R_in_r, -N_back, 1.35);
-    vec3 R_out_g = refract(R_in_g, -N_back, 1.37);
-    vec3 R_out_b = refract(R_in_b, -N_back, 1.39);
-    if (length(R_out_g) < 0.01) R_out_g = R_in_g;
-    if (length(R_out_r) < 0.01) R_out_r = R_in_r;
-    if (length(R_out_b) < 0.01) R_out_b = R_in_b;
+    float t_floor = max(0.05, (floor_z - exit_pos.z) / min(R_exit.z, -0.22));
+    vec2 fp = exit_pos.xy + R_exit.xy * min(t_floor, radius * 4.0);
+    vec3 refracted_floor = eval_tron_floor(fp, floor_seg_col);
 
-    float floor_z = center.z - radius;
-    float t_floor_r = max(0.05, (floor_z - exit_pos.z) / min(R_out_r.z, -0.22));
-    float t_floor_g = max(0.05, (floor_z - exit_pos.z) / min(R_out_g.z, -0.22));
-    float t_floor_b = max(0.05, (floor_z - exit_pos.z) / min(R_out_b.z, -0.22));
+    /* Beer-Lambert Blue Glass Volume Absorption (color = (.03, .25, .95), density = 2.4) */
+    float floor_lum = dot(refracted_floor, vec3(0.28, 0.52, 0.20));
+    vec3 sapphire_refract = mix(refracted_floor * vec3(0.06, 0.26, 1.0),
+                                vec3(0.08, 0.38, 1.0) * floor_lum, 0.78);
+    vec3 glass_bg = sapphire_refract * exp(-0.55 * (chord / (2.0 * radius))) +
+                    vec3(0.02, 0.18, 0.92) * 0.55;
 
-    vec2 fp_r = exit_pos.xy + R_out_r.xy * min(t_floor_r, radius * 4.0);
-    vec2 fp_g = exit_pos.xy + R_out_g.xy * min(t_floor_g, radius * 4.0);
-    vec2 fp_b = exit_pos.xy + R_out_b.xy * min(t_floor_b, radius * 4.0);
-
-    vec3 refracted_bg;
-    refracted_bg.r = eval_refracted_course_floor(fp_r, center.xy, radius, L).r;
-    refracted_bg.g = eval_refracted_course_floor(fp_g, center.xy, radius, L).g;
-    refracted_bg.b = eval_refracted_course_floor(fp_b, center.xy, radius, L).b;
-
-    /* Optical Beer-Lambert clear crystal glass tint (slight aquamarine-emerald edge absorption) */
-    float path_len = chord / (2.0 * radius);
-    vec3 glass_transmittance = exp(-vec3(0.42, 0.14, 0.08) * path_len * 1.35);
-    refracted_bg *= glass_transmittance;
-
-    /* 3. High-Contrast 3D Rolling Cat's-Eye Venetian Ribbon Core (Quaternion-Driven) */
-    vec3 ribbon_color = vec3(0.0);
-    float ribbon_opacity = 0.0;
-    const int STEPS = 10;
+    /* Ray-march the 2-strand Double-Helix Ribbon Core inside the sphere (space.py lines 135-143) */
+    vec3 ribbon_accum = vec3(0.0);
+    float ribbon_alpha = 0.0;
+    const int STEPS = 14;
     for (int i = 0; i < STEPS; ++i) {
         float frac_t = (float(i) + 0.5) / float(STEPS);
-        vec3 sample_world = hit_pos + R_in_g * (frac_t * chord);
+        vec3 sample_world = hit_pos + R_in * (frac_t * chord);
         vec3 local_p = (sample_world - center) / radius;
-        float r_local = length(local_p);
-
-        /* Keep outer 32% of sphere 100% crystal-clear glass so refraction & rotation read unmistakably */
-        if (r_local > 0.70) continue;
+        if (length(local_p) > 0.72) continue;
 
         vec3 m = quat_rotate_inv(u_marble_quat, local_p);
+        /* Map m.z in [-0.65, +0.65] -> t in [0, 1] (space.py line 139: z = (t - 0.5) * R * 1.3) */
+        float t_rib = m.z / 1.3 + 0.5;
+        if (t_rib > 0.02 && t_rib < 0.98) {
+            float rr = 0.34 * sqrt(max(0.0, sin(t_rib * PI)));
+            for (int j = 0; j < 2; ++j) {
+                float q_ang = float(j) * PI + t_rib * 3.4;
+                vec2 h_center = vec2(rr * cos(q_ang), rr * sin(q_ang));
+                vec2 tangent  = vec2(-sin(q_ang), cos(q_ang));
+                vec2 normal2d = vec2(cos(q_ang), sin(q_ang));
+                vec2 delta    = m.xy - h_center;
 
-        /* Twisted 3-blade Venetian Cat's-Eye core */
-        float twist = m.z * 4.6;
-        float cs = cos(twist);
-        float sn = sin(twist);
-        vec2 rxy = vec2(m.x * cs - m.y * sn, m.x * sn + m.y * cs);
-
-        /* Blade 1: Cobalt-Sapphire & Gold-Leaf Ribbon */
-        float blade1_d = abs(rxy.y - 0.10 * sin(m.z * 5.0));
-        float blade1_w = smoothstep(0.68, 0.10, r_local) * 0.13;
-        float blade1 = 1.0 - smoothstep(blade1_w * 0.35, blade1_w, blade1_d);
-
-        /* Blade 2: Orthogonal Crimson-Gold & Ivory Ribbon (makes 3D rolling unmistakable!) */
-        float blade2_d = abs(rxy.x + 0.10 * cos(m.z * 5.0));
-        float blade2_w = smoothstep(0.64, 0.08, r_local) * 0.11;
-        float blade2 = (1.0 - smoothstep(blade2_w * 0.35, blade2_w, blade2_d)) * step(abs(rxy.y), 0.38);
-
-        if (blade1 > 0.01 || blade2 > 0.01) {
-            vec3 b_norm = normalize(vec3(
-                blade2 * sign(rxy.x) * cs - blade1 * sign(rxy.y) * sn,
-                blade2 * sign(rxy.x) * sn + blade1 * sign(rxy.y) * cs,
-                0.35
-            ));
-            float b_lit = 0.35 + 0.65 * abs(dot(b_norm, L));
-            float b_spec = pow(max(dot(reflect(-L, b_norm), V), 0.0), 24.0);
-
-            /* Gold-leaf edge trim along the ribbon blades */
-            float gold_edge1 = smoothstep(0.45, 0.72, abs(rxy.x) / max(0.01, sqrt(max(0.0, 0.48 - m.z * m.z))));
-            vec3 c1 = mix(vec3(0.04, 0.32, 0.88), vec3(0.96, 0.76, 0.28), gold_edge1);
-            vec3 c2 = mix(vec3(0.86, 0.18, 0.14), vec3(0.98, 0.88, 0.62), smoothstep(0.25, 0.50, abs(m.z)));
-
-            vec3 step_col = (c1 * blade1 + c2 * blade2) * b_lit + vec3(1.25, 0.98, 0.55) * b_spec * 0.85;
-            float step_alpha = clamp((blade1 + blade2) * 0.38, 0.0, 0.85);
-
-            ribbon_color += step_col * step_alpha * (1.0 - ribbon_opacity);
-            ribbon_opacity += step_alpha * (1.0 - ribbon_opacity);
+                float along_w = abs(dot(delta, tangent));
+                float thick_d = abs(dot(delta, normal2d));
+                /* Ribbon width w = 0.07 * R, thickness = 0.028 * R */
+                float hit_rib = (1.0 - smoothstep(0.055, 0.095, along_w)) *
+                                (1.0 - smoothstep(0.018, 0.048, thick_d));
+                if (hit_rib > 0.01) {
+                    vec3 rib_col = vec3(0.22, 0.68, 1.0) * 3.4;
+                    float step_a = hit_rib * 0.45;
+                    ribbon_accum += rib_col * step_a * (1.0 - ribbon_alpha);
+                    ribbon_alpha += step_a * (1.0 - ribbon_alpha);
+                }
+            }
         }
     }
 
-    /* Internal back-wall focal caustic reflection inside bottom hemisphere of the glass */
-    float internal_caustic = pow(max(dot(-N_back, L), 0.0), 7.0) * (1.0 - NdotV * 0.5) * 0.75;
-    vec3 interior = mix(refracted_bg, ribbon_color / max(ribbon_opacity, 0.001), ribbon_opacity) +
-                    vec3(0.95, 0.84, 0.58) * internal_caustic;
+    vec3 interior = mix(glass_bg, ribbon_accum / max(ribbon_alpha, 0.001), ribbon_alpha) +
+                    ribbon_accum * 0.45;
 
-    /* 4. Exterior Polished Glass Reflections & Dual-Lobe Sun Specular */
+    /* Exterior Glass Reflections & Crisp Sun Highlight */
     vec3 R_out = reflect(-V, N);
-    vec3 env_refl = eval_courtyard_env(R_out, 0.015);
+    vec3 env_refl = eval_space_env(R_out, L);
+    if (R_out.z < -0.05) {
+        float t_fl = (floor_z - hit_pos.z) / R_out.z;
+        if (t_fl > 0.0 && t_fl < radius * 5.0) {
+            vec2 fp_r = hit_pos.xy + R_out.xy * t_fl;
+            env_refl = mix(env_refl, eval_tron_floor(fp_r, floor_seg_col), exp(-t_fl * 0.4));
+        }
+    }
+
     vec3 H = normalize(V + L);
     float NdotH = max(dot(N, H), 0.0);
-    float sun_spec = pow(NdotH, 320.0) * 8.5 + pow(NdotH, 48.0) * 0.45;
-
-    /* Secondary internal back-surface reflection highlight */
-    vec3 R_back = reflect(R_in_g, -N_back);
-    float back_spec = pow(max(dot(R_back, L), 0.0), 64.0) * 1.15 * (1.0 - ribbon_opacity);
+    float spec_coat = pow(NdotH, 280.0) * 6.5 + pow(NdotH, 42.0) * 0.35;
 
     vec3 final_hdr = interior * (1.0 - F) + env_refl * F +
-                     vec3(1.0, 0.97, 0.90) * sun_spec +
-                     vec3(0.85, 0.92, 1.00) * back_spec;
+                     vec3(0.95, 0.98, 1.0) * spec_coat +
+                     vec3(0.15, 0.55, 1.0) * pow(1.0 - NdotV, 3.8) * 0.75;
 
     out_hdr = vec4(final_hdr, 1.0);
 }
