@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+typedef struct NativeCourseAsset NativeCourseAsset;
+
 typedef struct Vec3 {
     float x;
     float y;
@@ -154,6 +156,8 @@ typedef struct NativeLevel {
     size_t hazard_count;
     const NativeWaveRampSpec *wave_ramps;
     size_t wave_ramp_count;
+    /* NULL keeps the legacy CourseSurface path during staged migration. */
+    const NativeCourseAsset *course;
 } NativeLevel;
 
 typedef enum GameMode {

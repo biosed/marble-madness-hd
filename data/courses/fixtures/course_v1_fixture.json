@@ -1,0 +1,205 @@
+{
+  "anchors": [
+    {
+      "flags": 0,
+      "id": 1001,
+      "kind": 1,
+      "params": [128, 0, 0, 0],
+      "patch_id": 10,
+      "position_q": [32, 32, 8],
+      "region_id": 1,
+      "source_type": 4096,
+      "yaw_turn_q": 0
+    },
+    {
+      "flags": 0,
+      "id": 1002,
+      "kind": 8,
+      "params": [128, 0, 0, 0],
+      "patch_id": 10,
+      "position_q": [224, 160, 24],
+      "region_id": 5,
+      "source_type": 4097,
+      "yaw_turn_q": 16384
+    },
+    {
+      "flags": 1,
+      "id": 1003,
+      "kind": 5,
+      "params": [96, 1600, 0, 0],
+      "patch_id": 10,
+      "position_q": [32, 160, 0],
+      "region_id": 1,
+      "source_type": 66,
+      "yaw_turn_q": 32768
+    },
+    {
+      "flags": 2,
+      "id": 1004,
+      "kind": 0,
+      "params": [7, 11, 13, 17],
+      "patch_id": 20,
+      "position_q": [96, 96, 512],
+      "region_id": 4,
+      "source_type": 254,
+      "yaw_turn_q": 49152
+    }
+  ],
+  "bounds_q": [-64, -64, -128, 320, 256, 768],
+  "course_id": 1,
+  "feature_flags": 7,
+  "format": "marble-course",
+  "name": "COURSE FORMAT V1 FIXTURE",
+  "patches": [
+    {
+      "cell_rows": [
+        [[1, 1, 3, 3], [1, 1, 7, 3], [1, 1, 1, 0], [0, 0, 0, 0]],
+        [[2, 3, 3, 0], [1, 1, 3, 0], [3, 4, 3, 0], [1, 2, 6, 0]],
+        [[1, 2, 7, 3], [1, 1, 3, 3], [1, 1, 3, 3], [5, 5, 3, 3]]
+      ],
+      "cell_size_q": 64,
+      "columns": 4,
+      "deck_thickness_q": 32,
+      "flags": 0,
+      "height_rows_q": [
+        [0, 0, 16, 32, 32],
+        [0, 16, 32, 48, 48],
+        [0, 0, 16, 32, 32],
+        [0, -16, 0, 16, 16]
+      ],
+      "id": 10,
+      "layer": 0,
+      "origin_q": [0, 0, 0],
+      "rows": 3,
+      "style_id": 1
+    },
+    {
+      "cell_rows": [
+        [[4, 6, 3, 0]],
+        [[4, 6, 7, 0]],
+        [[4, 6, 3, 0]]
+      ],
+      "cell_size_q": 64,
+      "columns": 1,
+      "deck_thickness_q": 64,
+      "flags": 3,
+      "height_rows_q": [
+        [0, 0],
+        [0, 0],
+        [0, 0],
+        [0, 0]
+      ],
+      "id": 20,
+      "layer": 1,
+      "origin_q": [64, 0, 512],
+      "rows": 3,
+      "style_id": 4
+    }
+  ],
+  "q_shift": 8,
+  "route": [
+    {
+      "flags": 1,
+      "patch_id": 10,
+      "position_q": [32, 32, 8],
+      "radius_q": 128,
+      "region_id": 1
+    },
+    {
+      "flags": 4,
+      "patch_id": 20,
+      "position_q": [96, 32, 512],
+      "radius_q": 96,
+      "region_id": 4
+    },
+    {
+      "flags": 4,
+      "patch_id": 20,
+      "position_q": [96, 160, 512],
+      "radius_q": 96,
+      "region_id": 4
+    },
+    {
+      "flags": 2,
+      "patch_id": 10,
+      "position_q": [224, 160, 24],
+      "radius_q": 128,
+      "region_id": 5
+    }
+  ],
+  "schema_major": 1,
+  "schema_minor": 0,
+  "symbol": "fixture",
+  "types": [
+    {
+      "flags": 0,
+      "id": 0,
+      "material_id": 0,
+      "name": "void",
+      "render_style_id": 0,
+      "wall_height_q": 0
+    },
+    {
+      "flags": 3,
+      "id": 1,
+      "material_id": 0,
+      "name": "stone_floor",
+      "render_style_id": 1,
+      "wall_height_q": 0
+    },
+    {
+      "flags": 3,
+      "id": 2,
+      "material_id": 1,
+      "name": "ice_floor",
+      "render_style_id": 2,
+      "wall_height_q": 0
+    },
+    {
+      "flags": 7,
+      "id": 3,
+      "material_id": 4,
+      "name": "acid_top",
+      "render_style_id": 3,
+      "wall_height_q": 0
+    },
+    {
+      "flags": 99,
+      "id": 4,
+      "material_id": 3,
+      "name": "metal_wall",
+      "render_style_id": 4,
+      "wall_height_q": 256
+    },
+    {
+      "flags": 11,
+      "id": 5,
+      "material_id": 5,
+      "name": "goal_floor",
+      "render_style_id": 5,
+      "wall_height_q": 0
+    },
+    {
+      "flags": 3,
+      "id": 6,
+      "material_id": 3,
+      "name": "bridge_floor",
+      "render_style_id": 4,
+      "wall_height_q": 0
+    }
+  ],
+  "walls": [
+    {
+      "bottom_q": [32, 48],
+      "flags": 3,
+      "id": 3001,
+      "p0_q": [128, 64],
+      "p1_q": [192, 64],
+      "patch_id": 10,
+      "region_id": 3,
+      "top_q": [288, 304],
+      "type_id": 4,
+      "winding": 0
+    }
+  ]
+}

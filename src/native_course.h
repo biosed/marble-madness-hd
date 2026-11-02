@@ -1,0 +1,393 @@
+#ifndef MARBLE_NATIVE_COURSE_H
+#define MARBLE_NATIVE_COURSE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/*
+ * Immutable arcade-course format, version 1.0.
+ *
+ * Source geometry uses signed Q24.8 world coordinates.  Runtime sampling
+ * converts those integers to doubles/floats, but never mutates or owns the
+ * arrays referenced by NativeCourseAsset.
+ */
+enum {
+    /* Integer spelling of ASCII "MCRS"; generated C uses this exact value. */
+    NATIVE_COURSE_MAGIC = 0x4d435253,
+    NATIVE_COURSE_VERSION_MAJOR = 1,
+    NATIVE_COURSE_VERSION_MINOR = 0,
+    NATIVE_COURSE_Q_SHIFT = 8,
+    NATIVE_COURSE_Q_ONE = 1 << NATIVE_COURSE_Q_SHIFT,
+    NATIVE_COURSE_V1_CELL_SIZE_Q = 64,
+    NATIVE_COURSE_MIN_UNDERPASS_CLEARANCE_Q = 384,
+    NATIVE_COURSE_MAX_PATCHES = 64,
+    NATIVE_COURSE_MAX_PATCH_DIMENSION = 512,
+    NATIVE_COURSE_MAX_CELLS = 262144,
+    NATIVE_COURSE_MAX_ANCHORS = 512,
+};
+
+#define NATIVE_COURSE_INVALID_ID UINT32_MAX
+
+typedef enum NativeCourseId {
+    NATIVE_COURSE_ID_PRACTICE = 1,
+    NATIVE_COURSE_ID_BEGINNER = 2,
+    NATIVE_COURSE_ID_INTERMEDIATE = 3,
+    NATIVE_COURSE_ID_AERIAL = 4,
+    NATIVE_COURSE_ID_SILLY = 5,
+    NATIVE_COURSE_ID_ULTIMATE = 6,
+} NativeCourseId;
+
+typedef enum NativeCourseFeature {
+    NATIVE_COURSE_FEATURE_LAYERED_PATCHES = UINT32_C(1) << 0,
+    NATIVE_COURSE_FEATURE_EXPLICIT_WALLS  = UINT32_C(1) << 1,
+    NATIVE_COURSE_FEATURE_SOLID_UNDERSIDE = UINT32_C(1) << 2,
+} NativeCourseFeature;
+
+#define NATIVE_COURSE_SUPPORTED_FEATURES                                 \
+    (NATIVE_COURSE_FEATURE_LAYERED_PATCHES |                              \
+     NATIVE_COURSE_FEATURE_EXPLICIT_WALLS |                               \
+     NATIVE_COURSE_FEATURE_SOLID_UNDERSIDE)
+
+typedef enum NativeCourseTypeFlag {
+    NATIVE_COURSE_TYPE_RENDER_TOP     = UINT32_C(1) << 0,
+    NATIVE_COURSE_TYPE_TOP_COLLISION  = UINT32_C(1) << 1,
+    NATIVE_COURSE_TYPE_LETHAL_ACID    = UINT32_C(1) << 2,
+    NATIVE_COURSE_TYPE_GOAL           = UINT32_C(1) << 3,
+    NATIVE_COURSE_TYPE_FALL_RESET     = UINT32_C(1) << 4,
+    NATIVE_COURSE_TYPE_WALL_COLUMN    = UINT32_C(1) << 5,
+    NATIVE_COURSE_TYPE_WALL_COLLISION = UINT32_C(1) << 6,
+} NativeCourseTypeFlag;
+
+#define NATIVE_COURSE_TYPE_FLAG_MASK                                     \
+    (NATIVE_COURSE_TYPE_RENDER_TOP | NATIVE_COURSE_TYPE_TOP_COLLISION |   \
+     NATIVE_COURSE_TYPE_LETHAL_ACID | NATIVE_COURSE_TYPE_GOAL |          \
+     NATIVE_COURSE_TYPE_FALL_RESET | NATIVE_COURSE_TYPE_WALL_COLUMN |    \
+     NATIVE_COURSE_TYPE_WALL_COLLISION)
+
+typedef enum NativeCourseCellFlag {
+    NATIVE_COURSE_CELL_CHECKPOINT_SAFE = UINT16_C(1) << 0,
+    NATIVE_COURSE_CELL_RESPAWN_SAFE    = UINT16_C(1) << 1,
+    NATIVE_COURSE_CELL_RAIL_WEST       = UINT16_C(1) << 2,
+    NATIVE_COURSE_CELL_RAIL_EAST       = UINT16_C(1) << 3,
+    NATIVE_COURSE_CELL_RAIL_SOUTH      = UINT16_C(1) << 4,
+    NATIVE_COURSE_CELL_RAIL_NORTH      = UINT16_C(1) << 5,
+    NATIVE_COURSE_CELL_ONE_WAY         = UINT16_C(1) << 6,
+} NativeCourseCellFlag;
+
+#define NATIVE_COURSE_CELL_FLAG_MASK                                     \
+    (NATIVE_COURSE_CELL_CHECKPOINT_SAFE |                                 \
+     NATIVE_COURSE_CELL_RESPAWN_SAFE | NATIVE_COURSE_CELL_RAIL_WEST |    \
+     NATIVE_COURSE_CELL_RAIL_EAST | NATIVE_COURSE_CELL_RAIL_SOUTH |      \
+     NATIVE_COURSE_CELL_RAIL_NORTH | NATIVE_COURSE_CELL_ONE_WAY)
+
+typedef enum NativeCoursePatchFlag {
+    NATIVE_COURSE_PATCH_SOLID_UNDERSIDE = UINT16_C(1) << 0,
+    NATIVE_COURSE_PATCH_NO_FASCIA       = UINT16_C(1) << 1,
+} NativeCoursePatchFlag;
+
+#define NATIVE_COURSE_PATCH_FLAG_MASK                                    \
+    (NATIVE_COURSE_PATCH_SOLID_UNDERSIDE |                                \
+     NATIVE_COURSE_PATCH_NO_FASCIA)
+
+typedef enum NativeCourseWallFlag {
+    NATIVE_COURSE_WALL_TWO_SIDED = UINT16_C(1) << 0,
+    NATIVE_COURSE_WALL_COLLIDABLE = UINT16_C(1) << 1,
+} NativeCourseWallFlag;
+
+#define NATIVE_COURSE_WALL_FLAG_MASK                                     \
+    (NATIVE_COURSE_WALL_TWO_SIDED | NATIVE_COURSE_WALL_COLLIDABLE)
+
+typedef enum NativeCourseAnchorFlag {
+    NATIVE_COURSE_ANCHOR_ALLOW_VOID = UINT16_C(1) << 0,
+    NATIVE_COURSE_ANCHOR_INACTIVE   = UINT16_C(1) << 1,
+} NativeCourseAnchorFlag;
+
+#define NATIVE_COURSE_ANCHOR_FLAG_MASK                                   \
+    (NATIVE_COURSE_ANCHOR_ALLOW_VOID | NATIVE_COURSE_ANCHOR_INACTIVE)
+
+typedef enum NativeCourseRouteFlag {
+    NATIVE_COURSE_ROUTE_START      = UINT16_C(1) << 0,
+    NATIVE_COURSE_ROUTE_GOAL       = UINT16_C(1) << 1,
+    NATIVE_COURSE_ROUTE_CHECKPOINT = UINT16_C(1) << 2,
+    NATIVE_COURSE_ROUTE_CAMERA_CUT = UINT16_C(1) << 3,
+} NativeCourseRouteFlag;
+
+#define NATIVE_COURSE_ROUTE_FLAG_MASK                                    \
+    (NATIVE_COURSE_ROUTE_START | NATIVE_COURSE_ROUTE_GOAL |               \
+     NATIVE_COURSE_ROUTE_CHECKPOINT | NATIVE_COURSE_ROUTE_CAMERA_CUT)
+
+typedef enum NativeCourseAnchorKind {
+    NATIVE_COURSE_ANCHOR_UNKNOWN = 0,
+    NATIVE_COURSE_ANCHOR_BUMPER,
+    NATIVE_COURSE_ANCHOR_MUNCHER,
+    NATIVE_COURSE_ANCHOR_STEELIE,
+    NATIVE_COURSE_ANCHOR_POPUP,
+    NATIVE_COURSE_ANCHOR_ACID_SOURCE,
+    NATIVE_COURSE_ANCHOR_GATE,
+    NATIVE_COURSE_ANCHOR_HAMMER,
+    NATIVE_COURSE_ANCHOR_MOVING_PART,
+    NATIVE_COURSE_ANCHOR_KIND_COUNT,
+} NativeCourseAnchorKind;
+
+typedef enum NativeCourseFaceKind {
+    NATIVE_COURSE_FACE_TOP = 0,
+    NATIVE_COURSE_FACE_UNDERSIDE,
+    NATIVE_COURSE_FACE_EXPLICIT_WALL,
+    /* Reserved for a later derived deck-edge/fascia iterator. */
+    NATIVE_COURSE_FACE_FASCIA,
+} NativeCourseFaceKind;
+
+typedef enum NativeCourseFaceFlag {
+    NATIVE_COURSE_FACE_COLLIDABLE = UINT32_C(1) << 0,
+    NATIVE_COURSE_FACE_TWO_SIDED  = UINT32_C(1) << 1,
+    NATIVE_COURSE_FACE_LETHAL     = UINT32_C(1) << 2,
+    NATIVE_COURSE_FACE_GOAL       = UINT32_C(1) << 3,
+    NATIVE_COURSE_FACE_CHECKPOINT = UINT32_C(1) << 4,
+} NativeCourseFaceFlag;
+
+typedef struct NativeCourseType {
+    uint16_t id;
+    uint16_t material_id;
+    uint16_t render_style_id;
+    int16_t wall_height_q;
+    uint32_t flags;
+} NativeCourseType;
+
+/*
+ * triangle_mask bits 0 and 1 enable the canonical two triangles.
+ * diagonal 0: 00,10,11 and 00,11,01.
+ * diagonal 1: 00,10,01 and 10,11,01.
+ * Type 0 is canonical VOID and must have triangle_mask == 0.
+ */
+typedef struct NativeCourseCell {
+    uint16_t region_id;
+    uint16_t type_id;
+    uint16_t flags;
+    uint8_t triangle_mask;
+    uint8_t diagonal;
+} NativeCourseCell;
+
+typedef struct NativeCoursePatch {
+    uint32_t id;
+    int16_t layer;
+    uint16_t columns;
+    uint16_t rows;
+    uint16_t cell_size_q;
+    uint16_t deck_thickness_q;
+    uint16_t style_id;
+    uint16_t flags;
+    int32_t origin_x_q;
+    int32_t origin_y_q;
+    int32_t origin_z_q;
+    uint32_t height_offset;
+    uint32_t height_count;
+    uint32_t cell_offset;
+    uint32_t cell_count;
+} NativeCoursePatch;
+
+typedef struct NativeCourseWall {
+    uint32_t id;
+    uint32_t patch_id;
+    uint16_t type_id;
+    uint16_t region_id;
+    uint16_t flags;
+    uint8_t winding;
+    uint8_t reserved;
+    int32_t x0_q;
+    int32_t y0_q;
+    int32_t x1_q;
+    int32_t y1_q;
+    int32_t bottom0_q;
+    int32_t bottom1_q;
+    int32_t top0_q;
+    int32_t top1_q;
+} NativeCourseWall;
+
+typedef struct NativeCourseAnchor {
+    uint32_t id;
+    uint32_t patch_id;
+    uint16_t source_type;
+    uint16_t kind;
+    uint16_t region_id;
+    uint16_t yaw_turn_q;
+    uint16_t flags;
+    uint16_t reserved;
+    int32_t x_q;
+    int32_t y_q;
+    int32_t z_q;
+    int32_t parameters[4];
+} NativeCourseAnchor;
+
+typedef struct NativeCourseRouteNode {
+    uint32_t patch_id;
+    uint16_t region_id;
+    uint16_t radius_q;
+    uint16_t flags;
+    uint16_t reserved;
+    int32_t x_q;
+    int32_t y_q;
+    int32_t z_q;
+} NativeCourseRouteNode;
+
+typedef struct NativeCourseAsset {
+    uint32_t magic;
+    uint16_t version_major;
+    uint16_t version_minor;
+    uint16_t q_shift;
+    uint16_t region_count;
+    uint32_t required_features;
+    uint32_t course_id;
+    uint64_t content_hash;
+    const char *name;
+    size_t name_length;
+    int32_t bounds_min_x_q;
+    int32_t bounds_min_y_q;
+    int32_t bounds_min_z_q;
+    int32_t bounds_max_x_q;
+    int32_t bounds_max_y_q;
+    int32_t bounds_max_z_q;
+
+    const NativeCourseType *types;
+    size_t type_count;
+    const NativeCoursePatch *patches;
+    size_t patch_count;
+    const int16_t *height_deltas_q;
+    size_t height_delta_count;
+    const NativeCourseCell *cells;
+    size_t cell_count;
+    const NativeCourseWall *walls;
+    size_t wall_count;
+    const NativeCourseAnchor *anchors;
+    size_t anchor_count;
+    const NativeCourseRouteNode *route;
+    size_t route_count;
+} NativeCourseAsset;
+
+typedef struct NativeCoursePointQ {
+    int32_t x;
+    int32_t y;
+    int32_t z;
+} NativeCoursePointQ;
+
+typedef struct NativeCourseVec3 {
+    float x;
+    float y;
+    float z;
+} NativeCourseVec3;
+
+typedef struct NativeFaceRef {
+    uint32_t patch_id;
+    /* Patch-local row-major cell index, or stable NativeCourseWall.id. */
+    uint32_t cell_index;
+    uint16_t face_kind;
+    uint16_t subindex;
+} NativeFaceRef;
+
+typedef struct NativeCourseFace {
+    NativeFaceRef ref;
+    NativeCoursePointQ vertices_q[3];
+    uint16_t region_id;
+    uint16_t type_id;
+    uint16_t cell_flags;
+    uint16_t reserved;
+    uint32_t flags;
+} NativeCourseFace;
+
+typedef struct NativeCourseFaceIterator {
+    size_t patch_index;
+    uint32_t cell_index;
+    uint8_t subindex;
+    uint8_t phase;
+    uint16_t reserved;
+    size_t wall_index;
+} NativeCourseFaceIterator;
+
+typedef struct NativeCourseTopSample {
+    NativeFaceRef ref;
+    NativeCourseVec3 position;
+    NativeCourseVec3 normal;
+    double height;
+    uint16_t region_id;
+    uint16_t type_id;
+    uint16_t cell_flags;
+    uint16_t reserved;
+    uint32_t type_flags;
+} NativeCourseTopSample;
+
+/* probe_z is the desired contact-plane Z, not a sphere-center Z. */
+typedef struct NativeCourseSupportQuery {
+    double x;
+    double y;
+    double probe_z;
+    double max_above;
+    double max_below;
+    double preferred_skin;
+    NativeFaceRef preferred;
+    uint32_t forbidden_type_flags;
+} NativeCourseSupportQuery;
+
+typedef enum NativeCourseValidationCode {
+    NATIVE_COURSE_VALID = 0,
+    NATIVE_COURSE_INVALID_NULL,
+    NATIVE_COURSE_INVALID_VERSION,
+    NATIVE_COURSE_INVALID_FEATURES,
+    NATIVE_COURSE_INVALID_BOUNDS,
+    NATIVE_COURSE_INVALID_ARRAY,
+    NATIVE_COURSE_INVALID_TYPE,
+    NATIVE_COURSE_INVALID_PATCH,
+    NATIVE_COURSE_INVALID_HEIGHT,
+    NATIVE_COURSE_INVALID_CELL,
+    NATIVE_COURSE_INVALID_SLOPE,
+    NATIVE_COURSE_INVALID_OVERLAP,
+    NATIVE_COURSE_INVALID_WALL,
+    NATIVE_COURSE_INVALID_ANCHOR,
+    NATIVE_COURSE_INVALID_ROUTE,
+    NATIVE_COURSE_INVALID_GOAL,
+    NATIVE_COURSE_INVALID_HASH,
+} NativeCourseValidationCode;
+
+typedef struct NativeCourseValidationResult {
+    NativeCourseValidationCode code;
+    uint32_t index;
+    uint32_t detail;
+} NativeCourseValidationResult;
+
+double native_course_q_to_double(int32_t value_q);
+float native_course_q_to_float(int32_t value_q);
+bool native_course_double_to_q(double value, int32_t *value_q);
+
+NativeFaceRef native_course_invalid_face_ref(void);
+bool native_course_face_ref_valid(NativeFaceRef ref);
+int native_course_face_ref_compare(NativeFaceRef a, NativeFaceRef b);
+
+/*
+ * Standard semantic FNV-1a-64 (offset basis 14695981039346656037). Integers
+ * are fed least-significant byte first, array
+ * counts are unsigned 64-bit, the name contributes exactly name_length UTF-8
+ * bytes, and arrays are hashed in declared order.  content_hash itself,
+ * pointers, reserved fields, C padding, and terminating name NUL are excluded.
+ */
+uint64_t native_course_content_hash(const NativeCourseAsset *asset);
+bool native_course_validate(const NativeCourseAsset *asset,
+                            NativeCourseValidationResult *result);
+
+void native_course_face_iterator_init(NativeCourseFaceIterator *iterator);
+bool native_course_face_next(const NativeCourseAsset *asset,
+                             NativeCourseFaceIterator *iterator,
+                             NativeCourseFace *face);
+bool native_course_face_from_ref(const NativeCourseAsset *asset,
+                                 NativeFaceRef ref,
+                                 NativeCourseFace *face);
+
+/* Samples an enabled, upward-facing top triangle at world-space X/Y. */
+bool native_course_sample_top(const NativeCourseAsset *asset,
+                              NativeFaceRef ref, double x, double y,
+                              NativeCourseTopSample *sample);
+
+/* Z-aware top support lookup. Full swept-sphere collision is a later stage. */
+bool native_course_find_support(const NativeCourseAsset *asset,
+                                const NativeCourseSupportQuery *query,
+                                NativeCourseTopSample *sample);
+
+#endif

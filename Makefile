@@ -8,16 +8,23 @@ LDLIBS += $(shell pkg-config --libs sdl3) -lm
 BUILD := build
 DIST_ROOT ?= $(CURDIR)/dist/marble-hd-$(shell uname -m)
 DIST_ARCHIVE ?= $(DIST_ROOT).tar.gz
+COURSE_FIXTURE_JSON := data/courses/fixtures/course_v1_fixture.json
+COURSE_GENERATED_DIR := $(BUILD)/generated
+COURSE_FIXTURE_C := $(COURSE_GENERATED_DIR)/native_course_fixture.c
+COURSE_FIXTURE_H := $(COURSE_GENERATED_DIR)/native_course_fixture.h
 NATIVE_OBJECTS := $(BUILD)/native_main.o $(BUILD)/native_game.o $(BUILD)/native_render.o \
 	$(BUILD)/audio.o $(BUILD)/audio_engine.o \
 	$(BUILD)/levels.o $(BUILD)/levels_beginner_intermediate.o \
-	$(BUILD)/levels_aerial_silly.o $(BUILD)/levels_ultimate.o
+	$(BUILD)/levels_aerial_silly.o $(BUILD)/levels_ultimate.o \
+	$(BUILD)/native_course.o
 AUDIO_SMOKE_OBJECTS := $(BUILD)/audio_smoke_test.o $(BUILD)/audio.o \
 	$(BUILD)/audio_engine.o $(BUILD)/native_game.o
 AUDIO_ENGINE_TEST_OBJECTS := $(BUILD)/audio_engine_test.o $(BUILD)/audio_engine.o
 NATIVE_GAME_TEST_OBJECTS := $(BUILD)/native_game_test.o $(BUILD)/native_game.o \
 	$(BUILD)/levels.o $(BUILD)/levels_beginner_intermediate.o \
 	$(BUILD)/levels_aerial_silly.o $(BUILD)/levels_ultimate.o
+NATIVE_COURSE_TEST_OBJECTS := $(BUILD)/native_course_test.o \
+	$(BUILD)/native_course.o $(BUILD)/native_course_fixture.o
 
 .PHONY: all clean check dist dist-core
 
@@ -27,6 +34,9 @@ $(BUILD):
 	mkdir -p $@
 
 $(BUILD)/%.o: src/%.c src/native_game.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/native_course.o: src/native_course.c src/native_course.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/audio_smoke_test.o: tests/audio_smoke.c src/audio.h src/native_game.h | $(BUILD)
@@ -44,6 +54,19 @@ $(BUILD)/audio_engine_test.o: tests/audio_engine_test.c src/audio_engine.h src/a
 $(BUILD)/native_game_test.o: tests/native_game_test.c src/native_game.h src/render_view.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(COURSE_FIXTURE_C) $(COURSE_FIXTURE_H) &: $(COURSE_FIXTURE_JSON) \
+		tools/compile_courses.py src/native_course.h | $(BUILD)
+	PYTHONDONTWRITEBYTECODE=1 python3 tools/compile_courses.py \
+		$(COURSE_FIXTURE_JSON) --out-dir $(COURSE_GENERATED_DIR)
+
+$(BUILD)/native_course_fixture.o: $(COURSE_FIXTURE_C) $(COURSE_FIXTURE_H) \
+		src/native_course.h | $(BUILD)
+	$(CC) $(CPPFLAGS) -I$(COURSE_GENERATED_DIR) $(CFLAGS) -c $(COURSE_FIXTURE_C) -o $@
+
+$(BUILD)/native_course_test.o: tests/native_course_test.c src/native_course.h \
+		$(COURSE_FIXTURE_H) | $(BUILD)
+	$(CC) $(CPPFLAGS) -I$(COURSE_GENERATED_DIR) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/marble-hd: $(NATIVE_OBJECTS) Makefile
 	$(CC) $(LDFLAGS) $(NATIVE_OBJECTS) $(LDLIBS) -o $@
 
@@ -56,12 +79,19 @@ $(BUILD)/audio-engine-test: $(AUDIO_ENGINE_TEST_OBJECTS)
 $(BUILD)/native-game-test: $(NATIVE_GAME_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
+$(BUILD)/native-course-test: $(NATIVE_COURSE_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -lm -o $@
+
 check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
-	$(BUILD)/native-game-test
+	$(BUILD)/native-game-test $(BUILD)/native-course-test
+	PYTHONDONTWRITEBYTECODE=1 python3 tools/compile_courses.py \
+		$(COURSE_FIXTURE_JSON) --out-dir $(COURSE_GENERATED_DIR) --check
+	PYTHONDONTWRITEBYTECODE=1 python3 tests/course_compiler_test.py
 	sh tests/native_smoke.sh ./$(BUILD)/marble-hd
 	SDL_AUDIODRIVER=dummy ./$(BUILD)/audio-smoke
 	./$(BUILD)/audio-engine-test
 	./$(BUILD)/native-game-test
+	./$(BUILD)/native-course-test
 
 dist: CFLAGS := $(filter-out -Werror,$(CFLAGS))
 dist: dist-core

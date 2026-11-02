@@ -40,6 +40,7 @@ static const NativeLevel test_level = {
     0,
     NULL,
     0,
+    NULL,
 };
 
 static const NativeLevel next_test_level = {
@@ -56,6 +57,7 @@ static const NativeLevel next_test_level = {
     0,
     NULL,
     0,
+    NULL,
 };
 
 static const NativeHazardSpec test_muncher = {
@@ -91,6 +93,7 @@ static const NativeLevel muncher_test_level = {
     1,
     NULL,
     0,
+    NULL,
 };
 
 static const NativeHazardSpec acid_test_spec = {
@@ -126,6 +129,7 @@ static const NativeLevel acid_test_level = {
     1,
     NULL,
     0,
+    NULL,
 };
 
 static const CourseSurface popup_test_surface = {
@@ -165,6 +169,7 @@ static const NativeLevel popup_test_level = {
     1,
     NULL,
     0,
+    NULL,
 };
 
 static const CourseSurface wave_test_surface = {
@@ -200,6 +205,7 @@ static const NativeLevel wave_test_level = {
     0,
     &wave_test_spec,
     1,
+    NULL,
 };
 
 static void prepare_playing(NativeGame *game)

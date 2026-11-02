@@ -64,6 +64,7 @@ static const NativeLevel aerial_level = {
     sizeof(aerial_hazards) / sizeof(aerial_hazards[0]),
     NULL,
     0,
+    NULL,
 };
 
 /*
@@ -115,6 +116,7 @@ static const NativeLevel silly_level = {
     0,
     NULL,
     0,
+    NULL,
 };
 
 const NativeLevel *native_aerial_level(void)
