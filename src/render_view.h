@@ -36,6 +36,19 @@ typedef struct RenderView {
     Vec3 shatter_position;
     float finish_time;
     float fall_time;
+
+    bool steelie_active;
+    bool steelie_chasing;
+    bool steelie_grounded;
+    Vec3 previous_steelie_position;
+    Vec3 steelie_position;
+    Vec3 steelie_velocity;
+    Vec3 steelie_angular_velocity;
+    Quaternion previous_steelie_orientation;
+    Quaternion steelie_orientation;
+    float steelie_radius;
+    unsigned steelie_surface;
+
     unsigned current_surface;
     unsigned falls;
     bool grounded;
@@ -70,6 +83,17 @@ static inline RenderView native_game_render_view(const NativeGame *game,
         .shatter_position = game->shatter_position,
         .finish_time = game->finish_time,
         .fall_time = game->fall_time,
+        .steelie_active = game->steelie_active,
+        .steelie_chasing = game->steelie_chasing,
+        .steelie_grounded = game->steelie_grounded,
+        .previous_steelie_position = game->previous_steelie_position,
+        .steelie_position = game->steelie_position,
+        .steelie_velocity = game->steelie_velocity,
+        .steelie_angular_velocity = game->steelie_angular_velocity,
+        .previous_steelie_orientation = game->previous_steelie_orientation,
+        .steelie_orientation = game->steelie_orientation,
+        .steelie_radius = game->steelie_radius,
+        .steelie_surface = game->steelie_surface,
         .current_surface = game->current_surface,
         .falls = game->falls,
         .grounded = game->grounded,

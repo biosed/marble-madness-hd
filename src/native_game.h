@@ -128,14 +128,28 @@ typedef struct NativeGame {
     Vec3 shatter_position;
     float fall_time;
     float finish_time;
+    Vec3 previous_steelie_position;
+    Vec3 steelie_position;
+    Vec3 steelie_velocity;
+    Vec3 steelie_angular_velocity;
+    Quaternion previous_steelie_orientation;
+    Quaternion steelie_orientation;
+    float steelie_radius;
+    float steelie_fall_time;
+    float steelie_wake_time;
     float camera_x;
     float camera_y;
     unsigned current_surface;
+    unsigned steelie_surface;
     unsigned falls;
     uint32_t previous_input;
     NativeGameEvent events[NATIVE_GAME_MAX_EVENTS];
     size_t event_count;
     bool grounded;
+    bool steelie_active;
+    bool steelie_chasing;
+    bool steelie_grounded;
+    bool steelie_touching_player;
 } NativeGame;
 
 const NativeLevel *native_practice_level(void);

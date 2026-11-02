@@ -43,6 +43,12 @@ static void prepare_playing(NativeGame *game)
     game->countdown_time = 0;
 }
 
+static void prepare_practice(NativeGame *game)
+{
+    native_game_init(game, native_practice_level());
+    native_game_start(game);
+}
+
 static bool has_event(const NativeGame *game, NativeGameEventType type,
                       float *strength)
 {
@@ -224,6 +230,278 @@ static void test_dizzy_control_and_decay(void)
           "wobble never drifts a hands-off marble");
 }
 
+static void test_steelie_state_and_chase(void)
+{
+    NativeGame game;
+    NativeGame other;
+    RenderView view;
+    Vec3 spawn;
+    float initial_distance;
+    float final_distance;
+    float maximum_speed = 0;
+    unsigned step;
+
+    puts("Practice steelie state and chase");
+    prepare_practice(&game);
+    spawn = game.steelie_position;
+    CHECK(game.steelie_active && !game.steelie_chasing &&
+              game.steelie_grounded && game.steelie_surface == 2,
+          "Practice initializes an idle grounded steelie on surface 2");
+    CHECK(fabsf(spawn.x - 22.6f) < 0.0001f &&
+              fabsf(spawn.y - 6.2f) < 0.0001f &&
+              fabsf(spawn.z - 10.72f) < 0.0001f,
+          "steelie spawn matches the approved look target (%.2f, %.2f, %.2f)",
+          spawn.x, spawn.y, spawn.z);
+    native_game_init(&other, &test_level);
+    CHECK(!other.steelie_active, "non-Practice levels do not spawn a steelie");
+
+    for (step = 0; step < 120; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.steelie_position.x == spawn.x &&
+              game.steelie_position.y == spawn.y &&
+              game.steelie_position.z == spawn.z,
+          "steelie remains still during the race countdown");
+
+    game.countdown_time = 0;
+    game.marble_position = (Vec3){18.0f, 6.0f, 10.72f};
+    game.previous_marble_position = game.marble_position;
+    game.marble_velocity = (Vec3){0, 0, 0};
+    game.current_surface = 2;
+    game.grounded = true;
+    initial_distance = hypotf(game.marble_position.x - game.steelie_position.x,
+                              game.marble_position.y - game.steelie_position.y);
+    for (step = 0; step < 240; ++step) {
+        float speed;
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+        speed = hypotf(game.steelie_velocity.x, game.steelie_velocity.y);
+        if (speed > maximum_speed) maximum_speed = speed;
+    }
+    final_distance = hypotf(game.marble_position.x - game.steelie_position.x,
+                            game.marble_position.y - game.steelie_position.y);
+    CHECK(game.steelie_chasing, "reaching surface 2 wakes the steelie");
+    CHECK(final_distance < initial_distance,
+          "steelie closes on a stationary player (%.2f to %.2f)",
+          initial_distance, final_distance);
+    CHECK(maximum_speed <= 5.001f,
+          "steelie horizontal speed remains capped (%.3f)", maximum_speed);
+
+    view = native_game_render_view(&game, 0.5f);
+    CHECK(view.steelie_active == game.steelie_active &&
+              view.steelie_chasing == game.steelie_chasing &&
+              view.steelie_position.x == game.steelie_position.x &&
+              view.steelie_velocity.y == game.steelie_velocity.y &&
+              view.steelie_radius == game.steelie_radius &&
+              view.steelie_surface == game.steelie_surface,
+          "RenderView publishes steelie lifecycle and motion fields");
+}
+
+static void test_steelie_collision_and_determinism(void)
+{
+    NativeGame game;
+    NativeGame twin_a;
+    NativeGame twin_b;
+    float before_player_x;
+    float before_steelie_x;
+    float player_delta;
+    float steelie_delta;
+    float separation;
+    unsigned step;
+
+    puts("steelie collision and determinism");
+    prepare_practice(&game);
+    game.countdown_time = 0;
+    game.marble_position = (Vec3){20.0f, 6.0f, 10.72f};
+    game.previous_marble_position = game.marble_position;
+    game.marble_velocity = (Vec3){0, 0, 0};
+    game.current_surface = 2;
+    game.grounded = true;
+    game.steelie_position = (Vec3){21.30f, 6.0f, 10.72f};
+    game.previous_steelie_position = game.steelie_position;
+    game.steelie_velocity = (Vec3){-4.0f, 0, 0};
+    game.steelie_surface = 2;
+    game.steelie_grounded = true;
+    game.steelie_touching_player = false;
+    before_player_x = game.marble_velocity.x;
+    before_steelie_x = game.steelie_velocity.x;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    separation = hypotf(game.marble_position.x - game.steelie_position.x,
+                        game.marble_position.y - game.steelie_position.y);
+    player_delta = fabsf(game.marble_velocity.x - before_player_x);
+    steelie_delta = fabsf(game.steelie_velocity.x - before_steelie_x);
+    CHECK(has_event(&game, GAME_EVENT_BUMPER_HIT, NULL),
+          "steelie contact emits one existing metallic hit cue");
+    CHECK(separation >= game.marble_radius + game.steelie_radius - 0.003f,
+          "sphere collision separates the player and steelie (%.3f)", separation);
+    CHECK(player_delta > steelie_delta,
+          "heavier steelie changes speed less than the player (%.2f vs %.2f)",
+          steelie_delta, player_delta);
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(!has_event(&game, GAME_EVENT_BUMPER_HIT, NULL),
+          "sustained contact does not repeat the hit cue");
+    game.steelie_position.x = game.marble_position.x + 4.0f;
+    game.steelie_velocity = (Vec3){0, 0, 0};
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(!game.steelie_touching_player,
+          "separating the spheres rearms steelie contact");
+    game.steelie_position = (Vec3){game.marble_position.x + 1.30f,
+                                   game.marble_position.y,
+                                   game.marble_position.z};
+    game.steelie_velocity = (Vec3){-4.0f, 0, 0};
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(has_event(&game, GAME_EVENT_BUMPER_HIT, NULL),
+          "a later separated contact emits a new hit cue");
+
+    prepare_practice(&game);
+    game.countdown_time = 0;
+    game.marble_position = (Vec3){20.0f, 6.0f, 10.72f};
+    game.previous_marble_position = game.marble_position;
+    game.marble_velocity = (Vec3){0, 0, 0};
+    game.current_surface = 2;
+    game.grounded = true;
+    game.steelie_position = (Vec3){21.30f, 6.0f, 10.72f};
+    game.previous_steelie_position = game.steelie_position;
+    game.steelie_velocity = (Vec3){0, 0, 0};
+    game.steelie_surface = 2;
+    game.steelie_grounded = true;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(!game.steelie_touching_player &&
+              !has_event(&game, GAME_EVENT_BUMPER_HIT, NULL),
+          "resting overlap does not latch or emit a false hit");
+    game.steelie_position = (Vec3){game.marble_position.x + 1.30f,
+                                   game.marble_position.y,
+                                   game.marble_position.z};
+    game.steelie_velocity = (Vec3){-4.0f, 0, 0};
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(has_event(&game, GAME_EVENT_BUMPER_HIT, NULL),
+          "an inward impulse after resting contact still emits a hit");
+
+    prepare_practice(&game);
+    game.countdown_time = 0;
+    game.marble_position = (Vec3){20.0f, 6.0f, 10.72f};
+    game.previous_marble_position = game.marble_position;
+    game.marble_velocity = (Vec3){20.0f, 0, 0};
+    game.current_surface = 2;
+    game.grounded = true;
+    game.steelie_position = (Vec3){21.30f, 6.0f, 10.72f};
+    game.previous_steelie_position = game.steelie_position;
+    game.steelie_velocity = (Vec3){0, 0, 0};
+    game.steelie_surface = 2;
+    game.steelie_grounded = true;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(hypotf(game.steelie_velocity.x, game.steelie_velocity.y) <= 5.001f,
+          "exported steelie speed stays capped after player impulse");
+
+    prepare_practice(&twin_a);
+    prepare_practice(&twin_b);
+    twin_a.countdown_time = 0;
+    twin_b.countdown_time = 0;
+    twin_a.marble_position = (Vec3){18.0f, 6.0f, 10.72f};
+    twin_b.marble_position = twin_a.marble_position;
+    twin_a.previous_marble_position = twin_a.marble_position;
+    twin_b.previous_marble_position = twin_b.marble_position;
+    twin_a.current_surface = 2;
+    twin_b.current_surface = 2;
+    for (step = 0; step < 500; ++step) {
+        native_game_update_controls(&twin_a, 1.0f / 120.0f,
+                                    (NativeControls){0.2f, -0.1f, 0});
+        native_game_update_controls(&twin_b, 1.0f / 120.0f,
+                                    (NativeControls){0.2f, -0.1f, 0});
+    }
+    CHECK(native_game_state_hash(&twin_a) == native_game_state_hash(&twin_b),
+          "steelie simulation is deterministic for identical inputs");
+}
+
+static void test_steelie_course_and_lifecycle(void)
+{
+    NativeGame game;
+    Vec3 spawn;
+    Vec3 frozen;
+    unsigned step;
+
+    puts("steelie course and lifecycle");
+    prepare_practice(&game);
+    game.countdown_time = 0;
+    spawn = game.steelie_position;
+    for (step = 0; step < 600 && game.steelie_surface < 3; ++step) {
+        game.marble_position = (Vec3){20.5f, 12.0f, 8.22f};
+        game.previous_marble_position = game.marble_position;
+        game.marble_velocity = (Vec3){0, 0, 0};
+        game.current_surface = 3;
+        game.grounded = true;
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.steelie_surface == 3 && game.steelie_grounded,
+          "surface-aware chase traverses onto the adjacent ramp");
+
+    game.marble_position = spawn;
+    game.previous_marble_position = spawn;
+    game.marble_velocity = (Vec3){0, 0, 0};
+    game.current_surface = 2;
+    game.grounded = true;
+    game.steelie_position.z = -15.0f;
+    game.steelie_grounded = false;
+    game.steelie_fall_time = 1.11f;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(game.falls == 0 && game.steelie_position.x == spawn.x &&
+              game.steelie_position.y == spawn.y &&
+              game.steelie_surface == 2,
+          "steelie fall resets independently without charging a player fall");
+    CHECK(game.marble_position.x == spawn.x &&
+              game.marble_position.y == spawn.y &&
+              !has_event(&game, GAME_EVENT_BUMPER_HIT, NULL),
+          "steelie teleport-reset cannot collide on the same tick");
+
+    game.steelie_position.x -= 3.0f;
+    game.marble_position.z = -15.0f;
+    game.grounded = false;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(game.falls == 1 && game.steelie_position.x == spawn.x &&
+              !game.steelie_chasing,
+          "player respawn also resets the steelie and wake state");
+    game.marble_position = game.steelie_position;
+    game.previous_marble_position = game.marble_position;
+    frozen = game.marble_position;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(game.marble_position.x == frozen.x &&
+              game.marble_position.y == frozen.y &&
+              !has_event(&game, GAME_EVENT_BUMPER_HIT, NULL),
+          "respawn cue grants collision grace at the steelie spawn");
+
+    game.countdown_time = 0;
+    game.shatter_time = 0.10f;
+    game.steelie_chasing = true;
+    frozen = game.steelie_position;
+    for (step = 0; step < 6; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.steelie_position.x == frozen.x &&
+              game.steelie_position.y == frozen.y &&
+              game.steelie_position.z == frozen.z,
+          "steelie freezes while the player shatter effect is active");
+
+    game.steelie_position.x -= 2.0f;
+    native_game_start(&game);
+    CHECK(game.steelie_position.x == spawn.x &&
+              game.steelie_position.y == spawn.y &&
+              !game.steelie_chasing,
+          "race restart restores the steelie spawn and wake state");
+}
+
 static void test_render_and_restart(void)
 {
     NativeGame game;
@@ -265,6 +543,9 @@ int main(void)
     test_landing_threshold();
     test_shatter_lifecycle();
     test_dizzy_control_and_decay();
+    test_steelie_state_and_chase();
+    test_steelie_collision_and_determinism();
+    test_steelie_course_and_lifecycle();
     test_render_and_restart();
     if (failures != 0) {
         fprintf(stderr, "%d native game test(s) failed\n", failures);
