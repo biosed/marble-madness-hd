@@ -197,11 +197,12 @@ static int run_headless(const Options *options)
         }
     }
     printf("level=%u name=\"%s\" steps=%u mode=%d position=%.4f,%.4f,%.4f "
-           "time=%.4f falls=%u "
+           "time=%.4f countdown=%.4f go=%.4f falls=%u "
            "state_hash=%016llx\n",
            options->level_index + 1, game.level->name, step, game.mode,
            game.marble_position.x, game.marble_position.y, game.marble_position.z,
-           game.time_remaining, game.falls,
+           game.time_remaining, game.countdown_time,
+           game.race_start_cue_time, game.falls,
            (unsigned long long)native_game_state_hash(&game));
     return 0;
 }

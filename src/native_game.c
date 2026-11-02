@@ -219,6 +219,8 @@ void native_game_start(NativeGame *game)
     game->checkpoint = game->level->spawn;
     game->time_remaining = game->level->time_limit;
     game->elapsed = 0;
+    game->countdown_time = 3.0f;
+    game->race_start_cue_time = 0;
     game->fall_time = 0;
     game->finish_time = 0;
     game->falls = 0;
@@ -455,7 +457,20 @@ void native_game_update_controls(NativeGame *game, float dt,
                ((game->mode == GAME_FINISHED || game->mode == GAME_TIME_UP) && start_pressed)) {
         native_game_start(game);
     } else if (game->mode == GAME_PLAYING) {
-        update_playing(game, dt, controls.move_x, controls.move_y);
+        if (game->countdown_time > 0) {
+            if (game->countdown_time > dt) {
+                game->countdown_time -= dt;
+            } else {
+                game->countdown_time = 0;
+                game->race_start_cue_time = 0.65f;
+            }
+        } else {
+            if (game->race_start_cue_time > 0) {
+                game->race_start_cue_time =
+                    fmaxf(0, game->race_start_cue_time - dt);
+            }
+            update_playing(game, dt, controls.move_x, controls.move_y);
+        }
     }
     game->marble_orientation = quaternion_integrate(
         game->marble_orientation, game->marble_angular_velocity, dt);
@@ -509,6 +524,10 @@ uint64_t native_game_state_hash(const NativeGame *game)
     hash = hash_bytes(hash, &game->marble_orientation,
                       sizeof(game->marble_orientation));
     hash = hash_bytes(hash, &game->time_remaining, sizeof(game->time_remaining));
+    hash = hash_bytes(hash, &game->countdown_time,
+                      sizeof(game->countdown_time));
+    hash = hash_bytes(hash, &game->race_start_cue_time,
+                      sizeof(game->race_start_cue_time));
     hash = hash_bytes(hash, &game->falls, sizeof(game->falls));
     return hash;
 }
