@@ -1453,7 +1453,7 @@ static void render_beat(AeEngine *e)
     advance_song(e, 1.0 + 0.16 * (double)urgency);
 
     /* The title screen keeps the theme, far back. */
-    voice_gain = e->config.music_gain * e->song_trim * (active ? 2.4f + 1.6f * e->intensity : 1.2f) *
+    voice_gain = e->config.music_gain * e->song_trim * (active ? 3.4f + 1.8f * e->intensity : 1.2f) *
                  (1.0f - 0.55f * e->flight);
     for (c = 0; c < SCORE_CHANNELS; ++c) {
         ScoreVoice *v = &e->score_voice[c];
@@ -1468,7 +1468,7 @@ static void render_beat(AeEngine *e)
         }
         for (n = 0; n < BLOCK; ++n) e->reverb_in[2 + c % 4][n] += e->mono[n] * 0.10f;
         if (c == e->song->bass_channel) {
-            for (n = 0; n < BLOCK; ++n) e->bed[AE_CH_LFE][n] += e->mono[n] * 0.20f * e->beat_level;
+            for (n = 0; n < BLOCK; ++n) e->bed[AE_CH_LFE][n] += e->mono[n] * 0.10f * e->beat_level;
         }
         if (c == e->top_channel) {
             /* The top line echoes overhead. */
@@ -1505,13 +1505,13 @@ static void render_beat(AeEngine *e)
         sub_out = sinf(e->sub_phase) * e->sub_env;
         e->sub_env *= sub_decay;
 
-        e->bed[AE_CH_LFE][n] += (kick_out * 0.40f + sub_out * 0.45f) * percussion;
-        e->background[AE_CH_FL][n] += kick_out * 0.05f * percussion;
-        e->background[AE_CH_FR][n] += kick_out * 0.05f * percussion;
-        e->background[AE_CH_SL][n] += (kick_out * 0.12f + snare_out * 0.18f + sub_out * 0.16f) * percussion;
-        e->background[AE_CH_SR][n] += (kick_out * 0.12f + snare_out * 0.18f + sub_out * 0.16f) * percussion;
-        e->background[AE_CH_BL][n] += ((e->hat_side ? hat_out * 0.13f : 0) + sub_out * 0.10f) * percussion;
-        e->background[AE_CH_BR][n] += ((e->hat_side ? 0 : hat_out * 0.13f) + sub_out * 0.10f) * percussion;
+        e->bed[AE_CH_LFE][n] += (kick_out * 0.16f + sub_out * 0.10f) * percussion;
+        e->background[AE_CH_FL][n] += kick_out * 0.02f * percussion;
+        e->background[AE_CH_FR][n] += kick_out * 0.02f * percussion;
+        e->background[AE_CH_SL][n] += (kick_out * 0.05f + snare_out * 0.10f + sub_out * 0.03f) * percussion;
+        e->background[AE_CH_SR][n] += (kick_out * 0.05f + snare_out * 0.10f + sub_out * 0.03f) * percussion;
+        e->background[AE_CH_BL][n] += ((e->hat_side ? hat_out * 0.05f : 0) + sub_out * 0.02f) * percussion;
+        e->background[AE_CH_BR][n] += ((e->hat_side ? 0 : hat_out * 0.05f) + sub_out * 0.02f) * percussion;
         e->reverb_in[2][n] += snare_out * 0.04f * percussion;
         e->reverb_in[3][n] += snare_out * 0.04f * percussion;
     }
