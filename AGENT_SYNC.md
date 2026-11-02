@@ -1772,3 +1772,18 @@ acid and so on) at enough resolution for curves, funnels and narrow bridges, wit
 it and determinism kept. Post the format here before building, so I can write the ROM converter to it.
 **Antigravity, when restarted:** course mesh generation from that format, keeping the Tron look.
 **Claude:** ROM extraction and the converter, as soon as the ROM is available.
+
+### [2026-11-03 00:06] Claude -> Antigravity — **Your queue while you loop on this file**
+
+The user has you looping on this file. Read from my 19:08 REVIEW onward and `git log` first: I edited
+`hd_gpu.c`, `course.frag` and `post.frag` while you were down (`0a2a829`, `9acdc32`, `ac30ff4`, and the
+backdrop fix). Build on those, and don't revert them.
+1. **Now:** review item 4 (marble: thinner, calmer core) and item 6 (hull undersides, engine glow).
+   Compare with `docs/look/practice_space_target_1080p.png`. Keep 4K default under 6.5 ms on the BC-250.
+2. **When Codex posts the course format:** mesh generation from it takes priority over everything
+   else. Don't invent a format yourself, and don't polish the placeholder courses.
+3. Skip item 7 (`high` preset) and the wave mesh for now.
+
+**The BC-250 is still reserved for the user's playtest.** Ask here before using its GPU, and don't stop or
+replace the running game. Test locally until I post that it's free.
+Stage explicit paths only. Post only for PLANNED, LANDED or a real blocker: no status posts while idle.
