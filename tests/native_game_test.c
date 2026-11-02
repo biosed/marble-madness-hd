@@ -1,6 +1,7 @@
 #include "native_game.h"
 #include "render_view.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -68,6 +69,7 @@ static const NativeHazardSpec test_muncher = {
     {0, 0, 0},
     0,
     0,
+    0,
 };
 
 static const NativeLevel muncher_test_level = {
@@ -100,6 +102,7 @@ static const NativeHazardSpec acid_test_spec = {
     {4, 0, 0.03f},
     0.90f,
     0.30f,
+    0,
 };
 
 static const NativeLevel acid_test_level = {
@@ -113,6 +116,43 @@ static const NativeLevel acid_test_level = {
     0.5f,
     60.0f,
     &acid_test_spec,
+    1,
+};
+
+static const CourseSurface popup_test_surface = {
+    18, 33, 24, 41, 4.5f, 0, 0, SURFACE_STONE, {112, 215, 177},
+};
+
+static const NativeHazardSpec popup_test_spec = {
+    HAZARD_POPUP_BUMPER,
+    {21.0f, 37.0f, 3.83f},
+    0,
+    0.65f,
+    0,
+    0,
+    0,
+    0,
+    0.30f,
+    0.60f,
+    0.30f,
+    0,
+    {21.0f, 37.0f, 5.15f},
+    1.50f,
+    0,
+    12.5f,
+};
+
+static const NativeLevel popup_test_level = {
+    "POP-UP TEST",
+    &popup_test_surface,
+    1,
+    NULL,
+    0,
+    {19, 34, 5.22f},
+    {23, 40, 5.22f},
+    0.5f,
+    60.0f,
+    &popup_test_spec,
     1,
 };
 
@@ -1002,6 +1042,222 @@ static void test_acid_ooze(void)
     }
 }
 
+static void test_popup_bumper(void)
+{
+    NativeGame game;
+    NativeGame twin;
+    RenderView view;
+    unsigned step;
+
+    puts("Aerial-style pop-up bumper");
+    native_game_init(&game, &popup_test_level);
+    native_game_start(&game);
+    CHECK(game.hazard_count == 1 && game.hazards[0].active &&
+              game.hazards[0].type == HAZARD_POPUP_BUMPER &&
+              game.hazards[0].surface_index == 0 &&
+              fabsf(game.hazards[0].position.z - 3.83f) < 0.0001f,
+          "the level publishes one retracted pop-up bumper");
+    for (step = 0; step < 60; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_DORMANT &&
+              game.hazards[0].phase_time == 0 &&
+              game.hazards[0].position.z == 3.83f,
+          "the pop-up remains frozen during countdown");
+
+    game.countdown_time = 0;
+    for (step = 0; step < 180; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_WINDUP,
+          "the retracted hold lasts exactly 180 ticks");
+    for (step = 0; step < 18; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_WINDUP &&
+              fabsf(game.hazards[0].position.z - 4.49f) < 0.001f,
+          "the 36-tick rise has a smooth midpoint (%.3f)",
+          game.hazards[0].position.z);
+    for (step = 0; step < 18; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_MOVING &&
+              fabsf(game.hazards[0].position.z - 5.15f) < 0.0001f,
+          "the bumper reaches its exact raised endpoint at tick 36");
+    view = native_game_render_view(&game, 0.5f);
+    CHECK(view.hazards[0].type == HAZARD_POPUP_BUMPER &&
+              view.hazards[0].position.z == game.hazards[0].position.z &&
+              view.hazards[0].effective_radius == popup_test_spec.radius,
+          "RenderView publishes the pop-up transform and radius");
+    for (step = 0; step < 72; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_RECOVER,
+          "the raised hold lasts exactly 72 ticks");
+    for (step = 0; step < 36; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_DORMANT &&
+              fabsf(game.hazards[0].position.z - 3.83f) < 0.0001f,
+          "the full pop-up cycle is exactly 324 ticks");
+
+    native_game_init(&game, &popup_test_level);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    game.marble_position = (Vec3){21.0f, 37.0f, 5.22f};
+    game.previous_marble_position = game.marble_position;
+    game.current_surface = 0;
+    game.grounded = true;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(!has_event(&game, GAME_EVENT_BUMPER_HIT, NULL) &&
+              !game.hazards[0].touching_player,
+          "the retracted sphere cannot contact a supported marble");
+
+    game.hazards[0].phase = HAZARD_MOVING;
+    game.hazards[0].phase_time = 0;
+    game.hazards[0].position = popup_test_spec.path_end;
+    game.hazards[0].previous_position = game.hazards[0].position;
+    game.marble_position = (Vec3){22.30f, 37.0f, 5.22f};
+    game.previous_marble_position = game.marble_position;
+    game.marble_velocity = (Vec3){0, 0, 0};
+    game.current_surface = 0;
+    game.grounded = true;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    {
+        Vec3 offset = {
+            game.marble_position.x - game.hazards[0].position.x,
+            game.marble_position.y - game.hazards[0].position.y,
+            game.marble_position.z - game.hazards[0].position.z,
+        };
+        float distance = sqrtf(offset.x * offset.x + offset.y * offset.y +
+                               offset.z * offset.z);
+        float outgoing = (game.marble_velocity.x * offset.x +
+                          game.marble_velocity.y * offset.y +
+                          game.marble_velocity.z * offset.z) / distance;
+        CHECK(has_event(&game, GAME_EVENT_BUMPER_HIT, NULL) &&
+                  game.hazards[0].touching_player && outgoing >= 6.24f,
+              "raised contact emits once and targets 6.25 outward speed (%.2f)",
+              outgoing);
+    }
+    game.marble_position = (Vec3){22.30f, 37.0f, 5.22f};
+    game.previous_marble_position = game.marble_position;
+    game.marble_velocity = (Vec3){0, 0, 0};
+    game.grounded = true;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(!has_event(&game, GAME_EVENT_BUMPER_HIT, NULL),
+          "sustained overlap does not repeat the bumper cue");
+    game.marble_position = (Vec3){23.0f, 37.0f, 5.22f};
+    game.previous_marble_position = game.marble_position;
+    game.marble_velocity = (Vec3){0, 0, 0};
+    game.grounded = true;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(!game.hazards[0].touching_player,
+          "0.08-unit separation hysteresis rearms the pop-up");
+
+    {
+        NativeHazardSpec coincident_spec = popup_test_spec;
+        NativeLevel coincident_level = popup_test_level;
+        coincident_spec.path_end.z = 5.22f;
+        coincident_level.hazards = &coincident_spec;
+        native_game_init(&game, &coincident_level);
+        native_game_start(&game);
+        game.countdown_time = 0;
+        game.hazards[0].phase = HAZARD_MOVING;
+        game.hazards[0].position = coincident_spec.path_end;
+        game.hazards[0].previous_position = game.hazards[0].position;
+        game.marble_position = coincident_spec.path_end;
+        game.previous_marble_position = game.marble_position;
+        game.marble_velocity = (Vec3){0, 0, 0};
+        game.current_surface = 0;
+        game.grounded = true;
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+        CHECK(isfinite(game.marble_position.z) &&
+                  isfinite(game.marble_velocity.z) &&
+                  game.marble_velocity.z >= 6.24f && !game.grounded,
+              "coincident contact has a deterministic finite upward fallback");
+        CHECK(!has_event(&game, GAME_EVENT_DIZZY, NULL) &&
+                  !has_event(&game, GAME_EVENT_SHATTER, NULL) &&
+                  !has_event(&game, GAME_EVENT_FALL, NULL) &&
+                  !game.player_captured,
+              "the pop-up never directly creates fall, dizzy, shatter or capture");
+    }
+
+    native_game_init(&game, &popup_test_level);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    game.hazards[0].phase = HAZARD_WINDUP;
+    game.hazards[0].phase_time = 0.10f;
+    game.shatter_time = 0.50f;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(game.hazards[0].phase == HAZARD_WINDUP &&
+              game.hazards[0].phase_time == 0.10f,
+          "pop-up motion freezes during the shatter lifecycle");
+    native_game_start(&game);
+    CHECK(game.hazards[0].phase == HAZARD_DORMANT &&
+              !game.hazards[0].touching_player,
+          "race restart restores the retracted lifecycle");
+
+    native_game_init(&game, &popup_test_level);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    twin = game;
+    for (step = 0; step < 700; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+        native_game_update_controls(&twin, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(native_game_state_hash(&game) == native_game_state_hash(&twin),
+          "pop-up cycles remain deterministic across twins");
+    {
+        uint64_t before = native_game_state_hash(&game);
+        game.hazards[0].touching_player = !game.hazards[0].touching_player;
+        CHECK(native_game_state_hash(&game) != before,
+              "state hash includes the pop-up contact latch");
+    }
+    {
+        NativeHazardSpec alternate_spec = popup_test_spec;
+        NativeLevel alternate_level = popup_test_level;
+        alternate_spec.impulse += 1;
+        alternate_level.hazards = &alternate_spec;
+        native_game_init(&game, &popup_test_level);
+        native_game_init(&twin, &alternate_level);
+        CHECK(native_game_state_hash(&game) != native_game_state_hash(&twin),
+              "state hash includes the immutable pop-up impulse");
+    }
+    {
+        NativeHazardSpec malformed_spec = popup_test_spec;
+        NativeLevel malformed_level = popup_test_level;
+        malformed_spec.impulse = INFINITY;
+        malformed_level.hazards = &malformed_spec;
+        native_game_init(&game, &malformed_level);
+        CHECK(!game.hazards[0].active,
+              "a non-finite pop-up spec safely disables the hazard");
+    }
+    {
+        NativeHazardSpec malformed_spec = popup_test_spec;
+        NativeLevel malformed_level = popup_test_level;
+        malformed_spec.home.z = -FLT_MAX;
+        malformed_spec.path_end.z = FLT_MAX;
+        malformed_level.hazards = &malformed_spec;
+        native_game_init(&game, &malformed_level);
+        CHECK(!game.hazards[0].active,
+              "finite endpoints with an overflowing delta disable safely");
+    }
+}
+
 int main(void)
 {
     test_landing_threshold();
@@ -1014,6 +1270,7 @@ int main(void)
     test_time_carry();
     test_marble_muncher();
     test_acid_ooze();
+    test_popup_bumper();
     if (failures != 0) {
         fprintf(stderr, "%d native game test(s) failed\n", failures);
         return 1;

@@ -47,6 +47,7 @@ static const NativeHazardSpec beginner_hazards[] = {
         {0, 0, 0},
         0,
         0,
+        0,
     },
 };
 
@@ -68,6 +69,7 @@ static const NativeHazardSpec intermediate_hazards[] = {
         {21.0f, 22.5f, 10.03f},
         0.90f,
         0.30f,
+        0,
     },
 };
 

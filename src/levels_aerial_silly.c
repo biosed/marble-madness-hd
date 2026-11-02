@@ -26,7 +26,28 @@ static const Bumper aerial_bumpers[] = {
     {18.0f, 3.0f, 0.62f, 11.5f, {245, 88, 117}},
     {20.5f, 20.0f, 0.58f, 10.5f, {255, 215, 82}},
     {4.0f, 36.5f, 0.60f, 12.0f, {130, 244, 211}},
-    {21.0f, 37.0f, 0.65f, 12.5f, {238, 105, 210}},
+};
+
+/* The former static bumper returns as a timed original-style pop-up obstacle. */
+static const NativeHazardSpec aerial_hazards[] = {
+    {
+        HAZARD_POPUP_BUMPER,
+        {21.0f, 37.0f, 3.83f},
+        10,
+        0.65f,
+        0,
+        0,
+        0,
+        0,
+        0.30f,
+        0.60f,
+        0.30f,
+        0,
+        {21.0f, 37.0f, 5.15f},
+        1.50f,
+        0,
+        12.5f,
+    },
 };
 
 static const NativeLevel aerial_level = {
@@ -39,8 +60,8 @@ static const NativeLevel aerial_level = {
     {21.0f, 54.5f, 1.22f},
     1.10f,
     90.0f,
-    NULL,
-    0,
+    aerial_hazards,
+    sizeof(aerial_hazards) / sizeof(aerial_hazards[0]),
 };
 
 /*

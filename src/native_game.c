@@ -277,11 +277,12 @@ static void reset_hazards(NativeGame *game)
         state->surface_index = spec->surface_index;
         state->active = spec->surface_index < game->level->surface_count &&
                         isfinite(spec->home.x) && isfinite(spec->home.y) &&
+                        isfinite(spec->home.z) &&
                         isfinite(spec->radius) && spec->radius > 0 &&
-                        isfinite(spec->capture_duration) &&
-                        spec->capture_duration > 0;
+                        isfinite(spec->capture_duration);
         if (state->active && spec->type == HAZARD_MARBLE_MUNCHER) {
-            state->active = isfinite(spec->activation_radius) &&
+            state->active = spec->capture_duration > 0 &&
+                            isfinite(spec->activation_radius) &&
                             spec->activation_radius > 0 &&
                             isfinite(spec->chase_radius) &&
                             spec->chase_radius > 0 &&
@@ -297,6 +298,8 @@ static void reset_hazards(NativeGame *game)
         } else if (state->active && spec->type == HAZARD_ACID_OOZE) {
             state->active = isfinite(spec->path_end.x) &&
                             isfinite(spec->path_end.y) &&
+                            isfinite(spec->path_end.z) &&
+                            spec->capture_duration > 0 &&
                             isfinite(spec->hold_duration) &&
                             spec->hold_duration > 0 &&
                             isfinite(spec->windup_duration) &&
@@ -307,6 +310,23 @@ static void reset_hazards(NativeGame *game)
                             spec->flight_duration > 0 &&
                             isfinite(spec->recover_duration) &&
                             spec->recover_duration > 0;
+        } else if (state->active && spec->type == HAZARD_POPUP_BUMPER) {
+            state->active = isfinite(spec->path_end.x) &&
+                            isfinite(spec->path_end.y) &&
+                            isfinite(spec->path_end.z) &&
+                            isfinite(spec->path_end.z - spec->home.z) &&
+                            isfinite(spec->hold_duration) &&
+                            spec->hold_duration > 0 &&
+                            isfinite(spec->windup_duration) &&
+                            spec->windup_duration > 0 &&
+                            isfinite(spec->flight_duration) &&
+                            spec->flight_duration > 0 &&
+                            isfinite(spec->recover_duration) &&
+                            spec->recover_duration > 0 &&
+                            isfinite(spec->impulse) && spec->impulse > 0 &&
+                            fabsf(spec->path_end.x - spec->home.x) <= 0.0001f &&
+                            fabsf(spec->path_end.y - spec->home.y) <= 0.0001f &&
+                            spec->path_end.z > spec->home.z;
         } else {
             state->active = false;
         }
@@ -319,30 +339,47 @@ static void reset_hazards(NativeGame *game)
                             state->position.x <= surface->x1 - margin &&
                             state->position.y >= surface->y0 + margin &&
                             state->position.y <= surface->y1 - margin;
-            if (state->active && spec->type == HAZARD_ACID_OOZE) {
+            if (state->active && (spec->type == HAZARD_ACID_OOZE ||
+                                  spec->type == HAZARD_POPUP_BUMPER)) {
                 state->active = spec->path_end.x >= surface->x0 + margin &&
                                 spec->path_end.x <= surface->x1 - margin &&
                                 spec->path_end.y >= surface->y0 + margin &&
                                 spec->path_end.y <= surface->y1 - margin;
             }
+            if (state->active && spec->type == HAZARD_POPUP_BUMPER) {
+                float home_ground = surface_height(
+                    surface, state->position.x, state->position.y);
+                float raised_ground = surface_height(
+                    surface, spec->path_end.x, spec->path_end.y);
+                state->active = state->position.z + spec->radius <=
+                                    home_ground + 0.001f &&
+                                spec->path_end.z - spec->radius >=
+                                    raised_ground - 0.001f;
+            }
             if (state->active) {
-                state->position.z = surface_height(surface, state->position.x,
-                                                   state->position.y) +
-                                    (spec->type == HAZARD_ACID_OOZE
-                                         ? 0.03f
-                                         : spec->radius);
+                if (spec->type == HAZARD_ACID_OOZE) {
+                    state->position.z = surface_height(
+                        surface, state->position.x, state->position.y) + 0.03f;
+                } else if (spec->type == HAZARD_MARBLE_MUNCHER) {
+                    state->position.z = surface_height(
+                        surface, state->position.x, state->position.y) +
+                                        spec->radius;
+                }
             }
         }
         state->previous_position = state->position;
         state->hop_start = state->position;
         state->hop_target = state->position;
-        if (state->active && spec->type == HAZARD_ACID_OOZE) {
+        if (state->active && (spec->type == HAZARD_ACID_OOZE ||
+                              spec->type == HAZARD_POPUP_BUMPER)) {
             const CourseSurface *surface =
                 &game->level->surfaces[state->surface_index];
             state->hop_target = spec->path_end;
-            state->hop_target.z =
-                surface_height(surface, state->hop_target.x,
-                               state->hop_target.y) + 0.03f;
+            if (spec->type == HAZARD_ACID_OOZE) {
+                state->hop_target.z =
+                    surface_height(surface, state->hop_target.x,
+                                   state->hop_target.y) + 0.03f;
+            }
         }
         state->effective_radius = state->active ? spec->radius : 0;
     }
@@ -722,6 +759,123 @@ static bool update_acid_ooze(NativeGame *game, size_t index, float dt)
     return false;
 }
 
+static void update_popup_bumper(NativeGame *game, size_t index, float dt)
+{
+    const float transition_epsilon = 0.00001f;
+    const NativeHazardSpec *spec = &game->level->hazards[index];
+    NativeHazardState *state = &game->hazards[index];
+    float t;
+    float smooth;
+    float dx;
+    float dy;
+    float dz;
+    float distance_squared;
+    float minimum;
+    float rearm_distance;
+    if (!state->active) return;
+
+    switch (state->phase) {
+    case HAZARD_DORMANT:
+        state->position = spec->home;
+        state->phase_time += dt;
+        if (state->phase_time + transition_epsilon >= spec->hold_duration) {
+            state->phase = HAZARD_WINDUP;
+            state->phase_time =
+                fmaxf(0, state->phase_time - spec->hold_duration);
+        }
+        break;
+    case HAZARD_WINDUP:
+        state->phase_time += dt;
+        t = fminf(1, state->phase_time / spec->windup_duration);
+        smooth = t * t * (3 - 2 * t);
+        state->position = vec3_add(
+            spec->home,
+            vec3_scale(vec3_sub(spec->path_end, spec->home), smooth));
+        if (state->phase_time + transition_epsilon >= spec->windup_duration) {
+            state->position = spec->path_end;
+            state->phase = HAZARD_MOVING;
+            state->phase_time =
+                fmaxf(0, state->phase_time - spec->windup_duration);
+        }
+        break;
+    case HAZARD_MOVING:
+        state->position = spec->path_end;
+        state->phase_time += dt;
+        if (state->phase_time + transition_epsilon >= spec->flight_duration) {
+            state->phase = HAZARD_RECOVER;
+            state->phase_time =
+                fmaxf(0, state->phase_time - spec->flight_duration);
+        }
+        break;
+    case HAZARD_RECOVER:
+        state->phase_time += dt;
+        t = fminf(1, state->phase_time / spec->recover_duration);
+        smooth = t * t * (3 - 2 * t);
+        state->position = vec3_add(
+            spec->path_end,
+            vec3_scale(vec3_sub(spec->home, spec->path_end), smooth));
+        if (state->phase_time + transition_epsilon >= spec->recover_duration) {
+            state->position = spec->home;
+            state->phase = HAZARD_DORMANT;
+            state->phase_time =
+                fmaxf(0, state->phase_time - spec->recover_duration);
+        }
+        break;
+    case HAZARD_AIRBORNE:
+    case HAZARD_CAPTURE:
+    case HAZARD_DISSOLVE:
+        break;
+    }
+
+    state->effective_radius = spec->radius;
+    if (state->phase != HAZARD_MOVING) {
+        state->touching_player = false;
+        return;
+    }
+
+    dx = game->marble_position.x - state->position.x;
+    dy = game->marble_position.y - state->position.y;
+    dz = game->marble_position.z - state->position.z;
+    distance_squared = dx * dx + dy * dy + dz * dz;
+    minimum = game->marble_radius + spec->radius;
+    rearm_distance = minimum + 0.08f;
+    if (distance_squared > rearm_distance * rearm_distance) {
+        state->touching_player = false;
+    }
+    if (!game->grounded || game->current_surface != state->surface_index ||
+        distance_squared >= minimum * minimum) {
+        return;
+    }
+
+    {
+        Vec3 normal = {0, 0, 1};
+        float distance = 0;
+        float penetration;
+        float normal_speed;
+        float kick;
+        if (distance_squared > 0.000001f) {
+            distance = sqrtf(distance_squared);
+            normal = (Vec3){dx / distance, dy / distance, dz / distance};
+        }
+        penetration = minimum - distance + 0.002f;
+        game->marble_position = vec3_add(
+            game->marble_position, vec3_scale(normal, penetration));
+        if (!state->touching_player) {
+            normal_speed = vec3_dot(game->marble_velocity, normal);
+            kick = fmaxf(0, spec->impulse * 0.5f - normal_speed);
+            game->marble_velocity = vec3_add(
+                game->marble_velocity, vec3_scale(normal, kick));
+            emit_event(game, GAME_EVENT_BUMPER_HIT, game->marble_position,
+                       normal, kick, state->surface_index,
+                       game->level->surfaces[state->surface_index].material);
+            state->touching_player = true;
+            if (game->marble_velocity.z > 0.45f) {
+                game->grounded = false;
+            }
+        }
+    }
+}
+
 static bool update_hazards(NativeGame *game, float dt)
 {
     size_t i;
@@ -732,6 +886,8 @@ static bool update_hazards(NativeGame *game, float dt)
             captured = update_marble_muncher(game, i, dt);
         } else if (game->hazards[i].type == HAZARD_ACID_OOZE) {
             captured = update_acid_ooze(game, i, dt);
+        } else if (game->hazards[i].type == HAZARD_POPUP_BUMPER) {
+            update_popup_bumper(game, i, dt);
         }
         if (captured) {
             return true;
@@ -1400,6 +1556,8 @@ uint64_t native_game_state_hash(const NativeGame *game)
         hash = hash_bytes(hash, &hazard->surface_index,
                           sizeof(hazard->surface_index));
         hash = hash_bytes(hash, &hazard->active, sizeof(hazard->active));
+        hash = hash_bytes(hash, &hazard->touching_player,
+                          sizeof(hazard->touching_player));
         hash = hash_bytes(hash, &spec->home, sizeof(spec->home));
         hash = hash_bytes(hash, &spec->surface_index,
                           sizeof(spec->surface_index));
@@ -1424,6 +1582,7 @@ uint64_t native_game_state_hash(const NativeGame *game)
                           sizeof(spec->hold_duration));
         hash = hash_bytes(hash, &spec->dissolve_duration,
                           sizeof(spec->dissolve_duration));
+        hash = hash_bytes(hash, &spec->impulse, sizeof(spec->impulse));
     }
     hash = hash_bytes(hash, &game->hazard_capture_time,
                       sizeof(game->hazard_capture_time));

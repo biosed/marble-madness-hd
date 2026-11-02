@@ -224,12 +224,13 @@ static uint32_t autoplay_input(const NativeGame *game)
     for (size_t i = 0; i < game->hazard_count; ++i) {
         const NativeHazardState *hazard = &game->hazards[i];
         const NativeHazardSpec *spec = &game->level->hazards[i];
-        int point_count = hazard->phase == HAZARD_WINDUP ||
-                                  hazard->phase == HAZARD_AIRBORNE ||
-                                  hazard->phase == HAZARD_DISSOLVE ||
-                                  hazard->phase == HAZARD_MOVING
-                              ? 2
-                              : 1;
+        bool popup_bumper = hazard->type == HAZARD_POPUP_BUMPER;
+        int point_count = !popup_bumper &&
+                                  (hazard->phase == HAZARD_WINDUP ||
+                                   hazard->phase == HAZARD_AIRBORNE ||
+                                   hazard->phase == HAZARD_DISSOLVE ||
+                                   hazard->phase == HAZARD_MOVING)
+                              ? 2 : 1;
         if (!hazard->active || hazard->surface_index != surface) continue;
         for (int point = 0; point < point_count; ++point) {
             Vec3 avoid = hazard->position;
@@ -252,11 +253,13 @@ static uint32_t autoplay_input(const NativeGame *game)
             float away_x = game->marble_position.x - avoid.x;
             float away_y = game->marble_position.y - avoid.y;
             float away_distance = hypotf(away_x, away_y);
-            float influence = spec->radius + game->marble_radius + 2.4f;
+            float influence = spec->radius + game->marble_radius +
+                              (popup_bumper ? 1.3f : 2.4f);
             if (away_distance < influence) {
                 float normal_x = 1.0f;
                 float normal_y = 0;
-                float avoidance = (influence - away_distance) * 9.0f;
+                float avoidance = (influence - away_distance) *
+                                  (popup_bumper ? 7.0f : 9.0f);
                 if (away_distance > 0.001f) {
                     normal_x = away_x / away_distance;
                     normal_y = away_y / away_distance;

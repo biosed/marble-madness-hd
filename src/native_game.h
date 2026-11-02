@@ -52,8 +52,9 @@ typedef struct Bumper {
 } Bumper;
 
 typedef enum NativeHazardType {
-    HAZARD_MARBLE_MUNCHER,
-    HAZARD_ACID_OOZE,
+    HAZARD_MARBLE_MUNCHER = 0,
+    HAZARD_ACID_OOZE = 1,
+    HAZARD_POPUP_BUMPER = 2,
 } NativeHazardType;
 
 typedef enum NativeHazardPhase {
@@ -82,6 +83,7 @@ typedef struct NativeHazardSpec {
     Vec3 path_end;
     float hold_duration;
     float dissolve_duration;
+    float impulse;
 } NativeHazardSpec;
 
 typedef struct NativeHazardState {
@@ -96,6 +98,7 @@ typedef struct NativeHazardState {
     float effective_radius;
     unsigned surface_index;
     bool active;
+    bool touching_player;
 } NativeHazardState;
 
 typedef struct NativeLevel {
