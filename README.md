@@ -27,6 +27,11 @@ Controls:
 - R: restart the race
 - Escape: quit
 
+After a successful race, Enter or Space advances to the next course. Unused
+seconds carry forward and the next course's fixed time allowance is added, as
+in the original campaign flow. Selecting a course directly starts it without a
+carry bonus.
+
 The simulation runs at a deterministic 120 Hz independently of rendering.
 
 ## Verification and preview

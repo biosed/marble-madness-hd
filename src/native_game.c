@@ -257,10 +257,11 @@ static void reset_steelie(NativeGame *game)
     game->previous_steelie_position = game->steelie_position;
 }
 
-void native_game_start(NativeGame *game)
+void native_game_start_with_carry(NativeGame *game, float carried_time)
 {
     float ground;
     unsigned surface = 0;
+    if (!isfinite(carried_time) || carried_time < 0) carried_time = 0;
     game->mode = GAME_PLAYING;
     game->marble_position = game->level->spawn;
     game->previous_marble_position = game->marble_position;
@@ -269,7 +270,9 @@ void native_game_start(NativeGame *game)
     game->marble_orientation = (Quaternion){0, 0, 0, 1};
     game->previous_marble_orientation = game->marble_orientation;
     game->checkpoint = game->level->spawn;
-    game->time_remaining = game->level->time_limit;
+    game->time_carried = carried_time;
+    game->time_bonus = fmaxf(0, game->level->time_limit);
+    game->time_remaining = game->time_carried + game->time_bonus;
     game->elapsed = 0;
     game->countdown_time = 3.0f;
     game->race_start_cue_time = 0;
@@ -293,6 +296,11 @@ void native_game_start(NativeGame *game)
     reset_steelie(game);
 }
 
+void native_game_start(NativeGame *game)
+{
+    native_game_start_with_carry(game, 0);
+}
+
 void native_game_init(NativeGame *game, const NativeLevel *level)
 {
     memset(game, 0, sizeof(*game));
@@ -307,6 +315,16 @@ void native_game_init(NativeGame *game, const NativeLevel *level)
     game->camera_x = level->spawn.x;
     game->camera_y = level->spawn.y;
     reset_steelie(game);
+}
+
+bool native_game_advance_level(NativeGame *game, const NativeLevel *next_level)
+{
+    float carried_time;
+    if (game->mode != GAME_FINISHED || next_level == NULL) return false;
+    carried_time = game->time_remaining;
+    native_game_init(game, next_level);
+    native_game_start_with_carry(game, carried_time);
+    return true;
 }
 
 static void respawn(NativeGame *game, bool emit_fall)
@@ -842,7 +860,7 @@ void native_game_update_controls(NativeGame *game, float dt,
         }
     } else if (restart_pressed ||
                ((game->mode == GAME_FINISHED || game->mode == GAME_TIME_UP) && start_pressed)) {
-        native_game_start(game);
+        native_game_start_with_carry(game, game->time_carried);
     } else if (game->shatter_time > 0) {
         game->shatter_time = fmaxf(0, game->shatter_time - dt);
         if (game->mode == GAME_PLAYING) {
@@ -922,6 +940,8 @@ uint64_t native_game_state_hash(const NativeGame *game)
     hash = hash_bytes(hash, &game->marble_orientation,
                       sizeof(game->marble_orientation));
     hash = hash_bytes(hash, &game->time_remaining, sizeof(game->time_remaining));
+    hash = hash_bytes(hash, &game->time_carried, sizeof(game->time_carried));
+    hash = hash_bytes(hash, &game->time_bonus, sizeof(game->time_bonus));
     hash = hash_bytes(hash, &game->countdown_time,
                       sizeof(game->countdown_time));
     hash = hash_bytes(hash, &game->race_start_cue_time,

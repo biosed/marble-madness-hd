@@ -27,6 +27,10 @@ typedef struct RenderView {
     float camera_x;
     float camera_y;
     float time_remaining;
+    float time_carried;
+    float time_bonus;
+    bool has_next_race;
+    float next_time_bonus;
     float elapsed;
     float countdown_time;
     float race_start_cue_time;
@@ -74,6 +78,10 @@ static inline RenderView native_game_render_view(const NativeGame *game,
         .camera_x = game->camera_x,
         .camera_y = game->camera_y,
         .time_remaining = game->time_remaining,
+        .time_carried = game->time_carried,
+        .time_bonus = game->time_bonus,
+        .has_next_race = false,
+        .next_time_bonus = 0,
         .elapsed = game->elapsed,
         .countdown_time = game->countdown_time,
         .race_start_cue_time = game->race_start_cue_time,

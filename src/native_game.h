@@ -119,6 +119,8 @@ typedef struct NativeGame {
     Vec3 checkpoint;
     float marble_radius;
     float time_remaining;
+    float time_carried;
+    float time_bonus;
     float elapsed;
     float countdown_time;
     float race_start_cue_time;
@@ -155,6 +157,8 @@ typedef struct NativeGame {
 const NativeLevel *native_practice_level(void);
 void native_game_init(NativeGame *game, const NativeLevel *level);
 void native_game_start(NativeGame *game);
+void native_game_start_with_carry(NativeGame *game, float carried_time);
+bool native_game_advance_level(NativeGame *game, const NativeLevel *next_level);
 void native_game_update(NativeGame *game, float dt, uint32_t input);
 void native_game_update_controls(NativeGame *game, float dt,
                                  NativeControls controls);

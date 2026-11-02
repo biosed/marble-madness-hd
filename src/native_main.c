@@ -574,6 +574,15 @@ static int run_interactive(const Options *options)
         while (accumulator >= 1.0 / 120.0) {
             NativeControls controls = interactive_controls(input, gamepad,
                                                            mouse_x, mouse_y);
+            bool advance_pressed =
+                (controls.actions & INPUT_START) != 0 &&
+                (game.previous_input & INPUT_START) == 0;
+            if (game.mode == GAME_FINISHED && advance_pressed &&
+                selected_level + 1 < native_level_count()) {
+                ++selected_level;
+                native_game_advance_level(
+                    &game, native_level_by_index(selected_level));
+            }
             native_game_update_controls(&game, 1.0f / 120.0f, controls);
             rumble_for_events(gamepad, &game);
             native_audio_update(audio, &game);
@@ -584,6 +593,11 @@ static int run_interactive(const Options *options)
         {
             RenderView view = native_game_render_view(
                 &game, (float)(accumulator / (1.0 / 120.0)));
+            if (selected_level + 1 < native_level_count()) {
+                view.has_next_race = true;
+                view.next_time_bonus =
+                    native_level_by_index(selected_level + 1)->time_limit;
+            }
             if (!hd_gpu_render_window(window, &view)) {
                 fprintf(stderr, "rendering failed: %s\n", SDL_GetError());
                 goto cleanup;

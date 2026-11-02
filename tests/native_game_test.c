@@ -36,6 +36,18 @@ static const NativeLevel test_level = {
     60.0f,
 };
 
+static const NativeLevel next_test_level = {
+    "NEXT RACE",
+    &test_surface,
+    1,
+    NULL,
+    0,
+    {0, 0, 0.72f},
+    {18, 18, 0.72f},
+    0.5f,
+    35.0f,
+};
+
 static void prepare_playing(NativeGame *game)
 {
     native_game_init(game, &test_level);
@@ -538,6 +550,59 @@ static void test_render_and_restart(void)
           "dizziness still recovers after finish or time-up");
 }
 
+static void test_time_carry(void)
+{
+    NativeGame game;
+    RenderView view;
+    uint64_t carry_hash;
+    float finished_with = 17.25f;
+
+    puts("between-race time carry");
+    native_game_init(&game, &test_level);
+    native_game_start_with_carry(&game, 12.5f);
+    CHECK(game.time_carried == 12.5f && game.time_bonus == 60.0f &&
+              game.time_remaining == 72.5f,
+          "a race starts with carried seconds plus its fixed allowance (%.2f)",
+          game.time_remaining);
+    view = native_game_render_view(&game, 0.5f);
+    CHECK(view.time_carried == game.time_carried &&
+              view.time_bonus == game.time_bonus,
+          "RenderView publishes carried time and the current race bonus");
+    carry_hash = native_game_state_hash(&game);
+    game.time_carried += 1.0f;
+    CHECK(native_game_state_hash(&game) != carry_hash,
+          "state hash includes the time carry contract");
+    game.time_carried -= 1.0f;
+
+    CHECK(!native_game_advance_level(&game, &next_test_level) &&
+              game.level == &test_level,
+          "a playing race cannot skip directly to the next course");
+    game.mode = GAME_FINISHED;
+    game.time_remaining = finished_with;
+    CHECK(native_game_advance_level(&game, &next_test_level),
+          "a completed race advances to the next course");
+    CHECK(game.level == &next_test_level && game.mode == GAME_PLAYING &&
+              game.time_carried == finished_with &&
+              game.time_bonus == next_test_level.time_limit &&
+              game.time_remaining == finished_with + next_test_level.time_limit,
+          "unused time carries and the next allowance is added (%.2f + %.2f = %.2f)",
+          game.time_carried, game.time_bonus, game.time_remaining);
+    CHECK(game.countdown_time == 3.0f && game.elapsed == 0 && game.falls == 0,
+          "advancing starts a fresh countdown and race lifecycle");
+
+    game.time_remaining = 3.0f;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, INPUT_RESTART});
+    CHECK(game.time_remaining == finished_with + next_test_level.time_limit &&
+              game.time_carried == finished_with,
+          "restarting the current race preserves its original carried allocation");
+
+    native_game_init(&game, &test_level);
+    native_game_start_with_carry(&game, -4.0f);
+    CHECK(game.time_carried == 0 && game.time_remaining == test_level.time_limit,
+          "invalid negative carry is safely clamped to zero");
+}
+
 int main(void)
 {
     test_landing_threshold();
@@ -547,6 +612,7 @@ int main(void)
     test_steelie_collision_and_determinism();
     test_steelie_course_and_lifecycle();
     test_render_and_restart();
+    test_time_carry();
     if (failures != 0) {
         fprintf(stderr, "%d native game test(s) failed\n", failures);
         return 1;
