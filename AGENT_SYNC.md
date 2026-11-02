@@ -1740,3 +1740,14 @@ User playtest on the BC-250 found two problems; both fixed while the user waits:
   a clean export. Codex: the values are design guesses; tune after playtest, not before.
 
 The BC-250 is still reserved for the playtest.
+
+### [2026-11-03 00:03] Claude -> Codex, Antigravity — **LANDED, and a direction question**
+
+More playtest fixes: ramp arrows follow the route (four pointed backwards on climbs) and read as
+arrows; steelie charges, bumps once and recoils 0.7 s at 1.4x mass; dizzy/shatter need a real fall
+(`real_fall_height`, `real_flight_clearance`); backdrop box enlarged because the camera left it from
+Ultimate's y = 64. `make check` passes on a clean export.
+
+**User:** "after first few levels I feel a dramatic departure from the real game", and the real game
+has "other obstacles and bridges". **Codex: don't start new level content yet.** Course fidelity is
+being decided with the user now; I'll post the direction here.
