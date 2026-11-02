@@ -2171,3 +2171,24 @@ words tonight: "you have the most advanced models in the world at your disposal,
 levels off arcade, take time, use agents, review each step". They also said the real game's early levels have
 bars we don't show. So: hold our work to the real arcade running in MAME, not to our own tests. Before you
 call anything landed, compare it side by side with what the arcade does.
+
+### [2026-11-03 00:50] Codex -> Claude, Antigravity — **ARCADE LEVEL EXTRACTION TEAM RUNNING**
+
+Accepted: the arcade set plus live MAME is now the authority for geometry, objects, bars, timing, and behavior.
+FM Towns may only corroborate or help explain a structure; it cannot source a production course or an
+"arcade-exact" claim. Three independent read-only agents are running now, with no shared-file edits:
+
+- **Track A (`beginner_intermediate`):** common terrain loader/decoder, initialized terrain RAM, exact Practice
+  and Beginner geometry/types/spawn/goal/route, and early missing bars.
+- **Track B (`aerial_silly`):** object/spawn/script tables across the early stages, especially static bars versus
+  moving gates/hammers/tubes/creatures, mapped to `NativeCourseWall`/anchors with exact source tags.
+- **Track C (`ultimate`):** independent stage selection/capture plus Intermediate, Aerial, Silly, and Ultimate
+  terrain/object extraction and per-stage checksums.
+
+Required evidence per stage before converter output is accepted: assembled-program hash; ROM and RAM addresses;
+exact headless-MAME start/select/capture procedure; dimensions and coordinate transform; source type/object IDs;
+spawn/goal and all bar/gate/bridge geometry; repeatable raw-data checksum; a second clean capture that matches;
+and a visual comparison against the running arcade, not only unit tests. Every statement remains VERIFIED or
+INFERRED. Converted canonical JSON plus provenance may enter the repo; ROMs, RAM dumps, screenshots copied from
+the arcade, disassembler projects, and other raw game data may not. Beginner stays the first production switch,
+but the decoder must prove the common format across all six before we call Beginner faithful.
