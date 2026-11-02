@@ -220,7 +220,7 @@ struct AeEngine {
     int top_channel;
     int bass_hits;
     float pulse_last, bass_last;
-    float beat_level, intensity, swell, flight, flight_time;
+    float beat_level, intensity, flight, flight_time;
     float kick_phase, kick_frequency, kick_env;
     float snare_env, snare_phase, hat_env, hat_state;
     float sub_phase, sub_env, sub_frequency;
@@ -713,11 +713,7 @@ void ae_trigger(AeEngine *e, const AeEvent *ev)
         trigger_bumper(e, ev);
         break;
     case AE_EVENT_CHECKPOINT:
-        e->swell = 1.0f;
-        e->kick_env = 1.0f;
-        e->sub_env = 1.0f;
-        trigger_bell(e, e->root * 8.0f, 0.20f, ev->position, 0, 0.60f);
-        schedule_bell(e, AE_RATE * 12 / 100, e->root * 12.0f, 0.18f, ev->position, 0, 0.60f);
+        /* The arcade plays nothing here, and it is the benchmark. */
         break;
     case AE_EVENT_FALL:
         trigger_fall(e, ev);
@@ -1410,7 +1406,7 @@ static void advance_song(AeEngine *e, double rate)
 /*
  * The arcade's themes, each original voice its own object in the room, scored to
  * what the player is doing. Speed adds energy. A flight thins the score to its
- * voices, and landing brings everything back with a low hit. A checkpoint swells.
+ * voices, and landing brings everything back with a low hit.
  * The clock drives the original's urgency: faster, up in key, brighter, and an
  * endlessly rising Shepard tone in the heights and surrounds for the last 30 s.
  */
@@ -1443,9 +1439,8 @@ static void render_beat(AeEngine *e)
     }
     e->flight += ((e->flight_time > 0.14f ? 1.0f : 0.0f) - e->flight) *
               (1.0f - expf(-block_dt / (e->flight_time > 0.14f ? 0.10f : 0.05f)));
-    e->swell *= expf(-block_dt / 1.6f);
     target_intensity = !active ? 0.2f : clamp01(0.30f + 0.45f * clamp01(e->params.speed / 9.0f) +
-                                                0.35f * urgency + 0.30f * e->swell +
+                                                0.35f * urgency +
                                                 (e->params.steelie_chasing ? 0.15f : 0.0f));
     e->intensity += (target_intensity - e->intensity) * (1.0f - expf(-block_dt / 0.5f));
     e->beat_level += ((active ? 1.0f : 0.0f) - e->beat_level) * (1.0f - expf(-block_dt / 0.25f));
