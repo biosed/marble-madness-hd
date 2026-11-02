@@ -57,6 +57,8 @@ typedef enum AeEventType {
     AE_EVENT_DIZZY,
     AE_EVENT_SHATTER,
     AE_EVENT_TIME_UP,
+    AE_EVENT_STEELIE_WAKE,
+    AE_EVENT_STEELIE_HIT,
 } AeEventType;
 
 typedef struct AeEvent {
@@ -81,6 +83,11 @@ typedef struct AeParams {
     bool playing;
     bool falling;
     bool beat; /* Whether the score's rhythm section plays. */
+    AeVec3 steelie;
+    float steelie_speed;
+    bool steelie_active;
+    bool steelie_chasing;
+    bool steelie_grounded;
 } AeParams;
 
 typedef struct AeConfig {

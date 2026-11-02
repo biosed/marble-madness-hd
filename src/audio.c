@@ -46,6 +46,8 @@ struct NativeAudio {
     float previous_countdown;
     float previous_respawn_cue;
     GameMode previous_mode;
+    bool previous_steelie_chasing;
+    bool previous_steelie_touching;
     bool audio_initialized;
     SDL_AtomicInt read_index;
     SDL_AtomicInt write_index;
@@ -217,6 +219,21 @@ static void push_state_cues(NativeAudio *audio, const NativeGame *game)
     if (game->mode == GAME_TIME_UP && audio->previous_mode != GAME_TIME_UP) {
         push_cue(audio, AE_EVENT_TIME_UP, 1.0f, ahead);
     }
+    if (game->steelie_active && game->steelie_chasing && !audio->previous_steelie_chasing) {
+        push_cue(audio, AE_EVENT_STEELIE_WAKE, 1.0f,
+                 to_listener(game, game->steelie_position, game->marble_position.z));
+    }
+    if (game->steelie_touching_player && !audio->previous_steelie_touching) {
+        Vec3 sv = game->steelie_velocity;
+        Vec3 mv = game->marble_velocity;
+        float rx = sv.x - mv.x;
+        float ry = sv.y - mv.y;
+        float rz = sv.z - mv.z;
+        push_cue(audio, AE_EVENT_STEELIE_HIT, sqrtf(rx * rx + ry * ry + rz * rz),
+                 to_listener(game, game->steelie_position, game->marble_position.z));
+    }
+    audio->previous_steelie_chasing = game->steelie_active && game->steelie_chasing;
+    audio->previous_steelie_touching = game->steelie_touching_player;
     audio->previous_mode = game->mode;
     audio->previous_countdown = game->countdown_time;
     audio->previous_respawn_cue = game->respawn_cue_time;
@@ -269,6 +286,14 @@ void native_audio_update(NativeAudio *audio, const NativeGame *game)
     p->falling = game->mode == GAME_PLAYING && !game->grounded && v.z < -6.0f;
     /* The beat drops on GO and stops at the finish. */
     p->beat = game->mode == GAME_PLAYING && game->countdown_time <= 0;
+    p->steelie_active = game->steelie_active;
+    p->steelie_chasing = game->steelie_chasing;
+    p->steelie_grounded = game->steelie_grounded;
+    if (game->steelie_active) {
+        Vec3 sv = game->steelie_velocity;
+        p->steelie = to_listener(game, game->steelie_position, marble_z);
+        p->steelie_speed = sqrtf(sv.x * sv.x + sv.y * sv.y + sv.z * sv.z);
+    }
     push_message(audio, &message);
     push_state_cues(audio, game);
 

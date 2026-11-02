@@ -212,6 +212,11 @@ struct AeEngine {
     float air_gain;
     Obj air_obj;
 
+    /* The steelie: a heavy metal roll plus a pulse that quickens as it closes in */
+    Svf steelie_low, steelie_ring, steelie_throb;
+    float steelie_roll_gain, steelie_menace_gain, steelie_saw, steelie_pulse;
+    Obj steelie_obj;
+
     /* Goal beacon and bumper hums */
     float beacon_phase[2], beacon_lfo, beacon_gain;
     Obj beacon_obj;
@@ -685,6 +690,43 @@ static void trigger_time_up(AeEngine *e, const AeEvent *ev)
     }
 }
 
+/* The steelie wakes: two dissonant low stabs and a rising whine. */
+static void trigger_steelie_wake(AeEngine *e, const AeEvent *ev)
+{
+    Voice *v = voice_alloc(e);
+    resonator_set(&v->modes[0], 92.0f, 0.5f, 1.0f);
+    resonator_set(&v->modes[1], 131.0f, 0.42f, 0.8f);
+    resonator_set(&v->modes[2], 277.0f, 0.25f, 0.4f);
+    v->mode_count = 3;
+    v->sub_frequency = 58.0f;
+    v->sub_end_frequency = 40.0f;
+    v->sub_env = 0.55f;
+    v->sub_decay = expf(-1.0f / (0.30f * (float)AE_RATE));
+    voice_start(v, 0.42f, 0.40f, ev->position, 40, 2600.0f, 0.1f);
+}
+
+/* Steel on glass: a hard, ringing clank. */
+static void trigger_steelie_hit(AeEngine *e, const AeEvent *ev)
+{
+    static const ModeSpec modes[6] = {
+        {340, 0.22f, 1.0f}, {873, 0.20f, 0.85f}, {1610, 0.16f, 0.7f},
+        {2755, 0.11f, 0.55f}, {4120, 0.07f, 0.4f}, {6230, 0.04f, 0.3f},
+    };
+    float s = clamp01(ev->strength / 14.0f);
+    Voice *v = voice_alloc(e);
+    int i;
+    for (i = 0; i < 6; ++i) {
+        resonator_set(&v->modes[i], modes[i].frequency * (1.0f + 0.015f * next_random(e)),
+                      modes[i].t60, modes[i].amplitude);
+    }
+    v->mode_count = 6;
+    v->sub_frequency = 84.0f;
+    v->sub_end_frequency = 44.0f;
+    v->sub_env = 0.7f;
+    v->sub_decay = expf(-1.0f / (0.12f * (float)AE_RATE));
+    voice_start(v, 0.30f + 0.25f * s, 0.30f, ev->position, 14, 11000.0f, 0.35f);
+}
+
 void ae_trigger(AeEngine *e, const AeEvent *ev)
 {
     switch (ev->type) {
@@ -724,6 +766,12 @@ void ae_trigger(AeEngine *e, const AeEvent *ev)
         break;
     case AE_EVENT_TIME_UP:
         trigger_time_up(e, ev);
+        break;
+    case AE_EVENT_STEELIE_WAKE:
+        trigger_steelie_wake(e, ev);
+        break;
+    case AE_EVENT_STEELIE_HIT:
+        trigger_steelie_hit(e, ev);
         break;
     }
 }
@@ -921,6 +969,58 @@ static void render_air(AeEngine *e)
     }
     obj_target(&e->air_obj, ahead, 1.0f, 0.50f, 0.10f, 40.0f);
     obj_mix(e, &e->air_obj, e->mono);
+}
+
+static void render_steelie(AeEngine *e)
+{
+    const AeParams *p = &e->params;
+    const float dt = 1.0f / (float)AE_RATE;
+    const float dx = p->steelie.right - p->marble.right;
+    const float dy = p->steelie.front - p->marble.front;
+    const float dz = p->steelie.up - p->marble.up;
+    const float distance = sqrtf(dx * dx + dy * dy + dz * dz);
+    const float near = clamp01(1.0f - distance / 24.0f);
+    const bool live = p->playing && p->steelie_active;
+    const float roll_target = live && p->steelie_grounded
+                                  ? 0.55f * powf(clamp01(p->steelie_speed / 10.0f), 0.7f) : 0;
+    const float menace_target = live && p->steelie_chasing ? 0.34f * near * sqrtf(near) : 0;
+    const float roll_start = e->steelie_roll_gain;
+    const float menace_start = e->steelie_menace_gain;
+    const float roll_end = roll_start + (roll_target - roll_start) * 0.06f;
+    const float menace_end = menace_start + (menace_target - menace_start) * 0.04f;
+    /* From a slow stalk to a frantic heartbeat as it closes in. */
+    const float pulse_rate = 1.8f + 8.5f * near;
+    const float pitch = 41.2f * (1.0f + 0.6f * near);
+    float peak = fmaxf(fmaxf(roll_start, roll_end), fmaxf(menace_start, menace_end));
+    int n;
+    e->steelie_roll_gain = roll_end;
+    e->steelie_menace_gain = menace_end;
+    if (peak < 1e-4f) {
+        e->steelie_obj.primed = false;
+        return;
+    }
+    svf_set(&e->steelie_low, 150.0f + 22.0f * p->steelie_speed, 1.4f);
+    svf_set(&e->steelie_ring, 640.0f + 42.0f * p->steelie_speed, 4.0f);
+    svf_set(&e->steelie_throb, 170.0f + 480.0f * near, 2.0f);
+    for (n = 0; n < BLOCK; ++n) {
+        float t = (float)n / (float)BLOCK;
+        float noise = next_random(e);
+        float roll = 0.8f * svf_tick(&e->steelie_low, noise, NULL) +
+                     0.28f * svf_tick(&e->steelie_ring, noise, NULL);
+        float pulse, throb, low = 0;
+        e->steelie_pulse += pulse_rate * dt;
+        if (e->steelie_pulse >= 1.0f) e->steelie_pulse -= 1.0f;
+        pulse = 1.0f - e->steelie_pulse;
+        pulse = pulse * pulse * pulse;
+        e->steelie_saw += pitch * dt;
+        if (e->steelie_saw >= 1.0f) e->steelie_saw -= 1.0f;
+        svf_tick(&e->steelie_throb, 2.0f * e->steelie_saw - 1.0f, &low);
+        throb = low * pulse * (menace_start + (menace_end - menace_start) * t);
+        e->mono[n] = roll * (roll_start + (roll_end - roll_start) * t) + throb;
+        e->bed[AE_CH_LFE][n] += throb * 0.45f;
+    }
+    obj_target(&e->steelie_obj, p->steelie, 1.0f, 0.05f, 0.18f, 26.0f);
+    obj_mix(e, &e->steelie_obj, e->mono);
 }
 
 static void render_world_objects(AeEngine *e)
@@ -1403,6 +1503,7 @@ static void render_block(AeEngine *e)
     if (e->has_params) {
         render_rolling(e);
         render_air(e);
+        render_steelie(e);
         render_world_objects(e);
     }
     mix_background(e);

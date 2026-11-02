@@ -309,8 +309,8 @@ static void test_stress(AeLayout layout, const char *name)
     while (chunk < frames) {
         int v;
         size_t take = frames - chunk < 512 ? frames - chunk : 512;
-        for (v = 0; v < 10; ++v) {
-            AeEvent ev = {(AeEventType)(v % 10), {(float)v * 3 - 8, 9, 2}, 10.0f, v % 4};
+        for (v = 0; v < 12; ++v) {
+            AeEvent ev = {(AeEventType)(v % 12), {(float)v * 3 - 8, 9, 2}, 10.0f, v % 4};
             ae_trigger(e, &ev);
         }
         ae_render(e, out + chunk * (size_t)channels, take);
@@ -516,10 +516,60 @@ static void test_race_scores(void)
     CHECK(fabs(ultimate - 240.0 / 168.0) < 0.03, "Ultimate runs at 168 BPM (%.3f s per bar)", ultimate);
 }
 
+static double steelie_energy(AeVec3 at, bool active, bool chasing, double *energy)
+{
+    AeConfig config = dry_config(AE_LAYOUT_7_1);
+    AeEngine *e = ae_create(&config);
+    AeParams p = idle_params();
+    double total = 0;
+    float *out;
+    int c;
+    p.goal = (AeVec3){0, 300, 0};
+    p.marble = (AeVec3){0, 9, 0};
+    p.steelie = at;
+    p.steelie_speed = 9;
+    p.steelie_active = active;
+    p.steelie_chasing = chasing;
+    p.steelie_grounded = true;
+    ae_set_params(e, &p);
+    free(render(e, AE_RATE, 8));
+    out = render(e, AE_RATE * 2, 8);
+    channel_energy(out, AE_RATE * 2, 8, energy);
+    for (c = 0; c < 8; ++c) total += energy[c];
+    free(out);
+    ae_destroy(e);
+    return total;
+}
+
+static void test_steelie(void)
+{
+    double e[8];
+    double off = steelie_energy((AeVec3){-9, -11, 0}, false, false, e);
+    double far = steelie_energy((AeVec3){0, 42, 0}, true, true, e);
+    double close = steelie_energy((AeVec3){-9, -11, 0}, true, true, e);
+    int c, best = 0;
+    puts("steelie");
+    for (c = 0; c < 8; ++c) {
+        if (c != AE_CH_LFE && e[c] > e[best]) best = c;
+    }
+    CHECK(best == AE_CH_BL, "behind-left steelie is heard from the rear left (channel %d)", best);
+    CHECK(close > off + 1.0, "an inactive steelie is silent (%.2f vs %.2f)", off, close);
+    {
+        double near_e = steelie_energy((AeVec3){3, 7, 0}, true, true, e);
+        double throb_lfe = e[AE_CH_LFE];
+        double distant = steelie_energy((AeVec3){3, 28, 0}, true, true, e);
+        CHECK(throb_lfe > e[AE_CH_LFE] * 5.0 + 0.01,
+              "the chase pulse hits the LFE only when close (%.3f vs %.3f)", throb_lfe, e[AE_CH_LFE]);
+        CHECK(near_e > distant * 1.5, "it gets louder as it closes in (%.1f vs %.1f; far %.1f)",
+              near_e, distant, far);
+    }
+}
+
 static void test_cues(void)
 {
     static const struct { AeEventType type; const char *name; } cues[] = {
         {AE_EVENT_DIZZY, "dizzy"}, {AE_EVENT_SHATTER, "shatter"}, {AE_EVENT_TIME_UP, "time up"},
+        {AE_EVENT_STEELIE_WAKE, "steelie wake"}, {AE_EVENT_STEELIE_HIT, "steelie hit"},
     };
     size_t i;
     puts("cues");
@@ -721,6 +771,11 @@ static void render_scenario(AeEngine *e, float *out, size_t frames, int channels
         p.time_remaining = fmaxf(0, 34.0f - t);
         p.playing = t < 34.0f;
         p.beat = p.playing;
+        p.steelie_active = true;
+        p.steelie_chasing = t > 2.0f && t < 23.0f;
+        p.steelie_grounded = true;
+        p.steelie_speed = 8.0f;
+        p.steelie = (AeVec3){-10.0f + t * 0.8f, -14.0f + t * 1.15f, 0};
         ae_set_params(e, &p);
 
         memset(&ev, 0, sizeof(ev));
@@ -925,6 +980,7 @@ int main(int argc, char **argv)
     test_beat();
     test_urgency();
     test_race_scores();
+    test_steelie();
     test_cues();
     test_determinism();
     test_chunking();
