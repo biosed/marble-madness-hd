@@ -42,7 +42,7 @@ $(BUILD)/native_course.o: src/native_course.c src/native_course.h | $(BUILD)
 $(BUILD)/audio_smoke_test.o: tests/audio_smoke.c src/audio.h src/native_game.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/audio_engine.o: src/audio_engine.c src/audio_engine.h | $(BUILD)
+$(BUILD)/audio_engine.o: src/audio_engine.c src/audio_engine.h src/audio_arcade_scores.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/audio.o: src/audio.c src/audio.h src/audio_engine.h src/audio_listener.h src/native_game.h | $(BUILD)

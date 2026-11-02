@@ -1,5 +1,7 @@
 #include "audio_engine.h"
 
+#include "audio_arcade_scores.h"
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +23,11 @@ enum {
     MUSIC_PARTIALS = 3,
     BINAURAL_SPEAKERS = 11,
     BINAURAL_DELAY = 64,
-    MAX_STEP_FRAMES = AE_RATE * 60 / 140 / 4, /* The slowest race's sixteenth note. */
+    SCORE_CHANNELS = 8,
+    SCORE_OPERATORS = 4,
+    SCORE_SINE_SIZE = 4096,
+    SCORE_ECHO_FRAMES = AE_RATE * 3 / 8,
+    SHEPARD_PARTIALS = 6,
 };
 
 /* Speaker rings in ascending azimuth order (degrees). */
@@ -81,58 +87,23 @@ static const RollingSpec rolling_specs[AE_MATERIAL_COUNT] = {
     {600, 55, 2.2f, 0.24f, 2200, 120, 3.0f, 0.13f, 5, 0.22f, 3300, 0.090f, 0.50f},
 };
 
-/*
- * Each race has its own newly composed score, as the original gave every course
- * its own music. Offsets are semitones from the root; chords feed the pad, and
- * their first note sets the bass and lead harmony.
- */
-typedef struct RaceScore {
-    float bpm;
-    float root;
-    float lead[16];
-    float counter[8];
-    float bass[16];
-    float chords[4][MUSIC_VOICES];
-} RaceScore;
+/* One FM voice of the arcade score, one per original sound-chip channel. */
+enum { OP_ATTACK, OP_DECAY, OP_SUSTAIN, OP_RELEASE, OP_OFF };
 
-static const RaceScore race_scores[6] = {
-    /* Practice: driving natural minor. */
-    {148, 55.00f,
-     {0,12,7,12, 3,12,7,12, 0,12,7,15, 3,14,7,12},
-     {19,17,15,14, 12,14,15,17},
-     {0,0,12,0, 0,0,12,10, 0,0,12,0, 7,8,10,0},
-     {{0,7,10,14}, {-4,3,8,12}, {-7,0,5,12}, {-2,5,10,15}}},
-    /* Beginner: a brighter Dorian, still restless. */
-    {150, 49.00f,
-     {0,7,12,7, 10,7,12,14, 0,7,12,7, 15,14,12,10},
-     {14,15,17,19, 17,15,14,12},
-     {0,0,12,0, 10,0,12,0, 0,0,12,0, 5,5,7,10},
-     {{0,7,10,14}, {5,9,12,17}, {-2,5,10,14}, {3,7,10,15}}},
-    /* Intermediate: tense Phrygian half-steps. */
-    {154, 61.74f,
-     {0,1,7,1, 8,7,1,0, 0,1,7,13, 12,8,7,1},
-     {13,12,10,8, 7,8,10,12},
-     {0,0,1,0, 0,0,12,1, 0,0,1,0, 8,7,1,0},
-     {{0,7,10,13}, {1,8,13,17}, {-2,5,10,13}, {-4,3,8,13}}},
-    /* Aerial: wide leaps, floating over the drop. */
-    {146, 46.25f,
-     {0,12,19,12, 24,19,12,7, 3,15,22,15, 24,22,19,15},
-     {24,22,19,17, 15,17,19,22},
-     {0,0,0,12, 0,0,7,0, 3,3,3,15, 3,3,10,0},
-     {{0,7,12,19}, {-4,3,12,15}, {3,10,15,22}, {-2,5,10,17}}},
-    /* Silly: bouncy major with a chromatic wink. */
-    {160, 65.41f,
-     {0,4,7,12, 11,7,4,3, 0,4,7,12, 14,12,11,7},
-     {12,11,9,7, 6,7,9,11},
-     {0,0,7,0, 0,0,7,6, 5,5,12,5, 7,7,6,7},
-     {{0,7,12,16}, {5,12,17,21}, {7,14,19,23}, {0,7,12,16}}},
-    /* Ultimate: fastest, harmonic minor, no relief. */
-    {168, 41.20f,
-     {0,3,7,11, 12,11,7,3, 0,3,8,11, 15,14,11,8},
-     {23,20,19,15, 14,15,19,20},
-     {0,0,12,0, 0,12,0,11, 0,0,12,0, 8,8,7,7},
-     {{0,7,11,15}, {-4,3,8,12}, {-7,0,5,8}, {-5,2,7,11}}},
-};
+typedef struct ScoreOperator {
+    float phase, level_db, amplitude;
+    int stage;
+} ScoreOperator;
+
+typedef struct ScoreVoice {
+    const ArcadePatch *patch;
+    ScoreOperator op[SCORE_OPERATORS];
+    float feedback[2];
+    float off_time;
+    float gains[AE_BED_CHANNELS];
+    int midi;
+    bool keyed;
+} ScoreVoice;
 
 typedef struct Svf {
     float ic1, ic2;
@@ -233,24 +204,29 @@ struct AeEngine {
     float music_frequency[MUSIC_VOICES];
     float music_gains[MUSIC_VOICES][AE_BED_CHANNELS];
     float music_lfo;
-    int music_chord;
     float root;
     uint32_t tonal_seed;
     float last_time;
 
-    /* Rhythm section */
-    int step, step_countdown;
-    float beat_level;
+    /* Score: the arcade's themes, driven by the race. */
+    const ArcadeSong *song;
+    ScoreVoice score_voice[SCORE_CHANNELS];
+    float score_sine[SCORE_SINE_SIZE];
+    double song_time;
+    float song_trim;
+    bool kick_from_pulse;
+    int pulse_hits;
+    int song_next;
+    int top_channel;
+    int bass_hits;
+    float pulse_last, bass_last;
+    float beat_level, intensity, swell, flight, flight_time;
     float kick_phase, kick_frequency, kick_env;
     float snare_env, snare_phase, hat_env, hat_state;
-    float bass_phase, bass_env, bass_frequency;
-    Svf bass_filter;
-    float arp_phase, arp_env, arp_frequency;
-    float counter_phase, counter_env, counter_frequency;
-    int bar;
-    float arp_delay[MAX_STEP_FRAMES * 3];
-    int arp_delay_pos, arp_delay_length, step_frames;
-    const RaceScore *score;
+    float sub_phase, sub_env, sub_frequency;
+    float shepard_phase[SHEPARD_PARTIALS], shepard_position;
+    float score_echo[SCORE_ECHO_FRAMES];
+    int score_echo_pos;
     int hat_side;
 
     /* Reverb */
@@ -737,6 +713,9 @@ void ae_trigger(AeEngine *e, const AeEvent *ev)
         trigger_bumper(e, ev);
         break;
     case AE_EVENT_CHECKPOINT:
+        e->swell = 1.0f;
+        e->kick_env = 1.0f;
+        e->sub_env = 1.0f;
         trigger_bell(e, e->root * 8.0f, 0.20f, ev->position, 0, 0.60f);
         schedule_bell(e, AE_RATE * 12 / 100, e->root * 12.0f, 0.18f, ev->position, 0, 0.60f);
         break;
@@ -776,24 +755,80 @@ void ae_trigger(AeEngine *e, const AeEvent *ev)
     }
 }
 
-static void select_score(AeEngine *e, const RaceScore *score)
+/* Lowest voice wraps the room; each higher voice sits wider and higher. */
+static void select_song(AeEngine *e, unsigned index)
 {
-    e->score = score;
-    e->root = score->root;
-    e->step_frames = (int)((float)AE_RATE * 60.0f / score->bpm / 4.0f);
-    e->arp_delay_length = e->step_frames * 3;
-    if (e->arp_delay_pos >= e->arp_delay_length) e->arp_delay_pos = 0;
-    e->music_chord = 0;
-    e->bar = 0;
-    e->step = 0;
-    e->step_countdown = 1;
+    /* Counted from the top line down: the themes lead wide of the action in front. */
+    static const float azimuth[SCORE_CHANNELS] = {-70, 70, -120, 120, -150, 150, -95, 95};
+    /* The songs differ widely in level; this evens the score between races. */
+    static const float trim[6] = {1.70f, 1.10f, 1.04f, 1.78f, 1.46f, 0.84f};
+    const ArcadeSong *song = &arcade_songs[index % 6u];
+    int order[SCORE_CHANNELS];
+    int used = 0, counts[128] = {0};
+    int i, j, best = 0;
+    e->song = song;
+    e->song_time = 0;
+    e->song_next = 0;
+    e->bass_hits = 0;
+    e->pulse_last = e->bass_last = -1.0f;
+    for (i = 0; i < SCORE_CHANNELS; ++i) {
+        ScoreVoice *v = &e->score_voice[i];
+        int o;
+        v->patch = NULL;
+        v->keyed = false;
+        for (o = 0; o < SCORE_OPERATORS; ++o) {
+            v->op[o].stage = OP_OFF;
+            v->op[o].level_db = 96.0f;
+            v->op[o].amplitude = 0;
+        }
+        if (song->mean_pitch[i] > 0) order[used++] = i;
+    }
+    for (i = 1; i < used; ++i) {
+        int c = order[i];
+        for (j = i; j > 0 && song->mean_pitch[order[j - 1]] > song->mean_pitch[c]; --j) {
+            order[j] = order[j - 1];
+        }
+        order[j] = c;
+    }
+    for (i = 0; i < used; ++i) {
+        const int rank = used - 1 - i;
+        const float height = used > 1 ? 0.45f * (float)i / (float)(used - 1) : 0;
+        if (i == 0) {
+            ae_pan_gains(AE_PI, 0, 0.8f, e->score_voice[order[i]].gains);
+        } else {
+            ae_pan_gains(azimuth[rank] * AE_PI / 180.0f, height, 0.0f,
+                         e->score_voice[order[i]].gains);
+        }
+    }
+    e->song_trim = trim[index % 6u];
+    /* Some songs hold long bass notes; there the busiest voice carries the kick. */
+    {
+        int bass_notes = 0;
+        for (i = 0; i < song->note_count; ++i) {
+            if (song->notes[i].channel == song->bass_channel) ++bass_notes;
+        }
+        e->kick_from_pulse = (float)bass_notes / song->length < 1.5f;
+    }
+    e->pulse_hits = 0;
+    e->top_channel = used > 0 ? order[used - 1] : 0;
+    /* Sound effects tune to the song's home note. */
+    for (i = 0; i < song->note_count; ++i) {
+        if (song->notes[i].channel == song->bass_channel) ++counts[song->notes[i].midi & 127];
+    }
+    for (i = 0; i < 128; ++i) {
+        if (counts[i] > counts[best]) best = i;
+    }
+    e->root = 440.0f * powf(2.0f, ((float)best - 69.0f) / 12.0f);
+    while (e->root >= 82.0f) e->root *= 0.5f;
+    while (e->root < 41.0f) e->root *= 2.0f;
+    e->sub_frequency = e->root;
 }
 
 void ae_set_params(AeEngine *e, const AeParams *params)
 {
     if (params->tonal_seed != e->tonal_seed) {
         e->tonal_seed = params->tonal_seed;
-        select_score(e, &race_scores[params->tonal_seed % 6u]);
+        select_song(e, params->tonal_seed);
     }
     /* A quiet tick marks each of the last ten seconds. */
     if (params->playing && params->time_remaining < 10.0f && params->time_remaining > 0 &&
@@ -1120,11 +1155,13 @@ static void render_music(AeEngine *e)
     const float gain = e->config.music_gain;
     const float dt = 1.0f / (float)AE_RATE;
     static const float partial_gain[MUSIC_PARTIALS] = {0.60f, 0.25f, 0.10f};
+    /* A plain fifth under the real bass line stays out of the themes' way. */
+    static const float drone[MUSIC_VOICES] = {0, 7, 12, 19};
     float target[MUSIC_VOICES];
     int v, h, n;
     if (gain <= 0) return;
     for (v = 0; v < MUSIC_VOICES; ++v) {
-        target[v] = e->root * 2.0f * powf(2.0f, e->score->chords[e->music_chord][v] / 12.0f);
+        target[v] = e->sub_frequency * 2.0f * powf(2.0f, drone[v] / 12.0f);
         e->music_frequency[v] += (target[v] - e->music_frequency[v]) * 0.002f;
     }
     e->music_lfo += 0.05f * (float)BLOCK * dt;
@@ -1153,78 +1190,304 @@ static void render_music(AeEngine *e)
     }
 }
 
+/* Same shape as the sound chip's envelopes: rate maps to the time to fall 96 dB. */
+static float score_rate_seconds(int rate)
+{
+    if (rate > 63) rate = 63;
+    return 122.0f / powf(2.0f, (float)rate / 4.0f);
+}
+
+static void score_envelope(ScoreVoice *v, int o, int midi, float dt)
+{
+    const ArcadePatch *p = v->patch;
+    ScoreOperator *op = &v->op[o];
+    const int key_rate = ((midi - 13) / 3 & 31) >> (3 - (p->ks_ar[o] >> 6));
+    const int sustain = p->d1l_rr[o] >> 4;
+    const float sustain_db = sustain == 15 ? 93.0f : (float)sustain * 3.0f;
+    int rate;
+    switch (op->stage) {
+    case OP_ATTACK:
+        rate = (p->ks_ar[o] & 31) ? 2 * (p->ks_ar[o] & 31) + key_rate : 0;
+        if (rate >= 62) {
+            op->level_db = 0;
+            op->stage = OP_DECAY;
+        } else if (rate > 0) {
+            op->level_db -= (op->level_db + 6.0f) * dt * 54.0f / score_rate_seconds(rate);
+            if (op->level_db <= 0.05f) {
+                op->level_db = 0;
+                op->stage = OP_DECAY;
+            }
+        }
+        break;
+    case OP_DECAY:
+        rate = (p->d1r[o] & 31) ? 2 * (p->d1r[o] & 31) + key_rate : 0;
+        if (rate > 0) op->level_db += 96.0f * dt / score_rate_seconds(rate);
+        if (op->level_db >= sustain_db) {
+            op->level_db = sustain_db;
+            op->stage = OP_SUSTAIN;
+        }
+        break;
+    case OP_SUSTAIN:
+        rate = (p->dt2_d2r[o] & 31) ? 2 * (p->dt2_d2r[o] & 31) + key_rate : 0;
+        if (rate > 0) op->level_db += 96.0f * dt / score_rate_seconds(rate);
+        if (op->level_db >= 96.0f) op->stage = OP_OFF;
+        break;
+    case OP_RELEASE:
+        op->level_db += 96.0f * dt /
+                        score_rate_seconds(4 * (p->d1l_rr[o] & 15) + 2 + key_rate);
+        if (op->level_db >= 96.0f) op->stage = OP_OFF;
+        break;
+    default:
+        break;
+    }
+}
+
+static inline float score_operator(const AeEngine *e, ScoreOperator *op, float increment,
+                                   float gain, float modulation)
+{
+    float out;
+    op->phase += increment;
+    op->phase -= floorf(op->phase);
+    out = e->score_sine[(int)((op->phase + modulation + 64.0f) * (float)SCORE_SINE_SIZE) &
+                        (SCORE_SINE_SIZE - 1)];
+    return out * gain;
+}
+
+/* Renders one voice into e->mono, using its real algorithm and operator settings. */
+static bool render_score_voice(AeEngine *e, ScoreVoice *v, float lift)
+{
+    static const float dt2[4] = {1.0f, 1.41f, 1.57f, 1.73f};
+    const ArcadePatch *p = v->patch;
+    const float block_dt = (float)BLOCK / (float)AE_RATE;
+    const float pitch = 440.0f * powf(2.0f, ((float)v->midi + lift - 69.0f) / 12.0f);
+    const int connection = p->connection & 7;
+    const int feedback = (p->connection >> 3) & 7;
+    const float feedback_scale = feedback ? 8.0f * powf(2.0f, (float)feedback - 10.0f) : 0;
+    const float depth = 4.0f; /* Operator output to phase, in cycles, as on the chip. */
+    float increment[SCORE_OPERATORS], step[SCORE_OPERATORS], amp[SCORE_OPERATORS];
+    bool alive = false;
+    int o, n;
+    for (o = 0; o < SCORE_OPERATORS; ++o) {
+        const int mul = p->dt_mul[o] & 15;
+        float attenuation, target = 0;
+        score_envelope(v, o, v->midi, block_dt);
+        if (v->op[o].stage != OP_OFF) {
+            alive = true;
+            attenuation = v->op[o].level_db + (float)(p->tl[o] & 127) * 0.75f;
+            if (attenuation < 96.0f) target = powf(10.0f, -attenuation / 20.0f);
+        }
+        increment[o] = pitch * (mul ? (float)mul : 0.5f) * dt2[p->dt2_d2r[o] >> 6] / (float)AE_RATE;
+        amp[o] = v->op[o].amplitude;
+        step[o] = (target - amp[o]) / (float)BLOCK;
+        v->op[o].amplitude = target;
+    }
+    if (!alive) {
+        memset(e->mono, 0, sizeof(e->mono));
+        return false;
+    }
+    for (n = 0; n < BLOCK; ++n) {
+        float m1, c1, m2, c2, out;
+        for (o = 0; o < SCORE_OPERATORS; ++o) amp[o] += step[o];
+        /* Register order: 0 = M1, 1 = M2, 2 = C1, 3 = C2. */
+        m1 = score_operator(e, &v->op[0], increment[0], amp[0],
+                            (v->feedback[0] + v->feedback[1]) * feedback_scale);
+        v->feedback[1] = v->feedback[0];
+        v->feedback[0] = m1;
+        switch (connection) {
+        case 0:
+            c1 = score_operator(e, &v->op[2], increment[2], amp[2], m1 * depth);
+            m2 = score_operator(e, &v->op[1], increment[1], amp[1], c1 * depth);
+            out = score_operator(e, &v->op[3], increment[3], amp[3], m2 * depth);
+            break;
+        case 1:
+            c1 = score_operator(e, &v->op[2], increment[2], amp[2], 0);
+            m2 = score_operator(e, &v->op[1], increment[1], amp[1], (m1 + c1) * depth);
+            out = score_operator(e, &v->op[3], increment[3], amp[3], m2 * depth);
+            break;
+        case 2:
+            c1 = score_operator(e, &v->op[2], increment[2], amp[2], 0);
+            m2 = score_operator(e, &v->op[1], increment[1], amp[1], c1 * depth);
+            out = score_operator(e, &v->op[3], increment[3], amp[3], (m1 + m2) * depth);
+            break;
+        case 3:
+            c1 = score_operator(e, &v->op[2], increment[2], amp[2], m1 * depth);
+            m2 = score_operator(e, &v->op[1], increment[1], amp[1], 0);
+            out = score_operator(e, &v->op[3], increment[3], amp[3], (c1 + m2) * depth);
+            break;
+        case 4:
+            c1 = score_operator(e, &v->op[2], increment[2], amp[2], m1 * depth);
+            m2 = score_operator(e, &v->op[1], increment[1], amp[1], 0);
+            c2 = score_operator(e, &v->op[3], increment[3], amp[3], m2 * depth);
+            out = c1 + c2;
+            break;
+        case 5:
+            c1 = score_operator(e, &v->op[2], increment[2], amp[2], m1 * depth);
+            m2 = score_operator(e, &v->op[1], increment[1], amp[1], m1 * depth);
+            c2 = score_operator(e, &v->op[3], increment[3], amp[3], m1 * depth);
+            out = c1 + m2 + c2;
+            break;
+        case 6:
+            c1 = score_operator(e, &v->op[2], increment[2], amp[2], m1 * depth);
+            m2 = score_operator(e, &v->op[1], increment[1], amp[1], 0);
+            c2 = score_operator(e, &v->op[3], increment[3], amp[3], 0);
+            out = c1 + m2 + c2;
+            break;
+        default:
+            c1 = score_operator(e, &v->op[2], increment[2], amp[2], 0);
+            m2 = score_operator(e, &v->op[1], increment[1], amp[1], 0);
+            c2 = score_operator(e, &v->op[3], increment[3], amp[3], 0);
+            out = m1 + c1 + m2 + c2;
+            break;
+        }
+        e->mono[n] = out;
+    }
+    return true;
+}
+
+/* Starts due notes. The bass and the busiest voice also drive the percussion, so
+ * the drums always lock to the real song. */
+static void advance_song(AeEngine *e, double rate)
+{
+    const ArcadeSong *song = e->song;
+    int c;
+    e->song_time += rate * (double)BLOCK / (double)AE_RATE;
+    if (e->song_time >= (double)song->length) {
+        e->song_time -= (double)song->length;
+        e->song_next = 0;
+        e->pulse_last = e->bass_last = -1.0f;
+    }
+    for (c = 0; c < SCORE_CHANNELS; ++c) {
+        ScoreVoice *v = &e->score_voice[c];
+        if (v->keyed && e->song_time >= (double)v->off_time) {
+            int o;
+            v->keyed = false;
+            for (o = 0; o < SCORE_OPERATORS; ++o) {
+                if (v->op[o].stage != OP_OFF) v->op[o].stage = OP_RELEASE;
+            }
+        }
+    }
+    while (e->song_next < song->note_count &&
+           (double)song->notes[e->song_next].time <= e->song_time) {
+        const ArcadeNote *note = &song->notes[e->song_next++];
+        ScoreVoice *v = &e->score_voice[note->channel];
+        int o;
+        v->patch = &song->patches[note->patch];
+        v->midi = note->midi;
+        v->keyed = true;
+        v->off_time = note->time + note->duration;
+        for (o = 0; o < SCORE_OPERATORS; ++o) v->op[o].stage = OP_ATTACK;
+        if (note->channel == song->bass_channel && note->time - e->bass_last > 0.09f) {
+            float f = 440.0f * powf(2.0f, ((float)note->midi - 69.0f) / 12.0f);
+            e->bass_last = note->time;
+            while (f >= 82.0f) f *= 0.5f;
+            while (f < 41.0f) f *= 2.0f;
+            e->sub_frequency = f;
+            e->sub_env = 1.0f;
+            if (!e->kick_from_pulse) {
+                e->kick_env = 1.0f;
+                e->kick_frequency = 150.0f;
+                if (++e->bass_hits % 4 == 2) e->snare_env = 1.0f;
+            }
+        }
+        if (note->channel == song->pulse_channel && note->time - e->pulse_last > 0.07f) {
+            e->pulse_last = note->time;
+            e->hat_env = 1.0f;
+            e->hat_side = !e->hat_side;
+            if (e->kick_from_pulse) {
+                const int hit = e->pulse_hits++ % 8;
+                if (hit == 0 || hit == 4) {
+                    e->kick_env = 1.0f;
+                    e->kick_frequency = 150.0f;
+                    e->sub_env = 1.0f;
+                } else if (hit == 2 || hit == 6) {
+                    e->snare_env = 1.0f;
+                }
+            }
+        }
+    }
+}
+
 /*
- * The score's urgency comes from relentless melodic motion and the clock, in the
- * spirit of the original game: an FM lead that never stops, a counter-line against
- * it, and fast chord changes. As time runs out it speeds up, rises in key and gets
- * brighter. Newly composed; it quotes no original material. Drums only support it.
+ * The arcade's themes, each original voice its own object in the room, scored to
+ * what the player is doing. Speed adds energy. A flight thins the score to its
+ * voices, and landing brings everything back with a low hit. A checkpoint swells.
+ * The clock drives the original's urgency: faster, up in key, brighter, and an
+ * endlessly rising Shepard tone in the heights and surrounds for the last 30 s.
  */
 static void render_beat(AeEngine *e)
 {
-    static const unsigned char kick[16] = {1,0,0,0, 0,0,0,0, 1,0,0,1, 0,0,0,0};
-    static const unsigned char snare[16] = {0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,0};
-    static const unsigned char hat[16] = {1,0,1,0, 1,0,1,1, 1,0,1,0, 1,0,1,1};
-    static const unsigned char bass[16] = {1,0,1,0, 1,0,1,1, 1,0,1,0, 1,1,1,0};
-    const RaceScore *score = e->score;
     const float dt = 1.0f / (float)AE_RATE;
+    const float block_dt = (float)BLOCK * dt;
     const bool active = e->has_params && e->params.beat;
     const float clock = e->has_params ? e->params.time_remaining : 60.0f;
     const float urgency = active ? clamp01((30.0f - clock) / 30.0f) : 0.0f;
     const float lift = !active ? 0.0f : (clock < 8.0f ? 3.0f : (clock < 15.0f ? 2.0f : (clock < 30.0f ? 1.0f : 0.0f)));
-    const int step_length = (int)((float)e->step_frames / (1.0f + 0.16f * urgency));
-    const float target = active ? 1.0f : 0.0f;
-    const float gain = e->config.music_gain * 6.0f;
-    const float lead_gain = e->config.music_gain * (active ? 5.0f + 2.0f * urgency : 1.0f);
-    const float fm_depth = 1.7f + 2.1f * urgency;
-    const float kick_decay = expf(-dt / 0.12f);
+    const bool airborne = active && e->params.playing && (!e->params.grounded || e->params.falling);
+    const float kick_decay = expf(-dt / 0.14f);
     const float snare_decay = expf(-dt / 0.07f);
-    const float hat_decay = expf(-dt / 0.022f);
-    const float bass_decay = expf(-dt / 0.10f);
-    const float arp_decay = expf(-dt / 0.075f);
-    const float counter_decay = expf(-dt / 0.16f);
-    int n;
-    if (gain <= 0) return;
-    svf_set(&e->bass_filter, 520.0f + 500.0f * urgency, 2.5f);
-    for (n = 0; n < BLOCK; ++n) {
-        float noise = next_random(e);
-        float pump, kick_out, snare_out, hat_out, bass_out, lead_out, counter_out, echoed, low = 0;
-        int read;
-        e->beat_level += (target - e->beat_level) * 0.002f;
-        if (--e->step_countdown <= 0) {
-            int s = e->step;
-            const float *chord;
-            if (s == 0) {
-                /* A new chord every two bars keeps the harmony restless. */
-                e->bar = (e->bar + 1) % 2;
-                if (e->bar == 0) e->music_chord = (e->music_chord + 1) % 4;
-            }
-            chord = score->chords[e->music_chord];
-            e->step_countdown = step_length;
-            if (active) {
-                if (kick[s]) {
-                    e->kick_env = 1.0f;
-                    e->kick_frequency = 150.0f;
-                }
-                if (snare[s]) e->snare_env = 1.0f;
-                if (hat[s]) {
-                    e->hat_env = 1.0f;
-                    e->hat_side = !e->hat_side;
-                }
-                if (bass[s]) {
-                    e->bass_env = 1.0f;
-                    e->bass_frequency = e->root * powf(2.0f, (chord[0] + lift + score->bass[s]) / 12.0f);
-                }
-                if (s % 2 == 0) {
-                    e->counter_env = 1.0f;
-                    e->counter_frequency = e->root * 4.0f *
-                        powf(2.0f, (chord[0] + lift + score->counter[s / 2]) / 12.0f);
-                }
-            }
-            /* The lead also plays softly on the title screen. */
-            e->arp_env = (s % 4 == 0) ? 1.0f : 0.72f;
-            e->arp_frequency = e->root * 4.0f * powf(2.0f, (chord[0] + lift + score->lead[s]) / 12.0f);
-            e->step = (s + 1) % 16;
+    const float hat_decay = expf(-dt / (0.018f + 0.012f * e->intensity));
+    const float sub_decay = expf(-dt / 0.55f);
+    float target_intensity, voice_gain, percussion, shepard_gain;
+    int c, n, i;
+    if (e->config.music_gain <= 0) return;
+
+    if (airborne) {
+        e->flight_time += block_dt;
+    } else {
+        if (e->flight_time > 0.3f) {
+            e->kick_env = 1.0f;
+            e->kick_frequency = 150.0f;
+            e->sub_env = 1.0f;
         }
+        e->flight_time = 0;
+    }
+    e->flight += ((e->flight_time > 0.14f ? 1.0f : 0.0f) - e->flight) *
+              (1.0f - expf(-block_dt / (e->flight_time > 0.14f ? 0.10f : 0.05f)));
+    e->swell *= expf(-block_dt / 1.6f);
+    target_intensity = !active ? 0.2f : clamp01(0.30f + 0.45f * clamp01(e->params.speed / 9.0f) +
+                                                0.35f * urgency + 0.30f * e->swell +
+                                                (e->params.steelie_chasing ? 0.15f : 0.0f));
+    e->intensity += (target_intensity - e->intensity) * (1.0f - expf(-block_dt / 0.5f));
+    e->beat_level += ((active ? 1.0f : 0.0f) - e->beat_level) * (1.0f - expf(-block_dt / 0.25f));
+
+    advance_song(e, 1.0 + 0.16 * (double)urgency);
+
+    /* The title screen keeps the theme, far back. */
+    voice_gain = e->config.music_gain * e->song_trim * (active ? 2.4f + 1.6f * e->intensity : 1.2f) *
+                 (1.0f - 0.55f * e->flight);
+    for (c = 0; c < SCORE_CHANNELS; ++c) {
+        ScoreVoice *v = &e->score_voice[c];
+        int ch;
+        if (v->patch == NULL || !render_score_voice(e, v, lift)) continue;
+        for (n = 0; n < BLOCK; ++n) e->mono[n] *= voice_gain;
+        for (ch = 0; ch < AE_BED_CHANNELS; ++ch) {
+            const float g = v->gains[ch];
+            if (g != 0) {
+                for (n = 0; n < BLOCK; ++n) e->background[ch][n] += e->mono[n] * g;
+            }
+        }
+        for (n = 0; n < BLOCK; ++n) e->reverb_in[2 + c % 4][n] += e->mono[n] * 0.10f;
+        if (c == e->song->bass_channel) {
+            for (n = 0; n < BLOCK; ++n) e->bed[AE_CH_LFE][n] += e->mono[n] * 0.20f * e->beat_level;
+        }
+        if (c == e->top_channel) {
+            /* The top line echoes overhead. */
+            for (n = 0; n < BLOCK; ++n) {
+                const int read = e->score_echo_pos;
+                const float echoed = e->score_echo[read];
+                e->score_echo[read] = e->mono[n] + echoed * 0.32f;
+                e->score_echo_pos = read + 1 >= SCORE_ECHO_FRAMES ? 0 : read + 1;
+                e->background[AE_CH_TFL][n] += echoed * 0.30f;
+                e->background[AE_CH_TBR][n] += echoed * 0.22f;
+            }
+        }
+    }
+
+    percussion = e->config.music_gain * 6.0f * e->beat_level * (1.0f - e->flight) *
+                 (0.55f + 0.45f * e->intensity);
+    for (n = 0; n < BLOCK; ++n) {
+        const float noise = next_random(e);
+        float kick_out, snare_out, hat_out, sub_out;
         e->kick_frequency += (46.0f - e->kick_frequency) * 0.0016f;
         e->kick_phase += AE_TAU * e->kick_frequency * dt;
         if (e->kick_phase > AE_TAU) e->kick_phase -= AE_TAU;
@@ -1237,44 +1500,46 @@ static void render_beat(AeEngine *e)
         e->hat_state += 0.9f * (noise - e->hat_state);
         hat_out = (noise - e->hat_state) * e->hat_env;
         e->hat_env *= hat_decay;
-        pump = 1.0f - 0.30f * e->kick_env;
-        e->bass_phase += e->bass_frequency * dt;
-        if (e->bass_phase >= 1.0f) e->bass_phase -= 1.0f;
-        svf_tick(&e->bass_filter, 2.0f * e->bass_phase - 1.0f, &low);
-        bass_out = low * e->bass_env * pump;
-        e->bass_env *= bass_decay;
-        /* Two-operator FM gives the lead its bite; brightness follows each note's decay. */
-        e->arp_phase += AE_TAU * e->arp_frequency * dt;
-        if (e->arp_phase > AE_TAU) e->arp_phase -= AE_TAU;
-        lead_out = sinf(e->arp_phase + fm_depth * e->arp_env * sinf(2.0f * e->arp_phase)) * e->arp_env * pump;
-        e->arp_env *= arp_decay;
-        e->counter_phase += AE_TAU * e->counter_frequency * dt;
-        if (e->counter_phase > AE_TAU) e->counter_phase -= AE_TAU;
-        counter_out = sinf(e->counter_phase + 1.1f * e->counter_env * sinf(3.0f * e->counter_phase)) * e->counter_env * pump;
-        e->counter_env *= counter_decay;
-        read = e->arp_delay_pos;
-        echoed = e->arp_delay[read];
-        e->arp_delay[read] = lead_out + echoed * 0.32f;
-        e->arp_delay_pos = read + 1 >= e->arp_delay_length ? 0 : read + 1;
+        e->sub_phase += AE_TAU * e->sub_frequency * dt;
+        if (e->sub_phase > AE_TAU) e->sub_phase -= AE_TAU;
+        sub_out = sinf(e->sub_phase) * e->sub_env;
+        e->sub_env *= sub_decay;
 
-        e->bed[AE_CH_LFE][n] += (kick_out * 0.40f + bass_out * 0.26f) * gain * e->beat_level;
-        {
-            const float g = gain * e->beat_level;
-            const float cg = lead_gain * 0.70f * e->beat_level;
-            e->background[AE_CH_FL][n] += lead_out * lead_gain * 0.30f + kick_out * 0.05f * g;
-            e->background[AE_CH_FR][n] += lead_out * lead_gain * 0.30f + kick_out * 0.05f * g;
-            e->background[AE_CH_SL][n] += lead_out * lead_gain * 0.42f + counter_out * cg * 0.75f +
-                                          (kick_out * 0.12f + snare_out * 0.18f + bass_out * 0.32f) * g;
-            e->background[AE_CH_SR][n] += lead_out * lead_gain * 0.42f + counter_out * cg * 0.25f +
-                                          (kick_out * 0.12f + snare_out * 0.18f + bass_out * 0.32f) * g;
-            e->background[AE_CH_BL][n] += bass_out * 0.20f * g + counter_out * cg * 0.25f +
-                                          (e->hat_side ? hat_out * 0.13f * g : 0);
-            e->background[AE_CH_BR][n] += bass_out * 0.20f * g + counter_out * cg * 0.75f +
-                                          (e->hat_side ? 0 : hat_out * 0.13f * g);
-            e->background[AE_CH_TFL][n] += echoed * lead_gain * 0.35f;
-            e->background[AE_CH_TBR][n] += echoed * lead_gain * 0.25f;
-            e->reverb_in[2][n] += snare_out * 0.04f * g + echoed * lead_gain * 0.10f;
-            e->reverb_in[3][n] += snare_out * 0.04f * g + lead_out * lead_gain * 0.08f;
+        e->bed[AE_CH_LFE][n] += (kick_out * 0.40f + sub_out * 0.45f) * percussion;
+        e->background[AE_CH_FL][n] += kick_out * 0.05f * percussion;
+        e->background[AE_CH_FR][n] += kick_out * 0.05f * percussion;
+        e->background[AE_CH_SL][n] += (kick_out * 0.12f + snare_out * 0.18f + sub_out * 0.16f) * percussion;
+        e->background[AE_CH_SR][n] += (kick_out * 0.12f + snare_out * 0.18f + sub_out * 0.16f) * percussion;
+        e->background[AE_CH_BL][n] += ((e->hat_side ? hat_out * 0.13f : 0) + sub_out * 0.10f) * percussion;
+        e->background[AE_CH_BR][n] += ((e->hat_side ? 0 : hat_out * 0.13f) + sub_out * 0.10f) * percussion;
+        e->reverb_in[2][n] += snare_out * 0.04f * percussion;
+        e->reverb_in[3][n] += snare_out * 0.04f * percussion;
+    }
+
+    /* The Shepard rise never arrives: partials fade in low and out high. */
+    shepard_gain = e->config.music_gain * 2.2f * urgency * urgency * (1.0f - 0.5f * e->flight);
+    if (shepard_gain > 0.0001f) {
+        e->shepard_position += block_dt * (0.010f + 0.018f * urgency);
+        if (e->shepard_position >= 1.0f) e->shepard_position -= 1.0f;
+        for (i = 0; i < SHEPARD_PARTIALS; ++i) {
+            float position = (float)i / (float)SHEPARD_PARTIALS + e->shepard_position;
+            float frequency, level, offset;
+            if (position >= 1.0f) position -= 1.0f;
+            frequency = 50.0f * powf(2.0f, position * (float)SHEPARD_PARTIALS);
+            offset = (position - 0.5f) / 0.22f;
+            level = expf(-0.5f * offset * offset) * shepard_gain;
+            for (n = 0; n < BLOCK; ++n) {
+                float out;
+                e->shepard_phase[i] += AE_TAU * frequency * dt;
+                if (e->shepard_phase[i] > AE_TAU) e->shepard_phase[i] -= AE_TAU;
+                out = sinf(e->shepard_phase[i]) * level;
+                e->background[AE_CH_TFL][n] += out * 0.5f;
+                e->background[AE_CH_TFR][n] += out * 0.5f;
+                e->background[AE_CH_TBL][n] += out * 0.5f;
+                e->background[AE_CH_TBR][n] += out * 0.5f;
+                e->background[AE_CH_SL][n] += out * 0.3f;
+                e->background[AE_CH_SR][n] += out * 0.3f;
+            }
         }
     }
 }
@@ -1579,13 +1844,13 @@ AeEngine *ae_create(const AeConfig *config)
     e->config = *config;
     e->channels = ae_layout_channels(config->layout);
     e->rng = config->seed != 0 ? config->seed : 1u;
-    select_score(e, &race_scores[0]);
+    select_song(e, 0);
+    for (i = 0; i < SCORE_SINE_SIZE; ++i) {
+        e->score_sine[i] = sinf(AE_TAU * (float)i / (float)SCORE_SINE_SIZE);
+    }
     e->background_gain = 1.0f;
-    e->step_countdown = 1;
     e->kick_frequency = 46.0f;
-    e->bass_frequency = 55.0f;
-    e->arp_frequency = 220.0f;
-    e->counter_frequency = 220.0f;
+    e->intensity = 0.35f;
     e->limiter_env1 = 1.0f;
     e->limiter_env2 = 1.0f;
     e->chime_countdown = AE_RATE * 3;
@@ -1602,7 +1867,7 @@ AeEngine *ae_create(const AeConfig *config)
     for (i = 0; i < MUSIC_VOICES; ++i) {
         ae_pan_gains(music_azimuth[i] * AE_PI / 180.0f, music_elevation[i], 0.0f,
                      e->music_gains[i]);
-        e->music_frequency[i] = e->root * 2.0f * powf(2.0f, e->score->chords[0][i] / 12.0f);
+        e->music_frequency[i] = e->root * 2.0f;
     }
     binaural_init(e);
     return e;
