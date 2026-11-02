@@ -251,64 +251,105 @@ void main() {
     if (length(R_exit) < 0.01) R_exit = R_in;
 
     float t_floor = max(0.05, (floor_z - exit_pos.z) / min(R_exit.z, -0.22));
-    vec2 fp = exit_pos.xy + R_exit.xy * min(t_floor, radius * 4.0);
+    vec2 fp = exit_pos.xy + R_exit.xy * min(t_floor, radius * 3.2);
     vec3 refracted_floor = eval_tron_floor(fp, floor_seg_col);
 
-    /* Beer-Lambert Blue Glass Volume Absorption (color = (.03, .25, .95), density = 2.4) */
+    /* Beer-Lambert Blue Glass Volume Absorption (color = (.03, .25, .95), density = 2.4)
+     * Soften floor-grid refraction inside the sphere so the body reads as pure deep sapphire glass
+     * without busy streaks competing with the internal double-helix core.
+     */
     float floor_lum = dot(refracted_floor, vec3(0.28, 0.52, 0.20));
-    vec3 sapphire_refract = mix(refracted_floor * vec3(0.06, 0.26, 1.0),
-                                vec3(0.08, 0.38, 1.0) * floor_lum, 0.78);
-    vec3 glass_bg = sapphire_refract * exp(-0.55 * (chord / (2.0 * radius))) +
-                    vec3(0.02, 0.18, 0.92) * 0.55;
+    float bottom_focus = pow(clamp(-R_in.z, 0.0, 1.0), 1.8);
+    vec3 sapphire_refract = mix(vec3(0.02, 0.15, 0.85),
+                                mix(refracted_floor * vec3(0.05, 0.24, 0.95),
+                                    vec3(0.07, 0.36, 1.0) * floor_lum, 0.82),
+                                0.34 * bottom_focus);
+    vec3 glass_bg = sapphire_refract * exp(-0.62 * (chord / (2.0 * radius))) +
+                    vec3(0.018, 0.19, 0.94) * (0.36 + 0.26 * pow(NdotV, 1.5));
 
-    /* Ray-march the 2-strand Double-Helix Ribbon Core inside the sphere (space.py lines 135-143) */
+    /* Ray-intersect the 2-strand Double-Helix Ribbon Core inside the sphere (space.py lines 135-143)
+     * Exact zero-crossing interpolation across the ruled helicoid surface eliminates ray-march dots
+     * and produces a smooth, continuous S-curved glowing cyan ribbon.
+     */
     vec3 ribbon_accum = vec3(0.0);
     float ribbon_alpha = 0.0;
-    const int STEPS = 14;
-    for (int i = 0; i < STEPS; ++i) {
-        float frac_t = (float(i) + 0.5) / float(STEPS);
+    const int STEPS = 16;
+    vec3 prev_m = vec3(0.0);
+    vec2 prev_f = vec2(0.0);
+    bool prev_valid = false;
+
+    for (int i = 0; i <= STEPS; ++i) {
+        float frac_t = float(i) / float(STEPS);
         vec3 sample_world = hit_pos + R_in * (frac_t * chord);
         vec3 local_p = (sample_world - center) / radius;
-        if (length(local_p) > 0.72) continue;
-
         vec3 m = quat_rotate_inv(u_marble_quat, local_p);
-        /* Map m.z in [-0.65, +0.65] -> t in [0, 1] (space.py line 139: z = (t - 0.5) * R * 1.3) */
         float t_rib = m.z / 1.3 + 0.5;
-        if (t_rib > 0.02 && t_rib < 0.98) {
-            float rr = 0.34 * sqrt(max(0.0, sin(t_rib * PI)));
+        bool curr_valid = (t_rib > 0.03 && t_rib < 0.97 && length(local_p) <= 0.72);
+
+        vec2 curr_f = vec2(0.0);
+        if (curr_valid) {
+            float env_t = sin(t_rib * PI);
+            float rr = 0.34 * sqrt(max(0.0, env_t));
             for (int j = 0; j < 2; ++j) {
                 float q_ang = float(j) * PI + t_rib * 3.4;
-                vec2 h_center = vec2(rr * cos(q_ang), rr * sin(q_ang));
-                vec2 tangent  = vec2(-sin(q_ang), cos(q_ang));
                 vec2 normal2d = vec2(cos(q_ang), sin(q_ang));
-                vec2 delta    = m.xy - h_center;
+                vec2 h_center = normal2d * rr;
+                curr_f[j] = dot(m.xy - h_center, normal2d);
+            }
+        }
 
-                float along_w = abs(dot(delta, tangent));
-                float thick_d = abs(dot(delta, normal2d));
-                /* Ribbon width w = 0.07 * R, thickness = 0.028 * R */
-                float hit_rib = (1.0 - smoothstep(0.055, 0.095, along_w)) *
-                                (1.0 - smoothstep(0.018, 0.048, thick_d));
-                if (hit_rib > 0.01) {
-                    vec3 rib_col = vec3(0.22, 0.68, 1.0) * 3.4;
-                    float step_a = hit_rib * 0.45;
-                    ribbon_accum += rib_col * step_a * (1.0 - ribbon_alpha);
-                    ribbon_alpha += step_a * (1.0 - ribbon_alpha);
+        if (prev_valid && curr_valid) {
+            for (int j = 0; j < 2; ++j) {
+                float f0 = prev_f[j];
+                float f1 = curr_f[j];
+                /* Check for exact surface crossing or close grazing approach */
+                if (f0 * f1 <= 0.0 || min(abs(f0), abs(f1)) < 0.032) {
+                    float denom = f0 - f1;
+                    float alpha = (abs(denom) > 1e-5) ? clamp(f0 / denom, 0.0, 1.0) : 0.5;
+                    vec3 m_hit = mix(prev_m, m, alpha);
+                    float t_h = m_hit.z / 1.3 + 0.5;
+                    float env_h = sin(clamp(t_h, 0.0, 1.0) * PI);
+                    float rr_h = 0.34 * sqrt(max(0.0, env_h));
+                    float q_h = float(j) * PI + t_h * 3.4;
+                    vec2 n2d = vec2(cos(q_h), sin(q_h));
+                    vec2 t2d = vec2(-sin(q_h), cos(q_h));
+                    vec2 delta = m_hit.xy - n2d * rr_h;
+                    float along_w = abs(dot(delta, t2d));
+                    float norm_d  = abs(dot(delta, n2d));
+
+                    float w_mask = 1.0 - smoothstep(0.036, 0.068, along_w);
+                    float n_mask = 1.0 - smoothstep(0.008, 0.032, norm_d);
+                    float hit_rib = w_mask * n_mask * smoothstep(0.03, 0.14, env_h);
+                    if (hit_rib > 0.01) {
+                        float core_hot = (1.0 - smoothstep(0.0, 0.026, along_w)) *
+                                         (1.0 - smoothstep(0.0, 0.014, norm_d));
+                        vec3 rib_col = mix(vec3(0.18, 0.62, 1.0) * 3.0,
+                                           vec3(0.75, 0.94, 1.0) * 4.2,
+                                           core_hot);
+                        float step_a = hit_rib * 0.72;
+                        ribbon_accum += rib_col * step_a * (1.0 - ribbon_alpha);
+                        ribbon_alpha += step_a * (1.0 - ribbon_alpha);
+                    }
                 }
             }
         }
+
+        prev_m = m;
+        prev_f = curr_f;
+        prev_valid = curr_valid;
     }
 
     vec3 interior = mix(glass_bg, ribbon_accum / max(ribbon_alpha, 0.001), ribbon_alpha) +
-                    ribbon_accum * 0.45;
+                    ribbon_accum * 0.25;
 
     /* Exterior Glass Reflections & Crisp Sun Highlight */
     vec3 R_out = reflect(-V, N);
     vec3 env_refl = eval_space_env(R_out, L);
     if (R_out.z < -0.05) {
         float t_fl = (floor_z - hit_pos.z) / R_out.z;
-        if (t_fl > 0.0 && t_fl < radius * 5.0) {
+        if (t_fl > 0.0 && t_fl < radius * 4.5) {
             vec2 fp_r = hit_pos.xy + R_out.xy * t_fl;
-            env_refl = mix(env_refl, eval_tron_floor(fp_r, floor_seg_col), exp(-t_fl * 0.4));
+            env_refl = mix(env_refl, eval_tron_floor(fp_r, floor_seg_col), exp(-t_fl * 0.65) * 0.45);
         }
     }
 

@@ -505,7 +505,7 @@ static void mb_add_tron_edge_rail(MeshBuilder *mb, const NativeLevel *level,
                                   float out_nx, float out_ny,
                                   float r, float g, float b)
 {
-    const float w = 0.038f;
+    const float w = 0.026f;
     float span = hypotf(bx - ax, by - ay);
     int steps = (int)ceilf(fmaxf(1.0f, span));
     int i;
@@ -756,19 +756,21 @@ static void mb_add_tapered_hull(MeshBuilder *mb, const CourseSurface *s,
     Vec3 b3 = {mx0 - tx * 0.5f, my0 + ty * 0.5f, z_tip};
 
     mb_add_quad(mb, t0, t1, b1, b0, (Vec3){0.0f, -0.85f, -0.52f},
-                0.0f, 3.0f, dx, 3.0f + depth, r, g, b, 6.0f);
+                0.0f, 3.0f, 1.0f, 4.0f, r, g, b, 6.0f);
     mb_add_quad(mb, t1, t2, b2, b1, (Vec3){0.85f, 0.0f, -0.52f},
-                0.0f, 3.0f, dy, 3.0f + depth, r, g, b, 6.0f);
+                0.0f, 3.0f, 1.0f, 4.0f, r, g, b, 6.0f);
     mb_add_quad(mb, t2, t3, b3, b2, (Vec3){0.0f, 0.85f, -0.52f},
-                0.0f, 3.0f, dx, 3.0f + depth, r, g, b, 6.0f);
+                0.0f, 3.0f, 1.0f, 4.0f, r, g, b, 6.0f);
     mb_add_quad(mb, t3, t0, b0, b3, (Vec3){-0.85f, 0.0f, -0.52f},
-                0.0f, 3.0f, dy, 3.0f + depth, r, g, b, 6.0f);
+                0.0f, 3.0f, 1.0f, 4.0f, r, g, b, 6.0f);
+    mb_add_quad(mb, b0, b1, b2, b3, (Vec3){0.0f, 0.0f, -1.0f},
+                0.0f, 4.0f, 1.0f, 4.0f, r, g, b, 6.0f);
 
-    /* Glowing Thruster Engine Tip at Bottom of Hull (space.py lines 113-114) */
+    /* Glowing Thruster Engine Tip at Bottom of Hull (space.py lines 112-113: fx = 0.13*dx, 0.8*fx = 0.416*tx) */
     mb_add_box(mb,
-               mx0 - tx * 0.38f, my0 - ty * 0.38f, z_tip - 0.25f,
-               mx0 + tx * 0.38f, my0 + ty * 0.38f, z_tip + 0.02f,
-               r * 4.2f, g * 4.2f, b * 4.2f, 9.0f);
+               mx0 - tx * 0.42f, my0 - ty * 0.42f, z_tip - 0.25f,
+               mx0 + tx * 0.42f, my0 + ty * 0.42f, z_tip + 0.02f,
+               r * 5.0f, g * 5.0f, b * 5.0f, 9.0f);
 }
 
 /*

@@ -123,22 +123,25 @@ void main() {
     vec3 hdr = sample_fxaa_hdr(uv, texel);
 
     /*
-     * Colored neon bloom: a golden-angle spiral whose radius scales with resolution,
-     * so the glow looks the same at 4K as at 1080p.
+     * Colored neon bloom: an interleaved 12-tap golden-angle spiral (6 tight + 6 wide taps)
+     * whose radius scales with resolution, cutting texture reads by 62% for 4K 120 Hz.
      */
     float bloom_scale = u_resolution_exposure_bloom.y / 1080.0;
     vec3 bloom_tight = bright_pass(hdr);
     vec3 bloom_wide = vec3(0.0);
-    for (int i = 0; i < 16; ++i) {
-        float fi = float(i) + 0.5;
-        float angle = fi * 2.3999632;
-        vec2 dir = vec2(cos(angle), sin(angle));
-        float r_tight = sqrt(fi / 16.0) * 3.5 * bloom_scale;
-        float r_wide = sqrt(fi / 16.0) * 15.0 * bloom_scale;
-        bloom_tight += bright_pass(texture(u_hdr_tex, uv + dir * r_tight * texel).rgb);
-        bloom_wide += bright_pass(texture(u_hdr_tex, uv + dir * r_wide * texel).rgb);
+    for (int i = 0; i < 6; ++i) {
+        float fi_t = float(2 * i) + 0.5;
+        float fi_w = float(2 * i + 1) + 0.5;
+        float ang_t = fi_t * 2.3999632;
+        float ang_w = fi_w * 2.3999632;
+        vec2 dir_t = vec2(cos(ang_t), sin(ang_t));
+        vec2 dir_w = vec2(cos(ang_w), sin(ang_w));
+        float r_tight = sqrt(fi_t / 12.0) * 3.5 * bloom_scale;
+        float r_wide  = sqrt(fi_w / 12.0) * 15.0 * bloom_scale;
+        bloom_tight += bright_pass(texture(u_hdr_tex, uv + dir_t * r_tight * texel).rgb);
+        bloom_wide  += bright_pass(texture(u_hdr_tex, uv + dir_w * r_wide  * texel).rgb);
     }
-    vec3 bloom = (bloom_tight / 17.0) * 0.26 + (bloom_wide / 16.0) * 0.14;
+    vec3 bloom = (bloom_tight / 7.0) * 0.26 + (bloom_wide / 6.0) * 0.14;
     vec3 combined = (hdr + bloom * bloom_strength) * exposure;
 
     if (u_hdr_params.x > 0.5) {

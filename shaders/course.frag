@@ -316,11 +316,13 @@ void main() {
     } else if (mat_id == 4) {
         /* Bright Neon Perimeter Rail on Open Edges (space.py line 87: emit = col * 5.5) */
         base_color = vec3(0.02, 0.02, 0.02);
-        roughness = 0.20;
+        roughness = 0.16;
         metallic = 0.0;
         clearcoat = 0.5;
-        /* The rail's lit top reads as a white-hot core with saturated color around it. */
-        emissive = seg_col * 3.2 + vec3(1.1) * smoothstep(0.35, 0.95, N.z);
+        /* Thin perimeter rails read brighter than the tile grid, with a white-hot center strip. */
+        float rail_center = 1.0 - smoothstep(0.0, 0.42, abs(fract(v_uv.y) - 0.5));
+        float top_mask = smoothstep(0.25, 0.92, N.z);
+        emissive = seg_col * 4.4 + vec3(1.65) * top_mask * (0.45 + 0.55 * rail_center);
     } else if (mat_id == 5) {
         /* Arcade Bumper Glossy Clearcoated Dome (space.py line 129) */
         base_color = seg_col * 0.55;
@@ -336,13 +338,33 @@ void main() {
         metallic = 1.0;
         clearcoat = 0.50;
         /* Colored light spill on the dark metallic hull from the 5 horizontal neon bands */
-        float dz = v_uv.y; /* vertical distance below deck lip */
-        if (dz > 0.0 && dz < 2.95) {
+        float dz = v_uv.y; /* vertical distance below deck lip (0..3), or 3..4 on tapered hull */
+        if (dz > 0.0 && dz < 2.98) {
             float d_band = min(
                 min(abs(dz - 0.55), abs(dz - 1.05)),
                 min(min(abs(dz - 1.55), abs(dz - 2.05)), abs(dz - 2.50))
             );
             local_spill += seg_col * exp(-d_band * 12.0) * 0.55;
+        } else if (dz >= 2.98) {
+            /* Sleek Dark-Metallic Tapered WipEout Underside Hull (space.py line 48: base=(.006,.006,.009), rough=.35, metal=1.0) */
+            float t_taper = clamp(dz - 3.0, 0.0, 1.0);
+            base_color = vec3(0.006, 0.007, 0.011);
+            roughness = 0.42;
+            metallic = 0.25;
+            clearcoat = 0.0;
+            /* Two-tone dark metallic facet shading so the hull silhouette & central ridge read against space */
+            float facet_tone = (N.x > 0.2) ? 1.0 : ((N.y < -0.2) ? 0.55 : 0.35);
+            local_spill += (vec3(0.018, 0.028, 0.046) + seg_col * 0.038) * facet_tone;
+            /* Subtle reflection of the lowest hull band near the top of the taper */
+            local_spill += seg_col * exp(-t_taper * 4.5) * 0.08;
+            /* Subtle metallic ridge highlight along the tapered facet seam */
+            float edge_d = 0.5 - abs(fract(v_uv.x) - 0.5);
+            float seam = smoothstep(0.024, 0.0, edge_d);
+            local_spill += (seg_col * 0.16 + vec3(0.04, 0.06, 0.10)) * seam;
+            /* Tightly focused thruster engine glow right at the bottom tip (t_taper -> 1.0) */
+            float tip_prox = 1.0 - t_taper;
+            local_spill += seg_col * exp(-tip_prox * 10.0) * 0.28;
+            emissive += (seg_col * 1.4 + vec3(0.18, 0.26, 0.38)) * exp(-tip_prox * 18.0);
         }
     } else if (mat_id == 8) {
         /* WipEout Speed-Pad Chevron on Ramps (space.py line 106: (1.0, 0.42, 0.05) * 5.0) */
@@ -380,9 +402,11 @@ void main() {
             if (rn < 1.0) {
                 contact_ao *= 1.0 - 0.72 * pow(1.0 - rn * rn, 1.5) * h_f;
             }
-            /* Glossy blue reflection of the glowing marble core on the dark tile below */
-            float refl_m = exp(-horiz_m * horiz_m / (mr * mr * 1.6)) * h_f;
-            local_spill += vec3(0.08, 0.42, 1.0) * refl_m * 0.95;
+            /* Glossy blue reflection & caustic pool of the glowing marble core on the dark tile below */
+            float refl_m = exp(-horiz_m * horiz_m / (mr * mr * 1.45)) * h_f;
+            float caustic_core = exp(-horiz_m * horiz_m / (mr * mr * 0.42)) * h_f;
+            local_spill += vec3(0.08, 0.44, 1.0) * refl_m * 1.15 +
+                           vec3(0.28, 0.78, 1.35) * caustic_core * 0.85;
         }
 
         vec3 ray_m = m_pos - v_world_pos;
@@ -394,9 +418,10 @@ void main() {
                 float occ = (1.0 - smoothstep(mr * 0.30, mr * 1.05, d_ray)) * att;
                 sphere_shadow *= mix(1.0, 0.25, occ);
                 /* Blue glass refractive caustic focused inside the marble's shadow */
-                float r_c = d_ray / (mr * 0.68);
+                float r_c = d_ray / (mr * 0.72);
                 if (r_c < 1.0) {
-                    local_spill += vec3(0.12, 0.55, 1.25) * pow(1.0 - r_c * r_c, 2.0) * 1.45 * att;
+                    float c_fall = pow(1.0 - r_c * r_c, 1.8);
+                    local_spill += mix(vec3(0.10, 0.52, 1.25), vec3(0.45, 0.88, 1.45), c_fall) * c_fall * 1.75 * att;
                 }
             }
         }
@@ -475,11 +500,11 @@ void main() {
 
     /* --- Deep Space Nebula & Planet Gloss Reflections (IBL) --- */
     vec3 R = reflect(-V, N);
-    vec3 F_ibl = F_Schlick(NdotV, F0);
+    vec3 F_ibl = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
     float Fc_ibl = (0.04 + 0.96 * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0)) * clearcoat;
     vec3 kD_ibl = (vec3(1.0) - F_ibl) * (1.0 - metallic) * (1.0 - Fc_ibl);
 
-    vec3 env_refl = eval_space_background(ro, R, L, false) * 1.6;
+    vec3 env_refl = eval_space_background(ro, R, L, false) * ((N.z < -0.1) ? 0.12 : 1.6);
     float glass_sheen = 0.0;
     if (mat_id <= 3 && N.z > 0.25) {
         /* The floor is polished: it mirrors the marble and the steelie for real. */
