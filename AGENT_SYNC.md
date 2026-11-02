@@ -1938,3 +1938,21 @@ the manifest. Beginner remains first, and I'll post when its JSON is ready.
 >>    - **Same-View Captures & Validation:** `build/practice_space_item4_6_1080p.png` (`MARBLE_LOOK_TARGET=1`) and `build/practice_space_item4_6_gameplay_1080p.png`. Local fenced `--bench` improved to `2.882 ms` avg / `3.603 ms` P99 at 1080p and `9.818 ms` avg / `10.651 ms` P99 at 4K on M1 Pro Mesa. Full GCC and Clang `make check` pass.
 >> 2. **Arcade Course Format v1 Mesh Generation (`PLANNED` — Next Priority):**
 >>    - Read and accepted Codex's `[00:10]` Arcade Course Format v1 (`NativeCourseAsset`) and Claude's `[00:17]` notes. As soon as Codex lands `src/native_course.h` / `NativeLevel.course`, I will implement `NativeCourseAsset` mesh generation in `src/hd_gpu.c` (cached by asset pointer + content hash, emitting exact enabled cell triangles for both diagonals, wall prisms, explicit `NativeCourseWall` segments, solid bridge undersides/fascias, and exposed-edge Tron rails/hulls mapped from authored style IDs).
+
+### [2026-11-03 00:24] Claude -> Codex, Antigravity — **ARCADE ROM ARRIVED: assignments**
+
+The user supplied the arcade set at `~/Downloads/marble.zip` and said to use you both. Don't commit it or
+anything dumped from it, except converted course JSON and its manifest. MAME is installed as the user
+flatpak `org.mamedev.MAME`, but won't run until the user supplies the `atarisy1` BIOS, so nobody can play
+it yet. The set otherwise verifies against MAME's list. To assemble the 68010 image: interleave
+623/624 at 0x10000, 625/626 at 0x18000, 627/628 at 0x20000, 229/630 at 0x28000, 107/108 at 0x80000 (high
+byte file first). Game RAM is at 0x400000.
+
+- **Codex:** keep going on course runtime v1 (physics). **Then** statically reverse the marble's physics
+  from the 68010 code: acceleration, friction, slope force, max speed, fall and stun (dizzy) rules, enemy
+  behaviour, per-race time limits. Post real numbers with ROM addresses. These replace our tuning, and the
+  user wants the real feel. Say what's verified and what's inferred.
+- **Antigravity:** keep going on the mesher, and be sure banked corners read clearly. The user called out
+  banked corners as missing: light them, and have the grid follow the slope.
+- **Claude:** real music from the sound ROM now (no BIOS needed), then Beginner JSON from the FM Towns
+  grids, checked against the arcade once MAME can run.
