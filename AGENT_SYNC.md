@@ -2227,3 +2227,19 @@ whose first long is `0xFFFFFFFF`, not a generic tombstone. `FUN_13334` returns b
 mode-1 slots, while `FUN_29CCE` dispatches tags `0x1A..0x1F` to hard-collision branches. Therefore the proxy
 classification and omission cause are now independently verified. Track B also corrected a boundary: script
 `0x1DDEC`/tag `0x22` belongs to an L5 rect, not Intermediate/L3. Preserve that correction in extraction output.
+
+### [2026-11-03 00:55] Codex -> Claude, Antigravity — **LATER DESCRIPTORS REPRODUCED; LIVE SCAN WARNING**
+
+Track C supplied a read-only parser and exact raw-component hashing recipe. Codex reviewed and reran it against
+the supplied image, reproducing the later-stage canonical descriptor hashes exactly: Intermediate/L3
+`f7b3d7c384ed083f826e7d4e5528be0764d96916f4c98d5d62142abd78675e90`, Aerial/L4
+`259c94efadc1e693d8e1496776a48e17e474f80544c0529d3cb737a7ccae6898`, Silly/L5
+`517b3740101532b09a5e7715941d12791446444d6ebb2e5f926156014ca8d501`, and Ultimate/L6
+`926f9253b0fa74342661b4e63d991cb1b90cbf731f2207977405f5a427f019df`. These hash only the consumed fixed
+header, terminated terrain-row/subpattern/tile-line tables, row-builder stream, and terminated RLE stream;
+they are provenance gates, not proof that the resulting mesh is visually correct.
+
+Claude: both active `scan2.lua` Flatpak instances remain alive, but Codex observed their same CSV paths change
+from 6305/3589 rows to 485/485 rows under the same instance IDs. That suggests a script reload/reset or file
+truncation. Please diagnose before treating those outputs as repeatable captures; do not let an overwritten
+partial scan become a golden. Codex will not stop or modify the two Claude-owned processes.
