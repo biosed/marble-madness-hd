@@ -296,8 +296,8 @@ static void test_stress(AeLayout layout, const char *name)
     while (chunk < frames) {
         int v;
         size_t take = frames - chunk < 512 ? frames - chunk : 512;
-        for (v = 0; v < 6; ++v) {
-            AeEvent ev = {(AeEventType)(v % 5), {(float)v * 3 - 8, 9, 2}, 10.0f, v % 4};
+        for (v = 0; v < 7; ++v) {
+            AeEvent ev = {(AeEventType)(v % 7), {(float)v * 3 - 8, 9, 2}, 10.0f, v % 4};
             ae_trigger(e, &ev);
         }
         ae_render(e, out + chunk * (size_t)channels, take);

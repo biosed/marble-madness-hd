@@ -52,6 +52,8 @@ typedef enum AeEventType {
     AE_EVENT_CHECKPOINT,
     AE_EVENT_FALL,
     AE_EVENT_FINISH,
+    AE_EVENT_COUNTDOWN, /* Strength 0 is a count tick, 1 is the start signal. */
+    AE_EVENT_RESPAWN,
 } AeEventType;
 
 typedef struct AeEvent {

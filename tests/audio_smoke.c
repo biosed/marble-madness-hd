@@ -43,6 +43,17 @@ int main(void)
     }
     SDL_Delay(20);
 
+    /* A TV turning on or off changes the device layout while the game runs. */
+    if (native_audio_set_device_channels(audio, 8) != 8 ||
+        native_audio_set_device_channels(audio, 6) != 6 ||
+        native_audio_set_device_channels(audio, 2) != 2 ||
+        native_audio_set_device_channels(audio, 8) != 8) {
+        fprintf(stderr, "audio layout change failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    native_audio_update(audio, &game);
+    SDL_Delay(20);
+
     native_audio_destroy(audio);
     SDL_Quit();
     puts("audio smoke test passed");

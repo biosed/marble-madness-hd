@@ -560,6 +560,18 @@ void ae_trigger(AeEngine *e, const AeEvent *ev)
     case AE_EVENT_FINISH:
         trigger_finish(e, ev);
         break;
+    case AE_EVENT_COUNTDOWN:
+        if (ev->strength > 0.5f) {
+            trigger_bell(e, e->root * 16.0f, 0.22f, ev->position, 0, 0.55f);
+            trigger_bell(e, e->root * 24.0f, 0.14f, ev->position, 0, 0.55f);
+        } else {
+            trigger_bell(e, e->root * 8.0f, 0.16f, ev->position, 0, 0.40f);
+        }
+        break;
+    case AE_EVENT_RESPAWN:
+        trigger_bell(e, e->root * 6.0f, 0.12f, ev->position, 0, 0.50f);
+        schedule_bell(e, AE_RATE * 9 / 100, e->root * 9.0f, 0.10f, ev->position, 0, 0.50f);
+        break;
     }
 }
 
@@ -736,7 +748,7 @@ static void render_world_objects(AeEngine *e)
 {
     const AeParams *p = &e->params;
     const float dt = 1.0f / (float)AE_RATE;
-    float beacon_target = p->playing ? 0.05f : 0;
+    float beacon_target = p->playing ? 0.028f : 0;
     float hum_target = p->playing ? 0.07f : 0;
     float beacon_step = (beacon_target - e->beacon_gain) * 0.02f;
     float hum_start = e->hum_gain;
@@ -819,7 +831,7 @@ static void render_ambience(AeEngine *e)
         float radius = 24.0f + 14.0f * fabsf(next_random(e));
         AeVec3 at = {sinf(angle) * radius, cosf(angle) * radius, 3.0f + 16.0f * fabsf(next_random(e))};
         int pick = (int)(fabsf(next_random(e)) * 3.999f);
-        trigger_bell(e, e->root * 4.0f * ratio[pick], 3.0f * gain, at, 0, 0.95f);
+        trigger_bell(e, e->root * 4.0f * ratio[pick], 1.6f * gain, at, 0, 0.95f);
         e->chime_countdown = AE_RATE * 6 + (int)(fabsf(next_random(e)) * (float)(AE_RATE * 8));
     }
 }
