@@ -125,6 +125,11 @@ static float material_restitution(SurfaceMaterial material)
     return 0.12f;
 }
 
+static const float dizzy_duration = 1.2f;
+static const float dizzy_impact_speed = 7.0f;
+static const float dizzy_min_downward_speed = 6.0f;
+static const float dizzy_min_air_time = 0.30f;
+
 static bool surface_is_safe_checkpoint(const CourseSurface *surface)
 {
     const float minimum_deck_span = 4.0f;
@@ -231,6 +236,7 @@ void native_game_start(NativeGame *game)
     game->countdown_time = 3.0f;
     game->race_start_cue_time = 0;
     game->respawn_cue_time = 0;
+    game->dizzy_time = 0;
     game->fall_time = 0;
     game->finish_time = 0;
     game->falls = 0;
@@ -271,6 +277,7 @@ static void respawn(NativeGame *game)
     game->marble_velocity = (Vec3){0, 0, 0};
     game->marble_angular_velocity = (Vec3){0, 0, 0};
     game->grounded = true;
+    game->dizzy_time = 0;
     game->fall_time = 0;
     game->respawn_cue_time = 0.45f;
     ++game->falls;
@@ -317,6 +324,18 @@ static void update_playing(NativeGame *game, float dt, float input_x,
     bool on_surface;
     bool supported = false;
     bool landed = false;
+    bool was_grounded = game->grounded;
+
+    if (game->dizzy_time > 0) {
+        float phase = (dizzy_duration - game->dizzy_time) * 12.0f;
+        float angle = sinf(phase) * 0.14f;
+        float cosine = cosf(angle);
+        float sine = sinf(angle);
+        float reduced_x = input_x * 0.68f;
+        float reduced_y = input_y * 0.68f;
+        input_x = reduced_x * cosine - reduced_y * sine;
+        input_y = reduced_x * sine + reduced_y * cosine;
+    }
 
     on_surface = native_level_height(game->level, game->marble_position.x,
                                      game->marble_position.y, &ground, &surface_index);
@@ -386,6 +405,8 @@ static void update_playing(NativeGame *game, float dt, float input_x,
         if (distance <= game->marble_radius + contact_skin &&
             distance >= -game->marble_radius && normal_speed <= 1.0f) {
             float impact_speed = fmaxf(0, -normal_speed);
+            float downward_speed = fmaxf(0, -game->marble_velocity.z);
+            float air_time = game->fall_time;
             float restitution = impact_speed > 0.9f
                                     ? material_restitution(surface->material) : 0;
             if (penetration > 0) {
@@ -404,6 +425,13 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             game->current_surface = surface_index;
             if (impact_speed > 1.25f) {
                 emit_event(game, GAME_EVENT_IMPACT, game->marble_position,
+                           normal, impact_speed, surface_index, surface->material);
+            }
+            if (!was_grounded && impact_speed >= dizzy_impact_speed &&
+                downward_speed >= dizzy_min_downward_speed &&
+                air_time >= dizzy_min_air_time) {
+                game->dizzy_time = dizzy_duration;
+                emit_event(game, GAME_EVENT_DIZZY, game->marble_position,
                            normal, impact_speed, surface_index, surface->material);
             }
             if (surface_index != previous_surface) {
@@ -463,6 +491,9 @@ void native_game_update_controls(NativeGame *game, float dt,
     game->event_count = 0;
     game->previous_marble_position = game->marble_position;
     game->previous_marble_orientation = game->marble_orientation;
+    if (game->dizzy_time > 0) {
+        game->dizzy_time = fmaxf(0, game->dizzy_time - dt);
+    }
     if (game->mode == GAME_TITLE) {
         if (start_pressed) {
             native_game_start(game);
@@ -547,6 +578,7 @@ uint64_t native_game_state_hash(const NativeGame *game)
                       sizeof(game->race_start_cue_time));
     hash = hash_bytes(hash, &game->respawn_cue_time,
                       sizeof(game->respawn_cue_time));
+    hash = hash_bytes(hash, &game->dizzy_time, sizeof(game->dizzy_time));
     hash = hash_bytes(hash, &game->falls, sizeof(game->falls));
     return hash;
 }

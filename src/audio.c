@@ -284,6 +284,9 @@ void native_audio_update(NativeAudio *audio, const NativeGame *game)
         case GAME_EVENT_IMPACT:
             out.data.event.type = AE_EVENT_IMPACT;
             break;
+        case GAME_EVENT_DIZZY:
+            out.data.event.type = AE_EVENT_DIZZY;
+            break;
         case GAME_EVENT_BUMPER_HIT:
             out.data.event.type = AE_EVENT_BUMPER;
             break;

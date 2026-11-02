@@ -455,6 +455,11 @@ static void rumble_for_events(SDL_Gamepad *gamepad, const NativeGame *game)
             high = fmaxf(high, 0.55f);
             duration = duration > 220 ? duration : 220;
             break;
+        case GAME_EVENT_DIZZY:
+            low = fmaxf(low, 0.30f);
+            high = fmaxf(high, 0.45f);
+            duration = duration > 160 ? duration : 160;
+            break;
         case GAME_EVENT_SURFACE_CHANGE:
         case GAME_EVENT_CHECKPOINT:
             break;

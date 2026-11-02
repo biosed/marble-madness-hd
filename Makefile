@@ -15,6 +15,7 @@ NATIVE_OBJECTS := $(BUILD)/native_main.o $(BUILD)/native_game.o $(BUILD)/native_
 AUDIO_SMOKE_OBJECTS := $(BUILD)/audio_smoke_test.o $(BUILD)/audio.o \
 	$(BUILD)/audio_engine.o $(BUILD)/native_game.o
 AUDIO_ENGINE_TEST_OBJECTS := $(BUILD)/audio_engine_test.o $(BUILD)/audio_engine.o
+NATIVE_GAME_TEST_OBJECTS := $(BUILD)/native_game_test.o $(BUILD)/native_game.o
 
 .PHONY: all clean check dist dist-core
 
@@ -38,6 +39,9 @@ $(BUILD)/audio.o: src/audio.c src/audio.h src/audio_engine.h src/audio_listener.
 $(BUILD)/audio_engine_test.o: tests/audio_engine_test.c src/audio_engine.h src/audio_listener.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/native_game_test.o: tests/native_game_test.c src/native_game.h src/render_view.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/marble-hd: $(NATIVE_OBJECTS) Makefile
 	$(CC) $(LDFLAGS) $(NATIVE_OBJECTS) $(LDLIBS) -o $@
 
@@ -47,10 +51,15 @@ $(BUILD)/audio-smoke: $(AUDIO_SMOKE_OBJECTS)
 $(BUILD)/audio-engine-test: $(AUDIO_ENGINE_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
-check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test
+$(BUILD)/native-game-test: $(NATIVE_GAME_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -lm -o $@
+
+check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
+	$(BUILD)/native-game-test
 	sh tests/native_smoke.sh ./$(BUILD)/marble-hd
 	SDL_AUDIODRIVER=dummy ./$(BUILD)/audio-smoke
 	./$(BUILD)/audio-engine-test
+	./$(BUILD)/native-game-test
 
 dist: CFLAGS := $(filter-out -Werror,$(CFLAGS))
 dist: dist-core
