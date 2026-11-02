@@ -69,15 +69,15 @@ vec3 eval_space_nebula_and_stars(vec3 rd, bool include_stars) {
     vec3 neb = vec3(0.001, 0.001, 0.004);
     if (fac > 0.42) {
         float t1 = clamp((fac - 0.42) / 0.14, 0.0, 1.0);
-        neb = mix(vec3(0.001, 0.001, 0.004), vec3(0.010, 0.014, 0.075), t1);
+        neb = mix(vec3(0.001, 0.001, 0.004), vec3(0.014, 0.018, 0.115), t1);
     }
     if (fac > 0.56) {
         float t2 = clamp((fac - 0.56) / 0.11, 0.0, 1.0);
-        neb = mix(neb, vec3(0.016, 0.110, 0.210), t2);
+        neb = mix(neb, vec3(0.022, 0.170, 0.300), t2);
     }
     if (fac > 0.67) {
         float t3 = clamp((fac - 0.67) / 0.12, 0.0, 1.0);
-        neb = mix(neb, vec3(0.240, 0.035, 0.200), t3);
+        neb = mix(neb, vec3(0.340, 0.050, 0.280), t3);
     }
 
     if (!include_stars) {
@@ -107,7 +107,7 @@ vec3 eval_space_nebula_and_stars(vec3 rd, bool include_stars) {
         }
     }
     float st = clamp((0.058 - min_d) / 0.058, 0.0, 1.0);
-    float star_val = pow(st, 3.0) * 16.0 * step(0.42, star_rnd);
+    float star_val = pow(st, 3.0) * 7.0 * step(0.42, star_rnd);
     vec3 star_col = mix(vec3(0.75, 0.85, 1.0), vec3(1.0, 0.90, 0.78), fract(star_rnd * 13.7));
     return neb + star_col * star_val;
 }
@@ -135,17 +135,15 @@ vec3 eval_space_background(vec3 ro, vec3 rd, vec3 L, bool include_stars) {
             vec3 hit = ro + rd * t;
             vec3 Np = normalize((hit - p_center) / p_rad);
 
-            /* Rotate object coordinates by Euler matching space.py line 175 */
-            vec3 q = Np;
-            float c1 = cos(0.42), s1 = sin(0.42);
-            q = vec3(q.x, q.y * c1 - q.z * s1, q.y * s1 + q.z * c1);
-            float c2 = cos(-0.32), s2 = sin(-0.32);
-            q = vec3(q.x * c2 + q.z * s2, q.y, -q.x * s2 + q.z * c2);
-
-            /* Exact object-space scaling from space.py lines 171-172: pr=115 * (.004,.004,.095) * 1.2 */
-            vec3 obj_p = q * 115.0 * vec3(0.004, 0.004, 0.095) * 1.2;
-            float d_turb = (fbm3d(obj_p * 1.4 + vec3(2.1, 0.9, 1.3)) - 0.48) * 0.55;
-            float n_fac = clamp(fbm3d(obj_p + vec3(d_turb)) + 0.08 * sin(obj_p.z * 2.4 + d_turb * 3.0), 0.0, 1.0);
+            /*
+             * Latitude bands around a tilted pole. The pole must stay well away from the
+             * view axis, or the bands turn into a bullseye facing the camera.
+             */
+            vec3 pole = normalize(right_dir * -0.46 + up_dir * 0.78 - view_dir * 0.42);
+            float lat = dot(Np, pole);
+            vec3 band_p = (Np - pole * lat) * 1.3 + pole * lat * 15.0 + vec3(2.1, 0.9, 1.3);
+            float d_turb = (fbm3d(band_p * 0.7) - 0.48) * 0.45;
+            float n_fac = clamp(fbm3d(band_p + vec3(d_turb)) + 0.10 * sin(lat * 26.0 + d_turb * 4.0), 0.0, 1.0);
 
             /* Color ramp: (.30 -> .012,.008,.05), (.50 -> .07,.03,.17), (.72 -> .42,.13,.22) */
             vec3 p_col = vec3(0.012, 0.008, 0.050);
@@ -160,11 +158,20 @@ vec3 eval_space_background(vec3 ro, vec3 rd, vec3 L, bool include_stars) {
             float ndotv = max(dot(Np, -rd), 0.0);
             /* Subtle blue atmospheric Fresnel limb glow (space.py line 174) */
             float fresnel_rim = pow(clamp(1.0 - ndotv, 0.0, 1.0), 3.4) * 1.15;
-            vec3 planet_lit = p_col * (0.06 + 1.45 * ndotl) + vec3(0.22, 0.45, 1.0) * fresnel_rim * (0.20 + 0.80 * smoothstep(-0.25, 0.55, dot(Np, L)));
+            vec3 planet_lit = p_col * (0.04 + 0.72 * ndotl) + vec3(0.22, 0.45, 1.0) * fresnel_rim * (0.20 + 0.80 * smoothstep(-0.25, 0.55, dot(Np, L)));
             return planet_lit;
         }
     }
     return bg;
+}
+
+/* Returns the distance along a ray to a sphere, or a negative value on a miss. */
+float ray_sphere(vec3 origin, vec3 dir, vec3 center, float radius) {
+    vec3 oc = origin - center;
+    float b = dot(oc, dir);
+    float h = b * b - (dot(oc, oc) - radius * radius);
+    if (h < 0.0) return -1.0;
+    return -b - sqrt(h);
 }
 
 float sample_shadow_pcf(vec4 light_clip, vec3 N, vec3 L) {
@@ -263,7 +270,7 @@ void main() {
             clearcoat = 0.0;
             /* Soft distance falloff across the gap for anti-aliased glowing lines */
             float core = smoothstep(gap, gap * 0.15, min_edge);
-            emissive = seg_col * mix(2.2, 3.4, core);
+            emissive = seg_col * mix(1.5, 3.0, core) + vec3(0.85) * core * core * core;
         } else {
             /* Dark Gloss Checker Panels: panelA (dark) vs panelB (brighter tinted) */
             if (mat_id == 3) {
@@ -312,7 +319,8 @@ void main() {
         roughness = 0.20;
         metallic = 0.0;
         clearcoat = 0.5;
-        emissive = seg_col * 4.2;
+        /* The rail's lit top reads as a white-hot core with saturated color around it. */
+        emissive = seg_col * 3.2 + vec3(1.1) * smoothstep(0.35, 0.95, N.z);
     } else if (mat_id == 5) {
         /* Arcade Bumper Glossy Clearcoated Dome (space.py line 129) */
         base_color = seg_col * 0.55;
@@ -469,10 +477,25 @@ void main() {
     float Fc_ibl = (0.04 + 0.96 * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0)) * clearcoat;
     vec3 kD_ibl = (vec3(1.0) - F_ibl) * (1.0 - metallic) * (1.0 - Fc_ibl);
 
-    vec3 env_refl = eval_space_background(ro, R, L, false) * 1.35;
+    vec3 env_refl = eval_space_background(ro, R, L, false) * 1.6;
+    float glass_sheen = 0.0;
+    if (mat_id <= 3 && N.z > 0.25) {
+        /* The floor is polished: it mirrors the marble and the steelie for real. */
+        float hit_m = ray_sphere(v_world_pos + N * 0.002, R, m_pos, mr);
+        if (hit_m > 0.0) {
+            env_refl = vec3(0.10, 0.48, 1.25) * 1.5;
+        }
+        if (sr > 0.01) {
+            float hit_s = ray_sphere(v_world_pos + N * 0.002, R, s_pos, sr);
+            if (hit_s > 0.0 && (hit_m <= 0.0 || hit_s < hit_m)) {
+                env_refl = vec3(0.012, 0.012, 0.016);
+            }
+        }
+        glass_sheen = 0.11;
+    }
     vec3 ibl_diff = kD_ibl * base_color * vec3(0.18, 0.20, 0.28);
     vec3 ibl_spec = env_refl * mix(F_ibl, F0, roughness * 0.4) * (1.0 - Fc_ibl) +
-                    env_refl * Fc_ibl;
+                    env_refl * max(Fc_ibl, glass_sheen);
 
     vec3 color = (ibl_diff + ibl_spec + local_spill * (base_color * 1.4 + vec3(0.18))) * contact_ao +
                  direct + emissive;

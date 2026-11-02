@@ -27,7 +27,7 @@ vec3 saturation_preserving_tonemap(vec3 x) {
     float mapped_peak = clamp((peak * (a * peak + b)) / (peak * (c * peak + d) + e), 0.0, 1.0);
 
     /* Keep color deeply saturated; only gently warm-brighten the very hottest core */
-    float core_whiten = smoothstep(2.4, 8.5, peak) * 0.28;
+    float core_whiten = smoothstep(2.6, 6.5, peak) * 0.50;
     return mix(chroma * mapped_peak, vec3(mapped_peak), core_whiten);
 }
 
@@ -65,8 +65,9 @@ float luma(vec3 c) {
 
 vec3 bright_pass(vec3 c) {
     float peak = max(c.r, max(c.g, c.b));
-    float knee = clamp((peak - 0.85) / 1.6, 0.0, 1.0);
-    return c * knee;
+    float knee = clamp((peak - 1.0) / 1.8, 0.0, 1.0);
+    /* Clamping stops tiny bright stars from stamping the sampling pattern as dots. */
+    return min(c, vec3(2.2)) * knee;
 }
 
 /* Directional Luma-Edge FXAA */
@@ -121,25 +122,23 @@ void main() {
 
     vec3 hdr = sample_fxaa_hdr(uv, texel);
 
-    /* Subtle colored neon bloom matching tools/look_target/grade.py */
-    const vec2 ring1[6] = vec2[6](
-        vec2(-2.0, -1.2), vec2(2.0, -1.2),
-        vec2(-2.0,  1.2), vec2(2.0,  1.2),
-        vec2( 0.0, -2.4), vec2(0.0,  2.4)
-    );
-    const vec2 ring2[6] = vec2[6](
-        vec2(-6.0, -3.5), vec2(6.0, -3.5),
-        vec2(-6.0,  3.5), vec2(6.0,  3.5),
-        vec2(-9.5,  0.0), vec2(9.5,  0.0)
-    );
-
+    /*
+     * Colored neon bloom: a golden-angle spiral whose radius scales with resolution,
+     * so the glow looks the same at 4K as at 1080p.
+     */
+    float bloom_scale = u_resolution_exposure_bloom.y / 1080.0;
     vec3 bloom_tight = bright_pass(hdr);
-    vec3 bloom_wide  = vec3(0.0);
-    for (int i = 0; i < 6; ++i) {
-        bloom_tight += bright_pass(texture(u_hdr_tex, uv + ring1[i] * texel).rgb);
-        bloom_wide  += bright_pass(texture(u_hdr_tex, uv + ring2[i] * texel).rgb);
+    vec3 bloom_wide = vec3(0.0);
+    for (int i = 0; i < 16; ++i) {
+        float fi = float(i) + 0.5;
+        float angle = fi * 2.3999632;
+        vec2 dir = vec2(cos(angle), sin(angle));
+        float r_tight = sqrt(fi / 16.0) * 3.5 * bloom_scale;
+        float r_wide = sqrt(fi / 16.0) * 15.0 * bloom_scale;
+        bloom_tight += bright_pass(texture(u_hdr_tex, uv + dir * r_tight * texel).rgb);
+        bloom_wide += bright_pass(texture(u_hdr_tex, uv + dir * r_wide * texel).rgb);
     }
-    vec3 bloom = (bloom_tight / 7.0) * 0.35 + (bloom_wide / 6.0) * 0.22;
+    vec3 bloom = (bloom_tight / 17.0) * 0.26 + (bloom_wide / 16.0) * 0.14;
     vec3 combined = (hdr + bloom * bloom_strength) * exposure;
 
     if (u_hdr_params.x > 0.5) {
