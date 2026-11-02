@@ -1942,14 +1942,11 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         SceneFragUBO sf_ubo;
         MarbleVertUBO mv_ubo;
         MarbleFragUBO mf_ubo;
-        bool has_steelie = (view->level == native_practice_level());
-        Vec3 steelie_pos = {22.6f, 6.2f, 10.72f};
-        float steelie_rad = 0.72f;
-        if (has_steelie) {
-            float steelie_z = 10.0f;
-            native_level_height(view->level, 22.6f, 6.2f, &steelie_z, NULL);
-            steelie_pos = (Vec3){22.6f, 6.2f, steelie_z + 0.72f};
-        }
+        bool has_steelie = view->steelie_active;
+        Vec3 steelie_pos = lerp_vec3(view->previous_steelie_position,
+                                     view->steelie_position,
+                                     view->interpolation_alpha);
+        float steelie_rad = view->steelie_radius;
 
         memset(&cti, 0, sizeof(cti));
         cti.texture = st->tex_hdr;
@@ -2146,7 +2143,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             }
         }
 
-        /* Draw Black Chrome Steelie (dynamic from RenderView or at (22.6, 6.2) in look-target mode) */
+        /* Draw Black Chrome Steelie where the simulation has it. */
         if (has_steelie) {
             mv_ubo.marble_pos_radius[0] = steelie_pos.x;
             mv_ubo.marble_pos_radius[1] = steelie_pos.y;
