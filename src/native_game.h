@@ -73,6 +73,7 @@ typedef enum GameMode {
 typedef enum NativeGameEventType {
     GAME_EVENT_IMPACT,
     GAME_EVENT_DIZZY,
+    GAME_EVENT_SHATTER,
     GAME_EVENT_SURFACE_CHANGE,
     GAME_EVENT_BUMPER_HIT,
     GAME_EVENT_CHECKPOINT,
@@ -123,6 +124,8 @@ typedef struct NativeGame {
     float race_start_cue_time;
     float respawn_cue_time;
     float dizzy_time;
+    float shatter_time;
+    Vec3 shatter_position;
     float fall_time;
     float finish_time;
     float camera_x;

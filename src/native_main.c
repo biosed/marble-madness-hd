@@ -460,6 +460,11 @@ static void rumble_for_events(SDL_Gamepad *gamepad, const NativeGame *game)
             high = fmaxf(high, 0.45f);
             duration = duration > 160 ? duration : 160;
             break;
+        case GAME_EVENT_SHATTER:
+            low = fmaxf(low, 0.85f);
+            high = fmaxf(high, 1.0f);
+            duration = duration > 260 ? duration : 260;
+            break;
         case GAME_EVENT_SURFACE_CHANGE:
         case GAME_EVENT_CHECKPOINT:
             break;

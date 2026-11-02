@@ -32,6 +32,8 @@ typedef struct RenderView {
     float race_start_cue_time;
     float respawn_cue_time;
     float dizzy_time;
+    float shatter_time;
+    Vec3 shatter_position;
     float finish_time;
     float fall_time;
     unsigned current_surface;
@@ -64,6 +66,8 @@ static inline RenderView native_game_render_view(const NativeGame *game,
         .race_start_cue_time = game->race_start_cue_time,
         .respawn_cue_time = game->respawn_cue_time,
         .dizzy_time = game->dizzy_time,
+        .shatter_time = game->shatter_time,
+        .shatter_position = game->shatter_position,
         .finish_time = game->finish_time,
         .fall_time = game->fall_time,
         .current_surface = game->current_surface,

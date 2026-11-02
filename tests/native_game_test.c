@@ -56,8 +56,8 @@ static bool has_event(const NativeGame *game, NativeGameEventType type,
     return false;
 }
 
-static bool drop_until_contact(NativeGame *game, float drop_height,
-                               float *dizzy_strength)
+static bool drop_until_event(NativeGame *game, float drop_height,
+                             NativeGameEventType type, float *strength)
 {
     unsigned step;
     game->marble_position = (Vec3){0, 0, game->marble_radius + drop_height};
@@ -68,7 +68,7 @@ static bool drop_until_contact(NativeGame *game, float drop_height,
     for (step = 0; step < 180; ++step) {
         native_game_update_controls(game, 1.0f / 120.0f,
                                     (NativeControls){0, 0, 0});
-        if (has_event(game, GAME_EVENT_DIZZY, dizzy_strength)) return true;
+        if (has_event(game, type, strength)) return true;
         if (game->grounded && step > 0) return false;
     }
     return false;
@@ -81,18 +81,110 @@ static void test_landing_threshold(void)
 
     puts("landing threshold");
     prepare_playing(&game);
-    CHECK(!drop_until_contact(&game, 0.45f, &strength),
+    CHECK(!drop_until_event(&game, 0.45f, GAME_EVENT_DIZZY, &strength),
           "an ordinary short drop does not cause dizziness");
     CHECK(game.dizzy_time == 0, "short drop leaves dizzy_time at zero");
 
     prepare_playing(&game);
-    CHECK(drop_until_contact(&game, 3.0f, &strength),
+    CHECK(drop_until_event(&game, 3.0f, GAME_EVENT_DIZZY, &strength),
           "a long hard drop emits GAME_EVENT_DIZZY");
     CHECK(strength >= 7.0f, "dizzy event carries hard impact strength (%.2f)",
           strength);
     CHECK(game.dizzy_time > 1.19f && game.dizzy_time <= 1.2f,
           "hard landing starts about 1.2 seconds of dizziness (%.3f)",
           game.dizzy_time);
+}
+
+static void test_shatter_lifecycle(void)
+{
+    NativeGame game;
+    RenderView view;
+    Vec3 impact;
+    Vec3 checkpoint;
+    float strength = 0;
+    float elapsed_at_impact;
+    float time_at_impact;
+    uint64_t active_hash;
+    unsigned step;
+    bool repeated = false;
+
+    puts("extreme landing shatter");
+    prepare_playing(&game);
+    CHECK(drop_until_event(&game, 8.0f, GAME_EVENT_SHATTER, &strength),
+          "a much longer drop emits GAME_EVENT_SHATTER");
+    CHECK(strength >= 14.0f,
+          "shatter event carries extreme impact strength (%.2f)", strength);
+    CHECK(!has_event(&game, GAME_EVENT_DIZZY, NULL),
+          "shatter supersedes the dizzy event");
+    CHECK(!has_event(&game, GAME_EVENT_IMPACT, NULL),
+          "shatter supersedes the ordinary impact event");
+    CHECK(game.shatter_time > 0.64f && game.shatter_time <= 0.65f &&
+              game.falls == 0,
+          "shatter holds the impact state before respawn (%.3f)",
+          game.shatter_time);
+
+    impact = game.shatter_position;
+    checkpoint = game.checkpoint;
+    elapsed_at_impact = game.elapsed;
+    time_at_impact = game.time_remaining;
+    active_hash = native_game_state_hash(&game);
+    view = native_game_render_view(&game, 1.0f);
+    CHECK(view.shatter_time == game.shatter_time &&
+              view.shatter_position.x == impact.x &&
+              view.shatter_position.y == impact.y &&
+              view.shatter_position.z == impact.z,
+          "RenderView publishes persistent shatter time and position");
+    game.shatter_position.x += 0.25f;
+    CHECK(native_game_state_hash(&game) != active_hash,
+          "state hash includes persistent shatter state");
+    game.shatter_position = impact;
+
+    for (step = 0; step < 20; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+        if (has_event(&game, GAME_EVENT_SHATTER, NULL)) repeated = true;
+    }
+    CHECK(!repeated, "shatter event is emitted exactly once per landing");
+    CHECK(game.marble_position.x == impact.x &&
+              game.marble_position.y == impact.y &&
+              game.marble_position.z == impact.z &&
+              game.marble_velocity.x == 0 && game.marble_velocity.y == 0 &&
+              game.marble_velocity.z == 0,
+          "marble motion stays frozen during the shatter effect");
+    CHECK(game.elapsed > elapsed_at_impact &&
+              game.time_remaining < time_at_impact,
+          "race clock continues during the shatter effect");
+    CHECK(game.checkpoint.x == checkpoint.x &&
+              game.checkpoint.y == checkpoint.y &&
+              game.checkpoint.z == checkpoint.z,
+          "shatter impact never promotes a checkpoint");
+    CHECK(game.shatter_time > 0 && game.falls == 0,
+          "respawn waits while the shatter effect is active");
+
+    for (; step < 85; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.shatter_time == 0 && game.falls == 1,
+          "shatter respawns once after the effect window");
+    CHECK(game.marble_position.x == game.checkpoint.x &&
+              game.marble_position.y == game.checkpoint.y &&
+              game.marble_position.z == game.checkpoint.z,
+          "shatter respawn returns to the checkpoint");
+    CHECK(!has_event(&game, GAME_EVENT_FALL, NULL),
+          "shatter respawn does not also emit the ordinary fall event");
+
+    prepare_playing(&game);
+    game.shatter_time = 0.02f;
+    game.shatter_position = game.marble_position;
+    game.grounded = false;
+    game.time_remaining = 0.005f;
+    native_game_update_controls(&game, 0.01f, (NativeControls){0, 0, 0});
+    native_game_update_controls(&game, 0.01f, (NativeControls){0, 0, 0});
+    CHECK(game.mode == GAME_TIME_UP && game.shatter_time == 0,
+          "shatter effect finishes when time expires");
+    CHECK(game.falls == 0,
+          "time-up during shatter does not respawn after the race");
 }
 
 static void test_dizzy_control_and_decay(void)
@@ -171,6 +263,7 @@ static void test_render_and_restart(void)
 int main(void)
 {
     test_landing_threshold();
+    test_shatter_lifecycle();
     test_dizzy_control_and_decay();
     test_render_and_restart();
     if (failures != 0) {
