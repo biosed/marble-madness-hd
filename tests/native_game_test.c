@@ -34,6 +34,8 @@ static const NativeLevel test_level = {
     {18, 18, 0.72f},
     0.5f,
     60.0f,
+    NULL,
+    0,
 };
 
 static const NativeLevel next_test_level = {
@@ -46,6 +48,37 @@ static const NativeLevel next_test_level = {
     {18, 18, 0.72f},
     0.5f,
     35.0f,
+    NULL,
+    0,
+};
+
+static const NativeHazardSpec test_muncher = {
+    HAZARD_MARBLE_MUNCHER,
+    {0, 0, 0.82f},
+    0,
+    0.82f,
+    4.0f,
+    6.0f,
+    3.0f,
+    2.2f,
+    0.25f,
+    0.50f,
+    0.30f,
+    0.65f,
+};
+
+static const NativeLevel muncher_test_level = {
+    "MUNCHER TEST",
+    &test_surface,
+    1,
+    NULL,
+    0,
+    {-8, 0, 0.72f},
+    {18, 18, 0.72f},
+    0.5f,
+    60.0f,
+    &test_muncher,
+    1,
 };
 
 static void prepare_playing(NativeGame *game)
@@ -603,6 +636,162 @@ static void test_time_carry(void)
           "invalid negative carry is safely clamped to zero");
 }
 
+static void test_marble_muncher(void)
+{
+    NativeGame game;
+    NativeGame twin;
+    RenderView view;
+    Vec3 home;
+    uint64_t dormant_hash;
+    unsigned step;
+    unsigned fall_events = 0;
+
+    puts("Beginner-style Marble Muncher");
+    native_game_init(&game, &muncher_test_level);
+    native_game_start(&game);
+    home = game.hazards[0].position;
+    CHECK(game.hazard_count == 1 && game.hazards[0].active &&
+              game.hazards[0].phase == HAZARD_DORMANT,
+          "the level publishes one active dormant Muncher");
+    CHECK(fabsf(home.z - 0.82f) < 0.0001f,
+          "Muncher home is supported at ground plus radius (%.2f)", home.z);
+    for (step = 0; step < 120; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_DORMANT &&
+              game.hazards[0].position.x == home.x &&
+              game.hazards[0].position.y == home.y,
+          "the Muncher remains frozen during countdown");
+
+    game.countdown_time = 0;
+    game.marble_position = (Vec3){10.0f, 0, 0.72f};
+    game.previous_marble_position = game.marble_position;
+    game.current_surface = 0;
+    game.grounded = true;
+    for (step = 0; step < 120; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_DORMANT,
+          "a player outside the activation radius never wakes it");
+
+    game.marble_position = (Vec3){0.5f, 0, 0.72f};
+    game.previous_marble_position = game.marble_position;
+    dormant_hash = native_game_state_hash(&game);
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(game.hazards[0].phase == HAZARD_WINDUP,
+          "entering range starts a telegraphed windup");
+    CHECK(native_game_state_hash(&game) != dormant_hash,
+          "state hash includes Muncher phase and targeting state");
+    CHECK(hypotf(game.hazards[0].hop_target.x - home.x,
+                 game.hazards[0].hop_target.y - home.y) <= 3.001f,
+          "predicted hop target respects the configured distance cap");
+    for (step = 0; step < 30; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_AIRBORNE,
+          "windup lasts exactly 30 fixed 120 Hz ticks");
+    for (step = 0; step < 30; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_AIRBORNE &&
+              game.hazards[0].position.z > home.z + 2.1f,
+          "the 60-tick hop reaches its readable 2.2-unit apex");
+    for (step = 0; step < 40 && !game.player_captured; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.player_captured && game.hazards[0].phase == HAZARD_CAPTURE,
+          "descending onto the player starts one capture beat");
+    CHECK(game.marble_velocity.x == 0 && game.marble_velocity.y == 0 &&
+              game.marble_velocity.z == 0,
+          "capture freezes player motion immediately");
+    view = native_game_render_view(&game, 0.5f);
+    CHECK(view.hazard_count == 1 && view.hazards == game.hazards &&
+              view.player_captured && view.capturing_hazard == 0 &&
+              view.hazard_capture_time == game.hazard_capture_time,
+          "RenderView publishes interpolatable hazard and capture state");
+
+    for (step = 0; step < 90 && game.player_captured; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){1, 0, 0});
+        if (has_event(&game, GAME_EVENT_FALL, NULL)) ++fall_events;
+    }
+    CHECK(!game.player_captured && game.falls == 1 && fall_events == 1,
+          "capture holds for 78 ticks then emits one fall-style respawn");
+    CHECK(step == 78, "capture duration is exactly 78 fixed ticks (%u)", step);
+    CHECK(game.marble_position.x == game.checkpoint.x &&
+              game.marble_position.y == game.checkpoint.y &&
+              game.hazards[0].phase == HAZARD_DORMANT,
+          "capture preserves the checkpoint and resets the hazard home");
+
+    native_game_init(&game, &muncher_test_level);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    game.marble_position = (Vec3){0.5f, 0, 0.72f};
+    game.previous_marble_position = game.marble_position;
+    game.current_surface = 0;
+    game.grounded = true;
+    twin = game;
+    for (step = 0; step < 170; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+        native_game_update_controls(&twin, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(native_game_state_hash(&game) == native_game_state_hash(&twin),
+          "Muncher pursuit and capture remain deterministic");
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, INPUT_RESTART});
+    CHECK(game.hazards[0].phase == HAZARD_DORMANT &&
+              game.hazards[0].position.x == home.x &&
+              !game.player_captured,
+          "race restart restores the Muncher lifecycle");
+
+    game.countdown_time = 0;
+    game.hazards[0].phase = HAZARD_AIRBORNE;
+    game.hazards[0].position.z += 1.0f;
+    game.shatter_time = 0.03f;
+    {
+        Vec3 frozen = game.hazards[0].position;
+        native_game_update_controls(&game, 0.01f,
+                                    (NativeControls){0, 0, 0});
+        CHECK(game.hazards[0].position.x == frozen.x &&
+                  game.hazards[0].position.y == frozen.y &&
+                  game.hazards[0].position.z == frozen.z,
+              "Muncher motion freezes during the player shatter effect");
+    }
+
+    native_game_start(&game);
+    game.countdown_time = 0;
+    game.player_captured = true;
+    game.capturing_hazard = 0;
+    game.hazards[0].phase = HAZARD_CAPTURE;
+    game.hazard_capture_duration = 0.02f;
+    game.hazard_capture_time = 0.02f;
+    game.hazard_capture_start = game.marble_position;
+    game.time_remaining = 0.005f;
+    native_game_update_controls(&game, 0.01f, (NativeControls){0, 0, 0});
+    native_game_update_controls(&game, 0.01f, (NativeControls){0, 0, 0});
+    CHECK(game.mode == GAME_TIME_UP && game.player_captured &&
+              game.hazard_capture_time == 0 &&
+              game.hazards[0].phase == HAZARD_CAPTURE && game.falls == 0,
+          "time-up preserves a coherent captured pose without post-race respawn");
+
+    {
+        NativeLevel malformed = muncher_test_level;
+        malformed.hazards = NULL;
+        malformed.hazard_count = 1;
+        native_game_init(&game, &malformed);
+        CHECK(game.hazard_count == 0,
+              "a null hazard table safely disables malformed metadata");
+    }
+}
+
 int main(void)
 {
     test_landing_threshold();
@@ -613,6 +802,7 @@ int main(void)
     test_steelie_course_and_lifecycle();
     test_render_and_restart();
     test_time_carry();
+    test_marble_muncher();
     if (failures != 0) {
         fprintf(stderr, "%d native game test(s) failed\n", failures);
         return 1;

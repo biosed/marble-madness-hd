@@ -29,6 +29,24 @@ static const Bumper beginner_bumpers[] = {
     {23.5f, 35.0f, 0.72f, 13.0f, {241,  99, 206}},
 };
 
+/* A route-visible, telegraphed Marble Muncher on the broad lower deck. */
+static const NativeHazardSpec beginner_hazards[] = {
+    {
+        HAZARD_MARBLE_MUNCHER,
+        {7.5f, 36.5f, 2.82f},
+        8,
+        0.82f,
+        4.0f,
+        6.0f,
+        3.0f,
+        2.2f,
+        0.25f,
+        0.50f,
+        0.30f,
+        0.65f,
+    },
+};
+
 static const NativeLevel beginner_level = {
     "BEGINNER RACE",
     beginner_surfaces,
@@ -39,6 +57,8 @@ static const NativeLevel beginner_level = {
     {24.0f, 51.0f, -5.28f},
     1.20f,
     70.0f,
+    beginner_hazards,
+    sizeof(beginner_hazards) / sizeof(beginner_hazards[0]),
 };
 
 /*
@@ -83,6 +103,8 @@ static const NativeLevel intermediate_level = {
     {5.0f, 56.0f, -7.28f},
     1.15f,
     65.0f,
+    NULL,
+    0,
 };
 
 const NativeLevel *native_beginner_level(void)

@@ -221,6 +221,33 @@ static uint32_t autoplay_input(const NativeGame *game)
             control_y += away_y / away_distance * avoidance;
         }
     }
+    for (size_t i = 0; i < game->hazard_count; ++i) {
+        const NativeHazardState *hazard = &game->hazards[i];
+        const NativeHazardSpec *spec = &game->level->hazards[i];
+        int point_count = hazard->phase == HAZARD_WINDUP ||
+                                  hazard->phase == HAZARD_AIRBORNE
+                              ? 2
+                              : 1;
+        if (!hazard->active || hazard->surface_index != surface) continue;
+        for (int point = 0; point < point_count; ++point) {
+            Vec3 avoid = point == 0 ? hazard->position : hazard->hop_target;
+            float away_x = game->marble_position.x - avoid.x;
+            float away_y = game->marble_position.y - avoid.y;
+            float away_distance = hypotf(away_x, away_y);
+            float influence = spec->radius + game->marble_radius + 2.4f;
+            if (away_distance < influence) {
+                float normal_x = 1.0f;
+                float normal_y = 0;
+                float avoidance = (influence - away_distance) * 9.0f;
+                if (away_distance > 0.001f) {
+                    normal_x = away_x / away_distance;
+                    normal_y = away_y / away_distance;
+                }
+                control_x += normal_x * avoidance;
+                control_y += normal_y * avoidance;
+            }
+        }
+    }
     horizontal = control_x - control_y;
     vertical = control_x + control_y;
     if (horizontal > 0.35f) input |= INPUT_RIGHT;

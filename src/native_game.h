@@ -51,6 +51,45 @@ typedef struct Bumper {
     Rgb color;
 } Bumper;
 
+typedef enum NativeHazardType {
+    HAZARD_MARBLE_MUNCHER,
+} NativeHazardType;
+
+typedef enum NativeHazardPhase {
+    HAZARD_DORMANT,
+    HAZARD_WINDUP,
+    HAZARD_AIRBORNE,
+    HAZARD_RECOVER,
+    HAZARD_CAPTURE,
+} NativeHazardPhase;
+
+typedef struct NativeHazardSpec {
+    NativeHazardType type;
+    Vec3 home;
+    unsigned surface_index;
+    float radius;
+    float activation_radius;
+    float chase_radius;
+    float hop_distance;
+    float hop_height;
+    float windup_duration;
+    float flight_duration;
+    float recover_duration;
+    float capture_duration;
+} NativeHazardSpec;
+
+typedef struct NativeHazardState {
+    NativeHazardType type;
+    NativeHazardPhase phase;
+    Vec3 previous_position;
+    Vec3 position;
+    Vec3 hop_start;
+    Vec3 hop_target;
+    float phase_time;
+    unsigned surface_index;
+    bool active;
+} NativeHazardState;
+
 typedef struct NativeLevel {
     const char *name;
     const CourseSurface *surfaces;
@@ -61,6 +100,8 @@ typedef struct NativeLevel {
     Vec3 goal;
     float goal_radius;
     float time_limit;
+    const NativeHazardSpec *hazards;
+    size_t hazard_count;
 } NativeLevel;
 
 typedef enum GameMode {
@@ -90,7 +131,10 @@ typedef struct NativeGameEvent {
     SurfaceMaterial material;
 } NativeGameEvent;
 
-enum { NATIVE_GAME_MAX_EVENTS = 32 };
+enum {
+    NATIVE_GAME_MAX_EVENTS = 32,
+    NATIVE_GAME_MAX_HAZARDS = 8,
+};
 
 enum NativeInput {
     INPUT_UP = 1u << 0,
@@ -128,6 +172,12 @@ typedef struct NativeGame {
     float dizzy_time;
     float shatter_time;
     Vec3 shatter_position;
+    NativeHazardState hazards[NATIVE_GAME_MAX_HAZARDS];
+    size_t hazard_count;
+    float hazard_capture_time;
+    float hazard_capture_duration;
+    Vec3 hazard_capture_start;
+    unsigned capturing_hazard;
     float fall_time;
     float finish_time;
     Vec3 previous_steelie_position;
@@ -148,6 +198,7 @@ typedef struct NativeGame {
     NativeGameEvent events[NATIVE_GAME_MAX_EVENTS];
     size_t event_count;
     bool grounded;
+    bool player_captured;
     bool steelie_active;
     bool steelie_chasing;
     bool steelie_grounded;
