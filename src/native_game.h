@@ -99,6 +99,12 @@ enum NativeInput {
     INPUT_RESTART = 1u << 5,
 };
 
+typedef struct NativeControls {
+    float move_x;
+    float move_y;
+    uint32_t actions;
+} NativeControls;
+
 typedef struct NativeGame {
     const NativeLevel *level;
     GameMode mode;
@@ -128,6 +134,8 @@ const NativeLevel *native_practice_level(void);
 void native_game_init(NativeGame *game, const NativeLevel *level);
 void native_game_start(NativeGame *game);
 void native_game_update(NativeGame *game, float dt, uint32_t input);
+void native_game_update_controls(NativeGame *game, float dt,
+                                 NativeControls controls);
 bool native_level_height(const NativeLevel *level, float x, float y,
                          float *height, unsigned *surface_index);
 uint64_t native_game_state_hash(const NativeGame *game);

@@ -237,13 +237,145 @@ static int level_index_for_key(SDL_Keycode key)
     }
 }
 
+static float gamepad_axis(Sint16 value)
+{
+    const float dead_zone = 0.16f;
+    float normalized = value >= 0 ? (float)value / 32767.0f
+                                  : (float)value / 32768.0f;
+    float magnitude = fabsf(normalized);
+    if (magnitude <= dead_zone) return 0;
+    magnitude = (magnitude - dead_zone) / (1.0f - dead_zone);
+    return normalized < 0 ? -magnitude : magnitude;
+}
+
+static SDL_Gamepad *open_first_gamepad(void)
+{
+    SDL_Gamepad *gamepad = NULL;
+    SDL_JoystickID *gamepads;
+    int count = 0;
+    int i;
+
+    gamepads = SDL_GetGamepads(&count);
+    for (i = 0; i < count && gamepad == NULL; ++i) {
+        gamepad = SDL_OpenGamepad(gamepads[i]);
+    }
+    SDL_free(gamepads);
+    return gamepad;
+}
+
+static NativeControls interactive_controls(uint32_t keyboard, SDL_Gamepad *gamepad,
+                                           float mouse_x, float mouse_y)
+{
+    const float diagonal = 0.70710678f;
+    NativeControls controls = {0, 0,
+                               keyboard & (INPUT_START | INPUT_RESTART)};
+    float screen_x = mouse_x;
+    float screen_y = mouse_y;
+
+    if ((keyboard & INPUT_UP) != 0) {
+        controls.move_x -= diagonal;
+        controls.move_y -= diagonal;
+    }
+    if ((keyboard & INPUT_DOWN) != 0) {
+        controls.move_x += diagonal;
+        controls.move_y += diagonal;
+    }
+    if ((keyboard & INPUT_LEFT) != 0) {
+        controls.move_x -= diagonal;
+        controls.move_y += diagonal;
+    }
+    if ((keyboard & INPUT_RIGHT) != 0) {
+        controls.move_x += diagonal;
+        controls.move_y -= diagonal;
+    }
+
+    if (gamepad != NULL) {
+        screen_x += gamepad_axis(
+            SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX));
+        screen_y += gamepad_axis(
+            SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY));
+        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_LEFT)) {
+            screen_x -= 1;
+        }
+        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) {
+            screen_x += 1;
+        }
+        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_UP)) {
+            screen_y -= 1;
+        }
+        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_DOWN)) {
+            screen_y += 1;
+        }
+        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_START) ||
+            SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH)) {
+            controls.actions |= INPUT_START;
+        }
+        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_BACK)) {
+            controls.actions |= INPUT_RESTART;
+        }
+    }
+
+    controls.move_x += (screen_x + screen_y) * diagonal;
+    controls.move_y += (-screen_x + screen_y) * diagonal;
+    return controls;
+}
+
+static void rumble_for_events(SDL_Gamepad *gamepad, const NativeGame *game)
+{
+    float low = 0;
+    float high = 0;
+    Uint32 duration = 0;
+    size_t i;
+    if (gamepad == NULL) return;
+
+    for (i = 0; i < game->event_count; ++i) {
+        const NativeGameEvent *event = &game->events[i];
+        float strength;
+        switch (event->type) {
+        case GAME_EVENT_IMPACT:
+            strength = fminf(1.0f, event->strength / 14.0f);
+            low = fmaxf(low, strength * 0.75f);
+            high = fmaxf(high, strength);
+            duration = duration > 90 ? duration : 90;
+            break;
+        case GAME_EVENT_BUMPER_HIT:
+            strength = fminf(1.0f, event->strength / 10.0f);
+            low = fmaxf(low, strength);
+            high = fmaxf(high, strength * 0.7f);
+            duration = duration > 120 ? duration : 120;
+            break;
+        case GAME_EVENT_FALL:
+            low = fmaxf(low, 0.65f);
+            high = fmaxf(high, 0.25f);
+            duration = duration > 180 ? duration : 180;
+            break;
+        case GAME_EVENT_FINISH:
+            low = fmaxf(low, 0.40f);
+            high = fmaxf(high, 0.55f);
+            duration = duration > 220 ? duration : 220;
+            break;
+        case GAME_EVENT_SURFACE_CHANGE:
+        case GAME_EVENT_CHECKPOINT:
+            break;
+        }
+    }
+    if (duration != 0) {
+        SDL_RumbleGamepad(gamepad, (Uint16)(low * 65535.0f),
+                          (Uint16)(high * 65535.0f), duration);
+    }
+}
+
 static int run_interactive(const Options *options)
 {
     SDL_Window *window = NULL;
     SDL_Renderer *renderer = NULL;
+    SDL_Gamepad *gamepad = NULL;
     NativeGame game;
     bool running = true;
     uint32_t input = 0;
+    size_t selected_level = options->level_index;
+    float mouse_x = 0;
+    float mouse_y = 0;
     uint64_t previous_time;
     double accumulator = 0;
     int result = 1;
@@ -261,7 +393,8 @@ static int run_interactive(const Options *options)
         goto cleanup;
     }
     SDL_SetRenderVSync(renderer, 1);
-    native_game_init(&game, native_level_by_index(options->level_index));
+    gamepad = open_first_gamepad();
+    native_game_init(&game, native_level_by_index(selected_level));
     if (options->preview_path != NULL) {
         unsigned step;
         native_game_start(&game);
@@ -285,10 +418,41 @@ static int run_interactive(const Options *options)
                 if (event.type == SDL_EVENT_KEY_DOWN && selected >= 0 &&
                     (size_t)selected < native_level_count() &&
                     game.mode != GAME_PLAYING) {
-                    native_game_init(&game, native_level_by_index((size_t)selected));
+                    selected_level = (size_t)selected;
+                    native_game_init(&game, native_level_by_index(selected_level));
                     input = 0;
                 }
                 update_key(&input, event.key.key, event.type == SDL_EVENT_KEY_DOWN, &running);
+            } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
+                mouse_x = fmaxf(-1.0f, fminf(1.0f,
+                    mouse_x + event.motion.xrel * 0.025f));
+                mouse_y = fmaxf(-1.0f, fminf(1.0f,
+                    mouse_y + event.motion.yrel * 0.025f));
+            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                       event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                uint32_t bit = event.button.button == SDL_BUTTON_LEFT
+                                   ? INPUT_START :
+                               event.button.button == SDL_BUTTON_RIGHT
+                                   ? INPUT_RESTART : 0;
+                if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) input |= bit;
+                else input &= ~bit;
+            } else if (event.type == SDL_EVENT_GAMEPAD_ADDED && gamepad == NULL) {
+                gamepad = SDL_OpenGamepad(event.gdevice.which);
+            } else if (event.type == SDL_EVENT_GAMEPAD_REMOVED && gamepad != NULL &&
+                       event.gdevice.which == SDL_GetGamepadID(gamepad)) {
+                SDL_CloseGamepad(gamepad);
+                gamepad = NULL;
+            } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+                       gamepad != NULL && game.mode != GAME_PLAYING &&
+                       event.gbutton.which == SDL_GetGamepadID(gamepad)) {
+                if (event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_LEFT) {
+                    selected_level = (selected_level + native_level_count() - 1) %
+                                     native_level_count();
+                    native_game_init(&game, native_level_by_index(selected_level));
+                } else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
+                    selected_level = (selected_level + 1) % native_level_count();
+                    native_game_init(&game, native_level_by_index(selected_level));
+                }
             }
         }
         now = SDL_GetTicksNS();
@@ -297,7 +461,12 @@ static int run_interactive(const Options *options)
         if (elapsed > 0.1) elapsed = 0.1;
         accumulator += elapsed;
         while (accumulator >= 1.0 / 120.0) {
-            native_game_update(&game, 1.0f / 120.0f, input);
+            NativeControls controls = interactive_controls(input, gamepad,
+                                                           mouse_x, mouse_y);
+            native_game_update_controls(&game, 1.0f / 120.0f, controls);
+            rumble_for_events(gamepad, &game);
+            mouse_x *= expf(-8.0f / 120.0f);
+            mouse_y *= expf(-8.0f / 120.0f);
             accumulator -= 1.0 / 120.0;
         }
         if (!native_render_frame(renderer, &game)) {
@@ -318,6 +487,7 @@ static int run_interactive(const Options *options)
     result = 0;
 
 cleanup:
+    if (gamepad != NULL) SDL_CloseGamepad(gamepad);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();

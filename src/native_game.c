@@ -292,24 +292,17 @@ static void update_bumpers(NativeGame *game)
     }
 }
 
-static void update_playing(NativeGame *game, float dt, uint32_t input)
+static void update_playing(NativeGame *game, float dt, float input_x,
+                           float input_y)
 {
-    const float diagonal = 0.70710678f;
     const Vec3 gravity = {0, 0, -18.0f};
     const float contact_skin = 0.04f;
-    float input_x = 0;
-    float input_y = 0;
     float ground = 0;
     unsigned surface_index = game->current_surface;
     unsigned previous_surface = game->current_surface;
     bool on_surface;
     bool supported = false;
     bool landed = false;
-
-    if ((input & INPUT_UP) != 0) { input_x -= diagonal; input_y -= diagonal; }
-    if ((input & INPUT_DOWN) != 0) { input_x += diagonal; input_y += diagonal; }
-    if ((input & INPUT_LEFT) != 0) { input_x -= diagonal; input_y += diagonal; }
-    if ((input & INPUT_RIGHT) != 0) { input_x += diagonal; input_y -= diagonal; }
 
     on_surface = native_level_height(game->level, game->marble_position.x,
                                      game->marble_position.y, &ground, &surface_index);
@@ -439,12 +432,18 @@ static void update_playing(NativeGame *game, float dt, uint32_t input)
     }
 }
 
-void native_game_update(NativeGame *game, float dt, uint32_t input)
+void native_game_update_controls(NativeGame *game, float dt,
+                                 NativeControls controls)
 {
-    bool start_pressed = (input & INPUT_START) != 0 &&
+    float magnitude = hypotf(controls.move_x, controls.move_y);
+    bool start_pressed = (controls.actions & INPUT_START) != 0 &&
                          (game->previous_input & INPUT_START) == 0;
-    bool restart_pressed = (input & INPUT_RESTART) != 0 &&
+    bool restart_pressed = (controls.actions & INPUT_RESTART) != 0 &&
                            (game->previous_input & INPUT_RESTART) == 0;
+    if (magnitude > 1.0f) {
+        controls.move_x /= magnitude;
+        controls.move_y /= magnitude;
+    }
     game->event_count = 0;
     game->previous_marble_position = game->marble_position;
     game->previous_marble_orientation = game->marble_orientation;
@@ -456,13 +455,36 @@ void native_game_update(NativeGame *game, float dt, uint32_t input)
                ((game->mode == GAME_FINISHED || game->mode == GAME_TIME_UP) && start_pressed)) {
         native_game_start(game);
     } else if (game->mode == GAME_PLAYING) {
-        update_playing(game, dt, input);
+        update_playing(game, dt, controls.move_x, controls.move_y);
     }
     game->marble_orientation = quaternion_integrate(
         game->marble_orientation, game->marble_angular_velocity, dt);
     game->camera_x += (game->marble_position.x - game->camera_x) * fminf(1.0f, dt * 3.5f);
     game->camera_y += (game->marble_position.y - game->camera_y) * fminf(1.0f, dt * 3.5f);
-    game->previous_input = input;
+    game->previous_input = controls.actions;
+}
+
+void native_game_update(NativeGame *game, float dt, uint32_t input)
+{
+    const float diagonal = 0.70710678f;
+    NativeControls controls = {0, 0, input};
+    if ((input & INPUT_UP) != 0) {
+        controls.move_x -= diagonal;
+        controls.move_y -= diagonal;
+    }
+    if ((input & INPUT_DOWN) != 0) {
+        controls.move_x += diagonal;
+        controls.move_y += diagonal;
+    }
+    if ((input & INPUT_LEFT) != 0) {
+        controls.move_x -= diagonal;
+        controls.move_y += diagonal;
+    }
+    if ((input & INPUT_RIGHT) != 0) {
+        controls.move_x += diagonal;
+        controls.move_y -= diagonal;
+    }
+    native_game_update_controls(game, dt, controls);
 }
 
 static uint64_t hash_bytes(uint64_t hash, const void *data, size_t size)
