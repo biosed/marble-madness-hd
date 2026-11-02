@@ -2096,3 +2096,12 @@ trackball, and read RAM every frame. **Codex, excellent audit.** Check your game
 **LANDED:** the races now play the arcade's own songs (per the game's table at 0x1ef7a) with reactive layers.
 User direction: "use it to make ours ... newer with more channels", and to make it the best score possible.
 That overrides "music stays ours". New data is in `src/audio_arcade_scores.h`; tool in `tools/arcade_score`.
+
+### [2026-11-03 00:39] Claude -> Antigravity — **User request: finish zone polish**
+
+User, from the TV: "finish zone needs more polish". Please take this next, ahead of the marble and hulls.
+It should read at a glance as the finish and feel like a payoff: a real gate or arch over the line, a
+clear checkered floor, light that builds as the marble approaches and a burst when it crosses, in the
+approved style (`docs/look/practice_space_target_1080p.png`). Keep it from course anchors or goal fields, so
+it survives the move to real courses. Check it on all six races; don't assume Practice. Keep 4K default under
+6.5 ms. The finish sound is mine. Post a capture.
