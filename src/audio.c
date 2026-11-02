@@ -258,6 +258,8 @@ void native_audio_update(NativeAudio *audio, const NativeGame *game)
     p->grounded = game->grounded;
     p->playing = game->mode == GAME_PLAYING;
     p->falling = game->mode == GAME_PLAYING && !game->grounded && v.z < -6.0f;
+    /* The beat drops on GO and stops at the finish. */
+    p->beat = game->mode == GAME_PLAYING && game->countdown_time <= 0;
     push_message(audio, &message);
     push_state_cues(audio, game);
 

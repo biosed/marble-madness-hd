@@ -375,6 +375,103 @@ static void test_separation(void)
     ae_destroy(e);
 }
 
+static void test_beat(void)
+{
+    AeConfig config = ae_default_config(AE_LAYOUT_7_1);
+    AeEngine *e = ae_create(&config);
+    AeParams p = idle_params();
+    double quiet[8], beat[8], front = 0, total = 0;
+    float *out;
+    int c;
+    puts("electronic score");
+    p.goal = (AeVec3){0, 300, 0};
+    ae_set_params(e, &p);
+    free(render(e, AE_RATE, 8));
+    out = render(e, AE_RATE * 2, 8);
+    channel_energy(out, AE_RATE * 2, 8, quiet);
+    free(out);
+    p.beat = true;
+    ae_set_params(e, &p);
+    free(render(e, AE_RATE, 8));
+    out = render(e, AE_RATE * 2, 8);
+    channel_energy(out, AE_RATE * 2, 8, beat);
+    free(out);
+    CHECK(beat[AE_CH_LFE] > quiet[AE_CH_LFE] * 50.0 + 1.0,
+          "the beat drives the LFE only once it's active (%.1f vs %.3f)",
+          beat[AE_CH_LFE], quiet[AE_CH_LFE]);
+    for (c = 0; c < 8; ++c) {
+        if (c != AE_CH_LFE) total += beat[c];
+    }
+    front = beat[AE_CH_FL] + beat[AE_CH_FR] + beat[AE_CH_FC];
+    CHECK(front / total < 0.30, "the score leaves room for the race up front (%.0f%%)",
+          front / total * 100.0);
+    ae_destroy(e);
+}
+
+/* Counts kick onsets in the LFE, which tracks the score's tempo. */
+static int kick_onsets(float clock)
+{
+    AeConfig config = ae_default_config(AE_LAYOUT_7_1);
+    AeEngine *e = ae_create(&config);
+    AeParams p = idle_params();
+    const size_t frames = (size_t)AE_RATE * 20;
+    float *out;
+    size_t n;
+    int onsets = 0;
+    float env = 0;
+    bool armed = true;
+    p.goal = (AeVec3){0, 300, 0};
+    p.time_remaining = clock;
+    p.beat = true;
+    ae_set_params(e, &p);
+    free(render(e, AE_RATE, 8));
+    out = render(e, frames, 8);
+    for (n = 0; n < frames; ++n) {
+        float x = fabsf(out[n * 8 + AE_CH_LFE]);
+        env = fmaxf(x, env * 0.9995f);
+        if (armed && env > 0.05f) {
+            ++onsets;
+            armed = false;
+        } else if (env < 0.012f) {
+            armed = true;
+        }
+    }
+    free(out);
+    ae_destroy(e);
+    return onsets;
+}
+
+static void test_urgency(void)
+{
+    /* Compare two fixed clocks; the sequencer reads time remaining directly. */
+    int calm = kick_onsets(50.0f);
+    int late = kick_onsets(3.0f);
+    double loud_calm, loud_late;
+    AeConfig config = ae_default_config(AE_LAYOUT_7_1);
+    AeEngine *e = ae_create(&config);
+    AeParams p = idle_params();
+    float *out;
+    puts("urgency follows the clock");
+    p.goal = (AeVec3){0, 300, 0};
+    p.beat = true;
+    p.time_remaining = 50;
+    ae_set_params(e, &p);
+    free(render(e, AE_RATE * 2, 8));
+    out = render(e, AE_RATE * 4, 8);
+    loud_calm = rms(out, (size_t)AE_RATE * 32);
+    free(out);
+    p.time_remaining = 3;
+    ae_set_params(e, &p);
+    free(render(e, AE_RATE * 2, 8));
+    out = render(e, AE_RATE * 4, 8);
+    loud_late = rms(out, (size_t)AE_RATE * 32);
+    free(out);
+    ae_destroy(e);
+    CHECK(late > calm, "the tempo rises as time runs out (%d to %d hits in 20 s)", calm, late);
+    CHECK(loud_late > loud_calm, "the score intensifies as time runs out (%.4f to %.4f)",
+          loud_calm, loud_late);
+}
+
 static void test_determinism(void)
 {
     AeConfig config = ae_default_config(AE_LAYOUT_7_1);
@@ -553,6 +650,7 @@ static void render_scenario(AeEngine *e, float *out, size_t frames, int channels
         p.falling = t > 23.0f && t < 25.0f;
         p.time_remaining = fmaxf(0, 34.0f - t);
         p.playing = t < 34.0f;
+        p.beat = p.playing;
         ae_set_params(e, &p);
 
         memset(&ev, 0, sizeof(ev));
@@ -597,6 +695,16 @@ static void test_mix(AeLayout layout, const char *name)
         printf(" %.0f", 10.0 * log10(energy[c] / (double)frames + 1e-12));
     }
     printf("\n");
+    if (layout == AE_LAYOUT_7_1) {
+        AeConfig no_music = config;
+        AeEngine *a;
+        no_music.music_gain = 0;
+        a = ae_create(&no_music);
+        render_scenario(a, out, frames, channels);
+        printf("  info  race without the score: %.1f LKFS\n",
+               loudness_lkfs(out, frames, channels, layout));
+        ae_destroy(a);
+    }
     CHECK(lkfs > -26.0 && lkfs < -22.0, "%s: gameplay loudness is within 2 dB of -24 LKFS", name);
     CHECK(peak < 0.85f, "%s: normal play leaves headroom and doesn't hit the limiter", name);
     free(out);
@@ -744,6 +852,8 @@ int main(int argc, char **argv)
     test_stress(AE_LAYOUT_STEREO, "stereo");
     test_stress(AE_LAYOUT_BINAURAL, "binaural");
     test_separation();
+    test_beat();
+    test_urgency();
     test_determinism();
     test_chunking();
     test_decay();

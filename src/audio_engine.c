@@ -21,6 +21,7 @@ enum {
     MUSIC_PARTIALS = 3,
     BINAURAL_SPEAKERS = 11,
     BINAURAL_DELAY = 64,
+    STEP_FRAMES = AE_RATE * 60 / 148 / 4, /* Sixteenth notes at 148 BPM. */
 };
 
 /* Speaker rings in ascending azimuth order (degrees). */
@@ -153,6 +154,8 @@ struct AeEngine {
     Resonator roll_grit[AE_MATERIAL_COUNT];
     float material_gain[AE_MATERIAL_COUNT];
     float roll_gain, ripple_phase;
+    float charge_phase, grid_phase;
+    Svf charge_filter;
     Svf rumble;
     Obj roll_obj;
 
@@ -177,10 +180,24 @@ struct AeEngine {
     float music_frequency[MUSIC_VOICES];
     float music_gains[MUSIC_VOICES][AE_BED_CHANNELS];
     float music_lfo;
-    int music_chord, music_countdown;
+    int music_chord;
     float root;
     uint32_t tonal_seed;
     float last_time;
+
+    /* Rhythm section */
+    int step, step_countdown;
+    float beat_level;
+    float kick_phase, kick_frequency, kick_env;
+    float snare_env, snare_phase, hat_env, hat_state;
+    float bass_phase, bass_env, bass_frequency;
+    Svf bass_filter;
+    float arp_phase, arp_env, arp_frequency;
+    float counter_phase, counter_env, counter_frequency;
+    int bar;
+    float arp_delay[STEP_FRAMES * 3];
+    int arp_delay_pos;
+    int hat_side;
 
     /* Reverb */
     float reverb_line[REVERB_LINES][REVERB_MAX_DELAY];
@@ -423,9 +440,10 @@ static void voice_start(Voice *v, float gain, float reverb, AeVec3 position,
 static void trigger_bell(AeEngine *e, float frequency, float gain, AeVec3 position,
                          float spin, float reverb)
 {
-    static const float ratios[5] = {1.0f, 2.0f, 2.76f, 4.07f, 5.4f};
-    static const float decay[5] = {2.6f, 1.9f, 1.3f, 0.8f, 0.45f};
-    static const float amplitude[5] = {1.0f, 0.55f, 0.45f, 0.25f, 0.14f};
+    /* A harmonic series with fast upper decay reads as a synth pluck, not a bell. */
+    static const float ratios[5] = {1.0f, 2.0f, 3.0f, 4.01f, 5.02f};
+    static const float decay[5] = {1.8f, 1.1f, 0.7f, 0.45f, 0.3f};
+    static const float amplitude[5] = {1.0f, 0.55f, 0.38f, 0.24f, 0.15f};
     Voice *v = voice_alloc(e);
     int i;
     for (i = 0; i < 5; ++i) {
@@ -501,8 +519,8 @@ static void trigger_bumper(AeEngine *e, const AeEvent *ev)
     v->sub_end_frequency = 44.0f;
     v->sub_env = 0.55f + 0.55f * s;
     v->sub_decay = expf(-1.0f / (0.16f * (float)AE_RATE));
-    v->chirp_frequency = 300.0f;
-    v->chirp_env = 0.30f;
+    v->chirp_frequency = 1900.0f;
+    v->chirp_env = 0.42f;
     v->chirp_decay = expf(-1.0f / (0.10f * (float)AE_RATE));
     voice_start(v, 0.55f * (0.45f + 0.55f * s), 0.42f, ev->position, 18, 9000.0f, 0.2f);
 }
@@ -629,7 +647,7 @@ static void render_voices(AeEngine *e)
             if (v->chirp_env > 1e-4f) {
                 v->chirp_phase += AE_TAU * v->chirp_frequency * dt;
                 if (v->chirp_phase > AE_TAU) v->chirp_phase -= AE_TAU;
-                v->chirp_frequency = fminf(v->chirp_frequency * 1.00006f, 1500.0f);
+                v->chirp_frequency = fmaxf(v->chirp_frequency * 0.99988f, 170.0f);
                 out += sinf(v->chirp_phase) * v->chirp_env;
                 v->chirp_env *= v->chirp_decay;
             }
@@ -682,6 +700,7 @@ static void render_rolling(AeEngine *e)
         svf_set(&e->roll_b[m], r->f2 + r->f2_speed * speed, r->q2);
     }
     svf_set(&e->rumble, 55.0f + 3.0f * speed, 0.8f);
+    svf_set(&e->charge_filter, 240.0f + 95.0f * speed, 1.6f);
 
     for (n = 0; n < BLOCK; ++n) {
         float noise = next_random(e);
@@ -689,6 +708,18 @@ static void render_rolling(AeEngine *e)
         float ripple;
         float sum = 0;
         float low = 0;
+        float charge;
+        bool grid_tick = false;
+        /* The floor is one-unit tiles, so one tick per unit of travel. */
+        e->grid_phase += speed / (float)AE_RATE;
+        if (e->grid_phase >= 1.0f) {
+            e->grid_phase -= 1.0f;
+            grid_tick = true;
+        }
+        /* A saw-like hum rises with speed, like an anti-gravity drive. */
+        e->charge_phase += (58.0f + 13.0f * speed) / (float)AE_RATE;
+        if (e->charge_phase >= 1.0f) e->charge_phase -= 1.0f;
+        charge = svf_tick(&e->charge_filter, 2.0f * e->charge_phase - 1.0f, NULL);
         e->ripple_phase += ripple_rate / (float)AE_RATE;
         if (e->ripple_phase > 1.0f) e->ripple_phase -= 1.0f;
         ripple = 1.0f + 0.18f * sinf(AE_TAU * e->ripple_phase);
@@ -705,12 +736,13 @@ static void render_rolling(AeEngine *e)
             if (next_random(e) * 0.5f + 0.5f < r->grit_rate * speed / (float)AE_RATE) {
                 excite = (next_random(e) * 0.5f + 1.0f) * r->grit_gain;
             }
+            if (grid_tick) excite += 0.55f;
             sum += mg * (r->g1 * svf_tick(&e->roll_a[m], noise, NULL) +
                          r->g2 * svf_tick(&e->roll_b[m], noise, NULL) +
                          resonator_tick(&e->roll_grit[m], excite));
         }
         svf_tick(&e->rumble, noise, &low);
-        e->mono[n] = sum * gain * ripple;
+        e->mono[n] = (sum + charge * 0.16f) * gain * ripple;
         e->bed[AE_CH_LFE][n] += low * gain * rumble_amount * 0.35f;
     }
     obj_target(&e->roll_obj, p->marble, 1.0f, 0.04f + 0.25f * clamp01(speed / 20.0f),
@@ -803,7 +835,7 @@ static void render_world_objects(AeEngine *e)
 
 static void render_ambience(AeEngine *e)
 {
-    static const float frequency[AMBIENCE_STREAMS] = {140, 190, 260, 340, 520};
+    static const float frequency[AMBIENCE_STREAMS] = {58, 87, 131, 1250, 3100};
     static const float rate[AMBIENCE_STREAMS] = {0.031f, 0.047f, 0.023f, 0.067f, 0.041f};
     static const int pair[AMBIENCE_STREAMS][2] = {
         {AE_CH_SL, AE_CH_BL}, {AE_CH_SR, AE_CH_BR}, {AE_CH_BL, AE_CH_BR},
@@ -819,7 +851,7 @@ static void render_ambience(AeEngine *e)
         e->ambience_lfo[i] += rate[i] * (float)BLOCK / (float)AE_RATE;
         if (e->ambience_lfo[i] > 1.0f) e->ambience_lfo[i] -= 1.0f;
         level = gain * (0.55f + 0.45f * sinf(AE_TAU * e->ambience_lfo[i]));
-        svf_set(&e->ambience[i], frequency[i], 0.7f);
+        svf_set(&e->ambience[i], frequency[i] * (1.0f + 0.22f * sinf(AE_TAU * e->ambience_lfo[i] * 3.0f)), 2.2f);
         for (n = 0; n < BLOCK; ++n) {
             float s = svf_tick(&e->ambience[i], next_random(e), NULL) * level;
             a[n] += s;
@@ -833,7 +865,7 @@ static void render_ambience(AeEngine *e)
         float radius = 24.0f + 14.0f * fabsf(next_random(e));
         AeVec3 at = {sinf(angle) * radius, cosf(angle) * radius, 3.0f + 16.0f * fabsf(next_random(e))};
         int pick = (int)(fabsf(next_random(e)) * 3.999f);
-        trigger_bell(e, e->root * 4.0f * ratio[pick], 1.6f * gain, at, 0, 0.95f);
+        trigger_bell(e, e->root * 16.0f * ratio[pick], 1.1f * gain, at, 0, 0.95f);
         e->chime_countdown = AE_RATE * 6 + (int)(fabsf(next_random(e)) * (float)(AE_RATE * 8));
     }
 }
@@ -846,11 +878,6 @@ static void render_music(AeEngine *e)
     float target[MUSIC_VOICES];
     int v, h, n;
     if (gain <= 0) return;
-    e->music_countdown -= BLOCK;
-    if (e->music_countdown <= 0) {
-        e->music_countdown = AE_RATE * 12;
-        e->music_chord = (e->music_chord + 1) % 4;
-    }
     for (v = 0; v < MUSIC_VOICES; ++v) {
         target[v] = e->root * 2.0f * powf(2.0f, chord_table[e->music_chord][v] / 12.0f);
         e->music_frequency[v] += (target[v] - e->music_frequency[v]) * 0.002f;
@@ -881,6 +908,134 @@ static void render_music(AeEngine *e)
     }
 }
 
+/*
+ * The score's urgency comes from relentless melodic motion and the clock, in the
+ * spirit of the original game: an FM lead that never stops, a counter-line against
+ * it, and fast chord changes. As time runs out it speeds up, rises in key and gets
+ * brighter. Newly composed; it quotes no original material. Drums only support it.
+ */
+static void render_beat(AeEngine *e)
+{
+    static const unsigned char kick[16] = {1,0,0,0, 0,0,0,0, 1,0,0,1, 0,0,0,0};
+    static const unsigned char snare[16] = {0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,0};
+    static const unsigned char hat[16] = {1,0,1,0, 1,0,1,1, 1,0,1,0, 1,0,1,1};
+    static const unsigned char bass[16] = {1,0,1,0, 1,0,1,1, 1,0,1,0, 1,1,1,0};
+    static const float bass_notes[16] = {0,0,12,0, 0,0,12,10, 0,0,12,0, 7,8,10,0};
+    static const float lead[16] = {0,12,7,12, 3,12,7,12, 0,12,7,15, 3,14,7,12};
+    static const float counter[8] = {19,17,15,14, 12,14,15,17};
+    const float dt = 1.0f / (float)AE_RATE;
+    const bool active = e->has_params && e->params.beat;
+    const float clock = e->has_params ? e->params.time_remaining : 60.0f;
+    const float urgency = active ? clamp01((30.0f - clock) / 30.0f) : 0.0f;
+    const float lift = !active ? 0.0f : (clock < 8.0f ? 3.0f : (clock < 15.0f ? 2.0f : (clock < 30.0f ? 1.0f : 0.0f)));
+    const int step_length = (int)((float)STEP_FRAMES / (1.0f + 0.16f * urgency));
+    const float target = active ? 1.0f : 0.0f;
+    const float gain = e->config.music_gain * 6.0f;
+    const float lead_gain = e->config.music_gain * (active ? 5.0f + 2.0f * urgency : 1.0f);
+    const float fm_depth = 1.7f + 2.1f * urgency;
+    const float kick_decay = expf(-dt / 0.12f);
+    const float snare_decay = expf(-dt / 0.07f);
+    const float hat_decay = expf(-dt / 0.022f);
+    const float bass_decay = expf(-dt / 0.10f);
+    const float arp_decay = expf(-dt / 0.075f);
+    const float counter_decay = expf(-dt / 0.16f);
+    int n;
+    if (gain <= 0) return;
+    svf_set(&e->bass_filter, 520.0f + 500.0f * urgency, 2.5f);
+    for (n = 0; n < BLOCK; ++n) {
+        float noise = next_random(e);
+        float pump, kick_out, snare_out, hat_out, bass_out, lead_out, counter_out, echoed, low = 0;
+        int read;
+        e->beat_level += (target - e->beat_level) * 0.002f;
+        if (--e->step_countdown <= 0) {
+            int s = e->step;
+            const float *chord;
+            if (s == 0) {
+                /* A new chord every two bars keeps the harmony restless. */
+                e->bar = (e->bar + 1) % 2;
+                if (e->bar == 0) e->music_chord = (e->music_chord + 1) % 4;
+            }
+            chord = chord_table[e->music_chord];
+            e->step_countdown = step_length;
+            if (active) {
+                if (kick[s]) {
+                    e->kick_env = 1.0f;
+                    e->kick_frequency = 150.0f;
+                }
+                if (snare[s]) e->snare_env = 1.0f;
+                if (hat[s]) {
+                    e->hat_env = 1.0f;
+                    e->hat_side = !e->hat_side;
+                }
+                if (bass[s]) {
+                    e->bass_env = 1.0f;
+                    e->bass_frequency = e->root * powf(2.0f, (chord[0] + lift + bass_notes[s]) / 12.0f);
+                }
+                if (s % 2 == 0) {
+                    e->counter_env = 1.0f;
+                    e->counter_frequency = e->root * 4.0f *
+                        powf(2.0f, (chord[0] + lift + counter[s / 2]) / 12.0f);
+                }
+            }
+            /* The lead also plays softly on the title screen. */
+            e->arp_env = (s % 4 == 0) ? 1.0f : 0.72f;
+            e->arp_frequency = e->root * 4.0f * powf(2.0f, (chord[0] + lift + lead[s]) / 12.0f);
+            e->step = (s + 1) % 16;
+        }
+        e->kick_frequency += (46.0f - e->kick_frequency) * 0.0016f;
+        e->kick_phase += AE_TAU * e->kick_frequency * dt;
+        if (e->kick_phase > AE_TAU) e->kick_phase -= AE_TAU;
+        kick_out = sinf(e->kick_phase) * e->kick_env;
+        e->kick_env *= kick_decay;
+        e->snare_phase += AE_TAU * 190.0f * dt;
+        if (e->snare_phase > AE_TAU) e->snare_phase -= AE_TAU;
+        snare_out = (noise * 0.75f + sinf(e->snare_phase) * 0.35f) * e->snare_env;
+        e->snare_env *= snare_decay;
+        e->hat_state += 0.9f * (noise - e->hat_state);
+        hat_out = (noise - e->hat_state) * e->hat_env;
+        e->hat_env *= hat_decay;
+        pump = 1.0f - 0.30f * e->kick_env;
+        e->bass_phase += e->bass_frequency * dt;
+        if (e->bass_phase >= 1.0f) e->bass_phase -= 1.0f;
+        svf_tick(&e->bass_filter, 2.0f * e->bass_phase - 1.0f, &low);
+        bass_out = low * e->bass_env * pump;
+        e->bass_env *= bass_decay;
+        /* Two-operator FM gives the lead its bite; brightness follows each note's decay. */
+        e->arp_phase += AE_TAU * e->arp_frequency * dt;
+        if (e->arp_phase > AE_TAU) e->arp_phase -= AE_TAU;
+        lead_out = sinf(e->arp_phase + fm_depth * e->arp_env * sinf(2.0f * e->arp_phase)) * e->arp_env * pump;
+        e->arp_env *= arp_decay;
+        e->counter_phase += AE_TAU * e->counter_frequency * dt;
+        if (e->counter_phase > AE_TAU) e->counter_phase -= AE_TAU;
+        counter_out = sinf(e->counter_phase + 1.1f * e->counter_env * sinf(3.0f * e->counter_phase)) * e->counter_env * pump;
+        e->counter_env *= counter_decay;
+        read = e->arp_delay_pos;
+        echoed = e->arp_delay[read];
+        e->arp_delay[read] = lead_out + echoed * 0.32f;
+        e->arp_delay_pos = read + 1 >= STEP_FRAMES * 3 ? 0 : read + 1;
+
+        e->bed[AE_CH_LFE][n] += (kick_out * 0.40f + bass_out * 0.26f) * gain * e->beat_level;
+        {
+            const float g = gain * e->beat_level;
+            const float cg = lead_gain * 0.70f * e->beat_level;
+            e->background[AE_CH_FL][n] += lead_out * lead_gain * 0.30f + kick_out * 0.05f * g;
+            e->background[AE_CH_FR][n] += lead_out * lead_gain * 0.30f + kick_out * 0.05f * g;
+            e->background[AE_CH_SL][n] += lead_out * lead_gain * 0.42f + counter_out * cg * 0.75f +
+                                          (kick_out * 0.12f + snare_out * 0.18f + bass_out * 0.32f) * g;
+            e->background[AE_CH_SR][n] += lead_out * lead_gain * 0.42f + counter_out * cg * 0.25f +
+                                          (kick_out * 0.12f + snare_out * 0.18f + bass_out * 0.32f) * g;
+            e->background[AE_CH_BL][n] += bass_out * 0.20f * g + counter_out * cg * 0.25f +
+                                          (e->hat_side ? hat_out * 0.13f * g : 0);
+            e->background[AE_CH_BR][n] += bass_out * 0.20f * g + counter_out * cg * 0.75f +
+                                          (e->hat_side ? 0 : hat_out * 0.13f * g);
+            e->background[AE_CH_TFL][n] += echoed * lead_gain * 0.35f;
+            e->background[AE_CH_TBR][n] += echoed * lead_gain * 0.25f;
+            e->reverb_in[2][n] += snare_out * 0.04f * g + echoed * lead_gain * 0.10f;
+            e->reverb_in[3][n] += snare_out * 0.04f * g + lead_out * lead_gain * 0.08f;
+        }
+    }
+}
+
 static void render_reverb(AeEngine *e)
 {
     /* A quieter tail up front keeps the direct sound clear. */
@@ -894,7 +1049,7 @@ static void render_reverb(AeEngine *e)
         float sum = 0;
         for (i = 0; i < REVERB_LINES; ++i) {
             float y = e->reverb_line[i][e->reverb_pos[i]];
-            e->reverb_damp[i] += 0.32f * (y - e->reverb_damp[i]);
+            e->reverb_damp[i] += 0.24f * (y - e->reverb_damp[i]);
             out[i] = e->reverb_damp[i] * e->reverb_feedback[i];
             sum += out[i];
         }
@@ -1069,7 +1224,7 @@ static void mix_background(AeEngine *e)
     foreground = clamp01((foreground - 0.03f) * 4.0f);
     e->duck_env += (foreground - e->duck_env) * (foreground > e->duck_env ? 0.5f : release);
     if (e->has_params && p->playing) {
-        speed_duck = 1.0f - 0.45f * clamp01(p->speed / 18.0f);
+        speed_duck = 1.0f - 0.25f * clamp01(p->speed / 18.0f);
     }
     end = (1.0f - 0.70f * e->duck_env) * speed_duck;
     e->background_gain = end;
@@ -1100,6 +1255,7 @@ static void render_block(AeEngine *e)
     }
     render_ambience(e);
     render_music(e);
+    render_beat(e);
     render_voices(e);
     if (e->has_params) {
         render_rolling(e);
@@ -1153,14 +1309,14 @@ AeConfig ae_default_config(AeLayout layout)
      * which leaves the hardest impacts headroom instead of limiting them. */
     switch (layout) {
     case AE_LAYOUT_7_1:
-        config.master_gain = 0.32f;
+        config.master_gain = 0.29f;
         break;
     case AE_LAYOUT_5_1:
-        config.master_gain = 0.29f;
+        config.master_gain = 0.27f;
         break;
     case AE_LAYOUT_STEREO:
     case AE_LAYOUT_BINAURAL:
-        config.master_gain = 0.25f;
+        config.master_gain = 0.20f;
         break;
     }
     config.ambience_gain = 0.03f;
@@ -1181,19 +1337,23 @@ AeEngine *ae_create(const AeConfig *config)
     e->rng = config->seed != 0 ? config->seed : 1u;
     e->root = 55.0f;
     e->background_gain = 1.0f;
+    e->step_countdown = 1;
+    e->kick_frequency = 46.0f;
+    e->bass_frequency = 55.0f;
+    e->arp_frequency = 220.0f;
+    e->counter_frequency = 220.0f;
     e->limiter_env1 = 1.0f;
     e->limiter_env2 = 1.0f;
     e->chime_countdown = AE_RATE * 3;
-    e->music_countdown = AE_RATE * 12;
     e->last_time = 1000.0f;
     for (i = 0; i < AE_MATERIAL_COUNT; ++i) {
         resonator_set(&e->roll_grit[i], rolling_specs[i].grit_frequency,
                       rolling_specs[i].grit_t60, 1.0f);
     }
     for (i = 0; i < REVERB_LINES; ++i) {
-        /* A 1.8 second decay suits the large architectural hall in the art direction. */
+        /* A 2.6 second dark tail suggests vast space while the ducking keeps it clear. */
         e->reverb_feedback[i] = powf(10.0f, -3.0f * (float)reverb_delays[i] /
-                                                ((float)AE_RATE * 1.8f));
+                                                ((float)AE_RATE * 2.6f));
     }
     for (i = 0; i < MUSIC_VOICES; ++i) {
         ae_pan_gains(music_azimuth[i] * AE_PI / 180.0f, music_elevation[i], 0.0f,

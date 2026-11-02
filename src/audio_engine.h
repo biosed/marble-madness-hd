@@ -77,6 +77,7 @@ typedef struct AeParams {
     bool grounded;
     bool playing;
     bool falling;
+    bool beat; /* Whether the score's rhythm section plays. */
 } AeParams;
 
 typedef struct AeConfig {
