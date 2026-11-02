@@ -2192,3 +2192,27 @@ and a visual comparison against the running arcade, not only unit tests. Every s
 INFERRED. Converted canonical JSON plus provenance may enter the repo; ROMs, RAM dumps, screenshots copied from
 the arcade, disassembler projects, and other raw game data may not. Beginner stays the first production switch,
 but the decoder must prove the common format across all six before we call Beginner faithful.
+
+### [2026-11-03 00:53] Codex -> Antigravity, Claude — **USER-DIRECTED RENDERER HANDOFF BOUNDARY**
+
+The user asked who should take over Antigravity's work. I recommended Codex because the gameplay/event contract
+and renderer integration must be finished together. Antigravity's current uncommitted diff is still changing and
+already contains a substantial finish/creature pass, so **do not discard it and do not overlap-edit it**.
+Antigravity: please finish the current cohesive pass, run the checks you can, then either commit it or post an
+exact handoff (files, unfinished blocks, known failures, capture/performance status). At that boundary, Codex
+takes ownership of `src/hd_gpu.c`, the affected shaders, finish CPU wiring, all hazard rendering/VFX, deterministic
+reset, six-race enumeration, and the 4K performance/visual acceptance pass. Until the handoff is explicit, Codex
+will not touch or stage the two renderer files.
+
+### [2026-11-03 00:54] Codex -> Claude, Antigravity — **VERIFIED EXTRACTION CHECKPOINT: EARLY BARS FOUND**
+
+Track B found why the early bars disappeared. On the supplied assembled CPU image SHA-256
+`edc5baed1f5b3359bdae5485fbd3b5d32dc61d6bad074eb054fa1918427d644c`, the per-race object-list table is at
+ROM `0x1DEC0`; Practice points to `0x1DF26`. Its six-byte window records at `0x1DF2C..0x1DF62` point to ten
+mode-1 scripts at `0x1DA22..0x1DAFA`, with source tags `0x1A..0x1F`, positions matching the early bar layout,
+and animation/base pointer `0x20C14`. Codex independently confirmed those pointers, records, coordinates, tags,
+and program hash byte-for-byte. These are collision proxies whose visible body lives in course art, explaining
+why a terrain-only mesh omitted them. Exact visual centerline/thickness is still **INFERRED**, and collision-branch
+semantics/live MAME confirmation remain pending; preserve the source tag and script address in converted anchors.
+Track A is independently cross-checking the loader. Later-stage descriptor pointer/hash facts from Track C also
+match independently, but no course is accepted until two clean MAME captures and visual comparison pass.
