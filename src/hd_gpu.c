@@ -638,8 +638,15 @@ static void mb_add_hull_wall_and_bands(MeshBuilder *mb,
 /*
  * WipEout V-Shaped Amber Speed-Pad Chevrons on Sloped Ramps (space.py lines 89-106)
  */
-static void mb_add_wipeout_chevrons(MeshBuilder *mb, const CourseSurface *s)
+static void mb_add_wipeout_chevrons(MeshBuilder *mb, const NativeLevel *level, size_t index)
 {
+    const CourseSurface *s = &level->surfaces[index];
+    /* Point along the route, not downhill: some ramps are climbed. */
+    const CourseSurface *from = index > 0 ? &level->surfaces[index - 1] : s;
+    const CourseSurface *to = index + 1 < level->surface_count
+                                  ? &level->surfaces[index + 1] : s;
+    float route_x = (to->x0 + to->x1) - (from->x0 + from->x1);
+    float route_y = (to->y0 + to->y1) - (from->y0 + from->y1);
     float dx = s->x1 - s->x0;
     float dy = s->y1 - s->y0;
     float mx0 = 0.5f * (s->x0 + s->x1);
@@ -656,25 +663,28 @@ static void mb_add_wipeout_chevrons(MeshBuilder *mb, const CourseSurface *s)
     n = surface_norm(s);
     if (fabsf(s->slope_y) >= fabsf(s->slope_x)) {
         along_y = true;
-        d = (s->slope_y < 0.0f) ? 1.0f : -1.0f;
+        d = (route_y > 0.0f) ? 1.0f : -1.0f;
         length = dy;
         widthv = dx;
     } else {
         along_y = false;
-        d = (s->slope_x < 0.0f) ? 1.0f : -1.0f;
+        d = (route_x > 0.0f) ? 1.0f : -1.0f;
         length = dx;
         widthv = dy;
     }
-    n_chev = (int)(length / 1.35f);
+    /* A long sweep keeps the V reading as an arrow from the 45 degree camera. */
+    n_chev = (int)(length / 1.9f);
     if (n_chev < 2) n_chev = 2;
-    hw = widthv * 0.27f;
-    th = 0.13f;
-    sw = 0.48f;
+    hw = widthv * 0.22f;
+    th = 0.30f;
+    sw = 0.85f;
 
     for (k = 0; k < n_chev; ++k) {
         float t_off = ((float)k + 0.5f) / (float)n_chev * (length - 0.8f) + 0.4f;
         Vec3 pts[6];
         int p_idx;
+        /* uv.x orders the chevrons along the route for the shader's running light. */
+        float order = (d > 0.0f ? (float)k : (float)(n_chev - 1 - k)) * 0.22f;
         if (along_y) {
             float cy = s->y0 + t_off;
             float cx = mx0;
@@ -714,9 +724,9 @@ static void mb_add_wipeout_chevrons(MeshBuilder *mb, const CourseSurface *s)
         }
         /* Left and right wings of the V-shaped WipEout speed chevron (mat_id = 8.0) */
         mb_add_quad(mb, pts[0], pts[1], pts[4], pts[5], n,
-                    0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.42f, 0.05f, 8.0f);
+                    order, 0.0f, order, 1.0f, 1.0f, 0.42f, 0.05f, 8.0f);
         mb_add_quad(mb, pts[1], pts[2], pts[3], pts[4], n,
-                    0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.42f, 0.05f, 8.0f);
+                    order, 0.0f, order, 1.0f, 1.0f, 0.42f, 0.05f, 8.0f);
     }
 }
 
@@ -962,7 +972,7 @@ static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
         mb_add_tron_edge_rail(&mb, level, i, s, s->x1, s->y0, s->x1, s->y1,  1.0f,  0.0f, r, g, b);
 
         /* WipEout V-Shaped Amber Speed-Pad Chevrons on Ramps */
-        mb_add_wipeout_chevrons(&mb, s);
+        mb_add_wipeout_chevrons(&mb, level, i);
 
         /* Tapered Floating WipEout Underside Hull + Thruster Core */
         mb_add_tapered_hull(&mb, s, r, g, b);

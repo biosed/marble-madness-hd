@@ -350,7 +350,9 @@ void main() {
         roughness = 0.20;
         metallic = 0.0;
         clearcoat = 0.6;
-        emissive = vec3(1.0, 0.42, 0.05) * 3.8;
+        /* Light runs along the route, so the direction is unmistakable. */
+        float chase = fract(u_camera_pos_time.w * 0.9 - v_uv.x);
+        emissive = vec3(1.0, 0.42, 0.05) * (1.3 + 4.2 * exp(-chase * 5.0));
     } else if (mat_id == 9) {
         /* Glowing Hull Light Bands, Thruster Engine Tips, Bumper Rings & Light-Cycle Trail */
         base_color = vec3(0.01, 0.01, 0.015);
