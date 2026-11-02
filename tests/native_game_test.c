@@ -234,6 +234,23 @@ static bool has_event(const NativeGame *game, NativeGameEventType type,
     return false;
 }
 
+static bool has_hazard_phase_event(const NativeGame *game, size_t actor_index,
+                                   NativeHazardType hazard_type,
+                                   NativeHazardPhase phase)
+{
+    size_t i;
+    for (i = 0; i < game->event_count; ++i) {
+        const NativeGameEvent *event = &game->events[i];
+        if (event->type == GAME_EVENT_HAZARD_PHASE &&
+            event->actor_index == actor_index &&
+            event->hazard_type == hazard_type &&
+            event->hazard_phase == phase) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool drop_until_event(NativeGame *game, float drop_height,
                              NativeGameEventType type, float *strength)
 {
@@ -875,6 +892,9 @@ static void test_marble_muncher(void)
                                 (NativeControls){0, 0, 0});
     CHECK(game.hazards[0].phase == HAZARD_WINDUP,
           "entering range starts a telegraphed windup");
+    CHECK(has_hazard_phase_event(&game, 0, HAZARD_MARBLE_MUNCHER,
+                                 HAZARD_WINDUP),
+          "Muncher windup publishes one actor-addressable phase edge");
     CHECK(native_game_state_hash(&game) != dormant_hash,
           "state hash includes Muncher phase and targeting state");
     CHECK(hypotf(game.hazards[0].hop_target.x - home.x,
@@ -886,6 +906,9 @@ static void test_marble_muncher(void)
     }
     CHECK(game.hazards[0].phase == HAZARD_AIRBORNE,
           "windup lasts exactly 30 fixed 120 Hz ticks");
+    CHECK(has_hazard_phase_event(&game, 0, HAZARD_MARBLE_MUNCHER,
+                                 HAZARD_AIRBORNE),
+          "Muncher launch publishes one phase edge");
     for (step = 0; step < 30; ++step) {
         native_game_update_controls(&game, 1.0f / 120.0f,
                                     (NativeControls){0, 0, 0});
@@ -899,6 +922,9 @@ static void test_marble_muncher(void)
     }
     CHECK(game.player_captured && game.hazards[0].phase == HAZARD_CAPTURE,
           "descending onto the player starts one capture beat");
+    CHECK(has_hazard_phase_event(&game, 0, HAZARD_MARBLE_MUNCHER,
+                                 HAZARD_CAPTURE),
+          "capture publishes one phase edge for VFX/audio");
     CHECK(game.marble_velocity.x == 0 && game.marble_velocity.y == 0 &&
               game.marble_velocity.z == 0,
           "capture freezes player motion immediately");
@@ -1022,12 +1048,18 @@ static void test_acid_ooze(void)
     }
     CHECK(game.hazards[0].phase == HAZARD_WINDUP,
           "lethal hold lasts exactly 108 ticks");
+    CHECK(has_hazard_phase_event(&game, 0, HAZARD_ACID_OOZE,
+                                 HAZARD_WINDUP),
+          "acid telegraph publishes one phase edge");
     for (step = 0; step < 72; ++step) {
         native_game_update_controls(&game, 1.0f / 120.0f,
                                     (NativeControls){0, 0, 0});
     }
     CHECK(game.hazards[0].phase == HAZARD_DISSOLVE,
           "destination telegraph lasts exactly 72 ticks");
+    CHECK(has_hazard_phase_event(&game, 0, HAZARD_ACID_OOZE,
+                                 HAZARD_DISSOLVE),
+          "acid dissolve publishes one phase edge");
     for (step = 0; step < 36; ++step) {
         native_game_update_controls(&game, 1.0f / 120.0f,
                                     (NativeControls){0, 0, 0});
@@ -1190,6 +1222,9 @@ static void test_popup_bumper(void)
     }
     CHECK(game.hazards[0].phase == HAZARD_WINDUP,
           "the retracted hold lasts exactly 180 ticks");
+    CHECK(has_hazard_phase_event(&game, 0, HAZARD_POPUP_BUMPER,
+                                 HAZARD_WINDUP),
+          "pop-up warning publishes one phase edge");
     for (step = 0; step < 18; ++step) {
         native_game_update_controls(&game, 1.0f / 120.0f,
                                     (NativeControls){0, 0, 0});
@@ -1205,6 +1240,9 @@ static void test_popup_bumper(void)
     CHECK(game.hazards[0].phase == HAZARD_MOVING &&
               fabsf(game.hazards[0].position.z - 5.15f) < 0.0001f,
           "the bumper reaches its exact raised endpoint at tick 36");
+    CHECK(has_hazard_phase_event(&game, 0, HAZARD_POPUP_BUMPER,
+                                 HAZARD_MOVING),
+          "pop-up activation publishes one phase edge");
     view = native_game_render_view(&game, 0.5f);
     CHECK(view.hazards[0].type == HAZARD_POPUP_BUMPER &&
               view.hazards[0].position.z == game.hazards[0].position.z &&

@@ -176,7 +176,11 @@ typedef enum NativeGameEventType {
     GAME_EVENT_CHECKPOINT,
     GAME_EVENT_FALL,
     GAME_EVENT_FINISH,
+    /* One-shot actor phase edge; see actor/hazard fields on the event. */
+    GAME_EVENT_HAZARD_PHASE,
 } NativeGameEventType;
+
+#define NATIVE_GAME_NO_ACTOR UINT32_MAX
 
 typedef struct NativeGameEvent {
     NativeGameEventType type;
@@ -185,6 +189,9 @@ typedef struct NativeGameEvent {
     float strength;
     unsigned surface_index;
     SurfaceMaterial material;
+    uint32_t actor_index;
+    NativeHazardType hazard_type;
+    NativeHazardPhase hazard_phase;
 } NativeGameEvent;
 
 enum {

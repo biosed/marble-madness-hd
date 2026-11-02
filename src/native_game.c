@@ -161,8 +161,50 @@ static void emit_event(NativeGame *game, NativeGameEventType type, Vec3 position
     NativeGameEvent *event;
     if (game->event_count >= NATIVE_GAME_MAX_EVENTS) return;
     event = &game->events[game->event_count++];
-    *event = (NativeGameEvent){type, position, normal, strength,
-                               surface_index, material};
+    *event = (NativeGameEvent){
+        .type = type,
+        .position = position,
+        .normal = normal,
+        .strength = strength,
+        .surface_index = surface_index,
+        .material = material,
+        .actor_index = NATIVE_GAME_NO_ACTOR,
+        .hazard_type = HAZARD_MARBLE_MUNCHER,
+        .hazard_phase = HAZARD_DORMANT,
+    };
+}
+
+static void emit_hazard_phase_event(NativeGame *game, size_t index)
+{
+    const NativeHazardSpec *spec;
+    const NativeHazardState *state;
+    const CourseSurface *surface;
+    NativeGameEvent *event;
+    Vec3 direction;
+
+    if (index >= game->hazard_count ||
+        game->event_count >= NATIVE_GAME_MAX_EVENTS) {
+        return;
+    }
+    spec = &game->level->hazards[index];
+    state = &game->hazards[index];
+    if (state->surface_index >= game->level->surface_count) {
+        return;
+    }
+    surface = &game->level->surfaces[state->surface_index];
+    direction = vec3_normalize(vec3_sub(state->hop_target, state->position));
+    event = &game->events[game->event_count++];
+    *event = (NativeGameEvent){
+        .type = GAME_EVENT_HAZARD_PHASE,
+        .position = state->position,
+        .normal = direction,
+        .strength = spec->radius,
+        .surface_index = state->surface_index,
+        .material = surface->material,
+        .actor_index = (uint32_t)index,
+        .hazard_type = state->type,
+        .hazard_phase = state->phase,
+    };
 }
 
 static const CourseSurface practice_surfaces[] = {
@@ -825,6 +867,7 @@ static void begin_hazard_windup(NativeGame *game, size_t index,
     state->phase_time = 0;
     state->hop_start = state->position;
     state->hop_target = hazard_hop_target(game, index, desired);
+    emit_hazard_phase_event(game, index);
 }
 
 static void begin_hazard_capture(NativeGame *game, size_t index)
@@ -843,6 +886,7 @@ static void begin_hazard_capture(NativeGame *game, size_t index)
     game->grounded = false;
     game->dizzy_time = 0;
     game->fall_time = 0;
+    emit_hazard_phase_event(game, index);
 }
 
 static bool update_marble_muncher(NativeGame *game, size_t index, float dt)
@@ -863,6 +907,7 @@ static bool update_marble_muncher(NativeGame *game, size_t index, float dt)
         if (state->phase_time + transition_epsilon >= spec->windup_duration) {
             state->phase = HAZARD_AIRBORNE;
             state->phase_time = 0;
+            emit_hazard_phase_event(game, index);
         }
         break;
     case HAZARD_AIRBORNE: {
@@ -893,6 +938,7 @@ static bool update_marble_muncher(NativeGame *game, size_t index, float dt)
             state->position = state->hop_target;
             state->phase = HAZARD_RECOVER;
             state->phase_time = 0;
+            emit_hazard_phase_event(game, index);
         }
         break;
     }
@@ -908,6 +954,7 @@ static bool update_marble_muncher(NativeGame *game, size_t index, float dt)
             } else {
                 state->phase = HAZARD_DORMANT;
                 state->phase_time = 0;
+                emit_hazard_phase_event(game, index);
             }
         }
         break;
@@ -958,6 +1005,7 @@ static bool update_acid_ooze(NativeGame *game, size_t index, float dt)
             state->phase = HAZARD_WINDUP;
             state->phase_time =
                 fmaxf(0, state->phase_time - spec->hold_duration);
+            emit_hazard_phase_event(game, index);
         }
         break;
     case HAZARD_WINDUP:
@@ -966,6 +1014,7 @@ static bool update_acid_ooze(NativeGame *game, size_t index, float dt)
             state->phase = HAZARD_DISSOLVE;
             state->phase_time =
                 fmaxf(0, state->phase_time - spec->windup_duration);
+            emit_hazard_phase_event(game, index);
         }
         break;
     case HAZARD_DISSOLVE:
@@ -975,6 +1024,7 @@ static bool update_acid_ooze(NativeGame *game, size_t index, float dt)
             state->phase_time =
                 fmaxf(0, state->phase_time - spec->dissolve_duration);
             state->hop_start = state->position;
+            emit_hazard_phase_event(game, index);
         }
         break;
     case HAZARD_MOVING: {
@@ -994,6 +1044,7 @@ static bool update_acid_ooze(NativeGame *game, size_t index, float dt)
             state->phase = HAZARD_RECOVER;
             state->phase_time =
                 fmaxf(0, state->phase_time - spec->flight_duration);
+            emit_hazard_phase_event(game, index);
         }
         break;
     }
@@ -1006,6 +1057,7 @@ static bool update_acid_ooze(NativeGame *game, size_t index, float dt)
             state->phase = HAZARD_DORMANT;
             state->phase_time =
                 fmaxf(0, state->phase_time - spec->recover_duration);
+            emit_hazard_phase_event(game, index);
         }
         break;
     case HAZARD_AIRBORNE:
@@ -1050,6 +1102,7 @@ static void update_popup_bumper(NativeGame *game, size_t index, float dt)
             state->phase = HAZARD_WINDUP;
             state->phase_time =
                 fmaxf(0, state->phase_time - spec->hold_duration);
+            emit_hazard_phase_event(game, index);
         }
         break;
     case HAZARD_WINDUP:
@@ -1064,6 +1117,7 @@ static void update_popup_bumper(NativeGame *game, size_t index, float dt)
             state->phase = HAZARD_MOVING;
             state->phase_time =
                 fmaxf(0, state->phase_time - spec->windup_duration);
+            emit_hazard_phase_event(game, index);
         }
         break;
     case HAZARD_MOVING:
@@ -1073,6 +1127,7 @@ static void update_popup_bumper(NativeGame *game, size_t index, float dt)
             state->phase = HAZARD_RECOVER;
             state->phase_time =
                 fmaxf(0, state->phase_time - spec->flight_duration);
+            emit_hazard_phase_event(game, index);
         }
         break;
     case HAZARD_RECOVER:
@@ -1087,6 +1142,7 @@ static void update_popup_bumper(NativeGame *game, size_t index, float dt)
             state->phase = HAZARD_DORMANT;
             state->phase_time =
                 fmaxf(0, state->phase_time - spec->recover_duration);
+            emit_hazard_phase_event(game, index);
         }
         break;
     case HAZARD_AIRBORNE:

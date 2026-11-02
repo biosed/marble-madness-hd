@@ -26,16 +26,31 @@ int main(void)
     native_game_start(&game);
     game.marble_velocity = (Vec3){5, 2, 0};
     game.event_count = 5;
-    game.events[0] = (NativeGameEvent){GAME_EVENT_IMPACT, game.marble_position,
-                                      {0, 0, 1}, 7, 0, SURFACE_STONE};
-    game.events[1] = (NativeGameEvent){GAME_EVENT_BUMPER_HIT, game.marble_position,
-                                      {1, 0, 0}, 6, 0, SURFACE_STONE};
-    game.events[2] = (NativeGameEvent){GAME_EVENT_CHECKPOINT, game.marble_position,
-                                      {0, 0, 1}, 0, 0, SURFACE_STONE};
-    game.events[3] = (NativeGameEvent){GAME_EVENT_FALL, game.marble_position,
-                                      {0, 0, 1}, 1, 0, SURFACE_STONE};
-    game.events[4] = (NativeGameEvent){GAME_EVENT_FINISH, game.marble_position,
-                                      {0, 0, 1}, 1, 0, SURFACE_GOAL};
+    game.events[0] = (NativeGameEvent){
+        .type = GAME_EVENT_IMPACT, .position = game.marble_position,
+        .normal = {0, 0, 1}, .strength = 7, .material = SURFACE_STONE,
+        .actor_index = NATIVE_GAME_NO_ACTOR,
+    };
+    game.events[1] = (NativeGameEvent){
+        .type = GAME_EVENT_BUMPER_HIT, .position = game.marble_position,
+        .normal = {1, 0, 0}, .strength = 6, .material = SURFACE_STONE,
+        .actor_index = NATIVE_GAME_NO_ACTOR,
+    };
+    game.events[2] = (NativeGameEvent){
+        .type = GAME_EVENT_CHECKPOINT, .position = game.marble_position,
+        .normal = {0, 0, 1}, .material = SURFACE_STONE,
+        .actor_index = NATIVE_GAME_NO_ACTOR,
+    };
+    game.events[3] = (NativeGameEvent){
+        .type = GAME_EVENT_FALL, .position = game.marble_position,
+        .normal = {0, 0, 1}, .strength = 1, .material = SURFACE_STONE,
+        .actor_index = NATIVE_GAME_NO_ACTOR,
+    };
+    game.events[4] = (NativeGameEvent){
+        .type = GAME_EVENT_FINISH, .position = game.marble_position,
+        .normal = {0, 0, 1}, .strength = 1, .material = SURFACE_GOAL,
+        .actor_index = NATIVE_GAME_NO_ACTOR,
+    };
     native_audio_update(audio, &game);
     for (i = 0; i < 4; ++i) {
         game.current_surface = (unsigned)i;

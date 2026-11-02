@@ -328,6 +328,7 @@ void native_audio_update(NativeAudio *audio, const NativeGame *game)
             out.data.event.type = AE_EVENT_FINISH;
             break;
         case GAME_EVENT_SURFACE_CHANGE:
+        case GAME_EVENT_HAZARD_PHASE:
             continue;
         }
         push_message(audio, &out);

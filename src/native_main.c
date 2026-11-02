@@ -513,6 +513,19 @@ static void rumble_for_events(SDL_Gamepad *gamepad, const NativeGame *game)
             high = fmaxf(high, 1.0f);
             duration = duration > 260 ? duration : 260;
             break;
+        case GAME_EVENT_HAZARD_PHASE:
+            if (event->hazard_phase == HAZARD_CAPTURE) {
+                low = fmaxf(low, 0.80f);
+                high = fmaxf(high, 0.65f);
+                duration = duration > 220 ? duration : 220;
+            } else if (event->hazard_phase == HAZARD_AIRBORNE ||
+                       event->hazard_phase == HAZARD_MOVING ||
+                       event->hazard_phase == HAZARD_DISSOLVE) {
+                low = fmaxf(low, 0.15f);
+                high = fmaxf(high, 0.28f);
+                duration = duration > 55 ? duration : 55;
+            }
+            break;
         case GAME_EVENT_SURFACE_CHANGE:
         case GAME_EVENT_CHECKPOINT:
             break;
