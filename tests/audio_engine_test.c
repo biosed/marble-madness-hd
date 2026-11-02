@@ -8,6 +8,7 @@
  * LAYOUT is stereo, 5.1, 7.1 or binaural.
  */
 #include "audio_engine.h"
+#include "audio_listener.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -99,6 +100,18 @@ static void test_panner(void)
     CHECK(g[AE_CH_LFE] == 0, "the panner never feeds the LFE");
     ae_pan_gains(0.7f, 1.0f, 0, g);
     CHECK(g[AE_CH_TFR] > 0.5f && g[AE_CH_FR] < 1e-4f, "overhead objects use the height ring");
+}
+
+static void test_listener_axes(void)
+{
+    /* The Practice Race ramp runs toward +x and renders toward the lower right. */
+    AeVec3 along_x = audio_listener_direction(4, 0, 0);
+    AeVec3 along_y = audio_listener_direction(0, 4, 0);
+    AeVec3 up = audio_listener_direction(0, 0, 3);
+    puts("listener axes match the renderer");
+    CHECK(along_x.right > 0 && along_x.front < 0, "+x is screen right and toward the viewer");
+    CHECK(along_y.right < 0 && along_y.front < 0, "+y is screen left and toward the viewer");
+    CHECK(up.up == 3 && up.right == 0 && up.front == 0, "+z is up");
 }
 
 static void test_placement(void)
@@ -721,6 +734,7 @@ int main(int argc, char **argv)
         return walk(argv[2]);
     }
     test_panner();
+    test_listener_axes();
     test_placement();
     test_lfe();
     test_rolling();

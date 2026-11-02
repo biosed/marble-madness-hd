@@ -1,6 +1,7 @@
 #include "audio.h"
 
 #include "audio_engine.h"
+#include "audio_listener.h"
 
 #include <SDL3/SDL.h>
 
@@ -177,26 +178,12 @@ failure:
     return NULL;
 }
 
-/* Matches the renderer's camera: the eye sits at target + (31, 31, 36.5). */
 static AeVec3 to_listener(const NativeGame *game, Vec3 position, float reference_z)
 {
-    const float axis = 0.70710678f;
-    float x = position.x - game->camera_x;
-    float y = position.y - game->camera_y;
-    AeVec3 result;
-    result.right = (y - x) * axis;
-    result.front = -(x + y) * axis + listener_setback;
-    result.up = position.z - reference_z;
-    return result;
-}
-
-static AeVec3 direction_to_listener(Vec3 v)
-{
-    const float axis = 0.70710678f;
-    AeVec3 result;
-    result.right = (v.y - v.x) * axis;
-    result.front = -(v.x + v.y) * axis;
-    result.up = v.z;
+    AeVec3 result = audio_listener_direction(position.x - game->camera_x,
+                                             position.y - game->camera_y,
+                                             position.z - reference_z);
+    result.front += listener_setback;
     return result;
 }
 
@@ -251,7 +238,7 @@ void native_audio_update(NativeAudio *audio, const NativeGame *game)
     memset(&message, 0, sizeof(message));
     message.type = MESSAGE_PARAMS;
     p->marble = to_listener(game, game->marble_position, marble_z);
-    p->velocity = direction_to_listener(v);
+    p->velocity = audio_listener_direction(v.x, v.y, v.z);
     p->goal = to_listener(game, level->goal, marble_z);
     p->bumper_count = level->bumper_count < AE_MAX_BUMPERS ? (int)level->bumper_count
                                                            : AE_MAX_BUMPERS;

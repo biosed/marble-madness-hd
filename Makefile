@@ -32,10 +32,10 @@ $(BUILD)/audio_smoke_test.o: tests/audio_smoke.c src/audio.h src/native_game.h |
 $(BUILD)/audio_engine.o: src/audio_engine.c src/audio_engine.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/audio.o: src/audio.c src/audio.h src/audio_engine.h src/native_game.h | $(BUILD)
+$(BUILD)/audio.o: src/audio.c src/audio.h src/audio_engine.h src/audio_listener.h src/native_game.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/audio_engine_test.o: tests/audio_engine_test.c src/audio_engine.h | $(BUILD)
+$(BUILD)/audio_engine_test.o: tests/audio_engine_test.c src/audio_engine.h src/audio_listener.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/marble-hd: $(NATIVE_OBJECTS) Makefile
