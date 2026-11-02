@@ -125,6 +125,15 @@ static float material_restitution(SurfaceMaterial material)
     return 0.12f;
 }
 
+static bool surface_is_safe_checkpoint(const CourseSurface *surface)
+{
+    const float minimum_deck_span = 4.0f;
+    return fabsf(surface->slope_x) < 0.01f &&
+           fabsf(surface->slope_y) < 0.01f &&
+           surface->x1 - surface->x0 >= minimum_deck_span &&
+           surface->y1 - surface->y0 >= minimum_deck_span;
+}
+
 static void emit_event(NativeGame *game, NativeGameEventType type, Vec3 position,
                        Vec3 normal, float strength, unsigned surface_index,
                        SurfaceMaterial material)
@@ -398,11 +407,13 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                            normal, impact_speed, surface_index, surface->material);
             }
             if (surface_index != previous_surface) {
-                game->checkpoint = game->marble_position;
                 emit_event(game, GAME_EVENT_SURFACE_CHANGE, game->marble_position,
                            normal, impact_speed, surface_index, surface->material);
-                emit_event(game, GAME_EVENT_CHECKPOINT, game->marble_position,
-                           normal, 0, surface_index, surface->material);
+                if (surface_is_safe_checkpoint(surface)) {
+                    game->checkpoint = game->marble_position;
+                    emit_event(game, GAME_EVENT_CHECKPOINT, game->marble_position,
+                               normal, 0, surface_index, surface->material);
+                }
             }
         }
     }
