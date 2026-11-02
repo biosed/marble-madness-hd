@@ -235,9 +235,17 @@ void main() {
     }
 
     vec3 N = normalize(v_normal);
-    vec3 ref_axis = (abs(N.z) > 0.5) ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
-    vec3 T = normalize(cross(ref_axis, N));
-    vec3 B = cross(N, T);
+    vec3 T;
+    vec3 B;
+    if (N.z > 0.12) {
+        /* Align tangent/bitangent with slope-projected +X/+Y so tile bevels follow banked slopes smoothly */
+        T = normalize(vec3(1.0, 0.0, -N.x / N.z));
+        B = normalize(vec3(0.0, 1.0, -N.y / N.z));
+    } else {
+        vec3 ref_axis = (abs(N.z) > 0.5) ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
+        T = normalize(cross(ref_axis, N));
+        B = cross(N, T);
+    }
 
     vec3 seg_col = v_color_mat.rgb;
     vec3 base_color = seg_col;
@@ -251,13 +259,21 @@ void main() {
     if (mat_id <= 3) {
         /*
          * Dark Gloss Checker Panels + Glowing Tron Grid Gaps (space.py lines 40-64):
-         * gap = 0.035, ch = 0.030 chamfer bevel
+         * gap = 0.035, ch = 0.030 chamfer bevel.
+         * On banked corners and steep funnels, v_uv follows the 3D sloped vertices and
+         * blends in a 0.5m sub-tile contour grid plus directional bank lighting.
          */
         vec2 tuv = fract(v_uv);
         vec2 c_dist = abs(tuv - 0.5);
         float min_edge = 0.5 - max(c_dist.x, c_dist.y);
         const float gap = 0.024;
         const float ch  = 0.022;
+
+        float slope_mag = length(N.xy);
+        float diag_bank = clamp(abs(N.x) * abs(N.y) * 5.5 + smoothstep(0.56, 0.78, slope_mag), 0.0, 1.0);
+        vec2 sub_uv = fract(v_uv * 2.0);
+        vec2 sub_dist = abs(sub_uv - 0.5);
+        float sub_edge = 0.5 - max(sub_dist.x, sub_dist.y);
 
         vec2 tile_id = floor(v_uv);
         float checker = mod(tile_id.x + tile_id.y, 2.0);
@@ -312,6 +328,15 @@ void main() {
             /* Subtle glossy radiosity spill from the glowing Tron grid across the tile face */
             float grid_spill = exp(-(min_edge - gap) * 9.5);
             local_spill += seg_col * grid_spill * 0.28;
+
+            /* Banked-corner & funnel 0.5m slope-contour sub-grid + azimuthal bank lighting */
+            if (diag_bank > 0.01) {
+                float sub_line = smoothstep(gap * 1.4, gap * 0.25, sub_edge) * diag_bank;
+                emissive += (seg_col * 1.85 + vec3(0.42) * sub_line) * sub_line * 0.75;
+                vec2 bank_dir = N.xy / max(slope_mag, 0.001);
+                float bank_az = 0.5 + 0.5 * dot(bank_dir, normalize(vec2(-0.65, -0.76)));
+                local_spill += (seg_col * 0.38 + vec3(0.12, 0.18, 0.28)) * diag_bank * (0.35 + 0.65 * bank_az);
+            }
         }
     } else if (mat_id == 4) {
         /* Bright Neon Perimeter Rail on Open Edges (space.py line 87: emit = col * 5.5) */

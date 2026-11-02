@@ -1,4 +1,5 @@
 #include "hd_gpu.h"
+#include "native_course.h"
 #include "shaders_embedded.h"
 
 #include <math.h>
@@ -72,8 +73,8 @@ typedef struct UiVertUBO {
 } UiVertUBO;
 
 enum {
-    MAX_COURSE_VERTS = 262144,
-    MAX_COURSE_INDICES = 524288,
+    MAX_COURSE_VERTS = 524288,
+    MAX_COURSE_INDICES = 1048576,
     MAX_UI_VERTS = 65536,
 };
 
@@ -122,6 +123,8 @@ typedef struct HdGpuState {
     int bridge_h;
 
     const NativeLevel *cached_level;
+    const NativeCourseAsset *cached_course;
+    uint64_t cached_course_hash;
     SDL_GPUBuffer *vb_course;
     SDL_GPUBuffer *ib_course;
     uint32_t shadow_index_count;
@@ -400,6 +403,41 @@ typedef struct MeshBuilder {
     uint32_t vcount;
     uint32_t icount;
 } MeshBuilder;
+
+static void mb_add_tri(MeshBuilder *mb,
+                       Vec3 p0, Vec3 p1, Vec3 p2, Vec3 n,
+                       float u0, float v0, float u1, float v1, float u2, float v2,
+                       float r, float g, float b, float mat)
+{
+    uint32_t base = mb->vcount;
+    if (mb->vcount + 3 > MAX_COURSE_VERTS || mb->icount + 3 > MAX_COURSE_INDICES) {
+        return;
+    }
+    mb->verts[mb->vcount++] = (CourseVertex){p0.x, p0.y, p0.z, n.x, n.y, n.z, u0, v0, r, g, b, mat};
+    mb->verts[mb->vcount++] = (CourseVertex){p1.x, p1.y, p1.z, n.x, n.y, n.z, u1, v1, r, g, b, mat};
+    mb->verts[mb->vcount++] = (CourseVertex){p2.x, p2.y, p2.z, n.x, n.y, n.z, u2, v2, r, g, b, mat};
+    mb->indices[mb->icount++] = base + 0;
+    mb->indices[mb->icount++] = base + 1;
+    mb->indices[mb->icount++] = base + 2;
+}
+
+static void mb_add_smooth_tri(MeshBuilder *mb,
+                              Vec3 p0, Vec3 p1, Vec3 p2,
+                              Vec3 n0, Vec3 n1, Vec3 n2,
+                              float u0, float v0, float u1, float v1, float u2, float v2,
+                              float r, float g, float b, float mat)
+{
+    uint32_t base = mb->vcount;
+    if (mb->vcount + 3 > MAX_COURSE_VERTS || mb->icount + 3 > MAX_COURSE_INDICES) {
+        return;
+    }
+    mb->verts[mb->vcount++] = (CourseVertex){p0.x, p0.y, p0.z, n0.x, n0.y, n0.z, u0, v0, r, g, b, mat};
+    mb->verts[mb->vcount++] = (CourseVertex){p1.x, p1.y, p1.z, n1.x, n1.y, n1.z, u1, v1, r, g, b, mat};
+    mb->verts[mb->vcount++] = (CourseVertex){p2.x, p2.y, p2.z, n2.x, n2.y, n2.z, u2, v2, r, g, b, mat};
+    mb->indices[mb->icount++] = base + 0;
+    mb->indices[mb->icount++] = base + 1;
+    mb->indices[mb->icount++] = base + 2;
+}
 
 static void mb_add_quad(MeshBuilder *mb,
                         Vec3 p0, Vec3 p1, Vec3 p2, Vec3 p3,
@@ -777,18 +815,13 @@ static void mb_add_tapered_hull(MeshBuilder *mb, const CourseSurface *s,
  * Glowing Arcade Bumpers (space.py lines 125-129):
  * Dark metal cylinder base + glowing neon ring + glossy clearcoat dome
  */
-static void mb_add_bumper_mesh(MeshBuilder *mb, const NativeLevel *level,
-                               const Bumper *bumper)
+static void mb_add_bumper_mesh_at_z(MeshBuilder *mb, const Bumper *bumper, float ground)
 {
     enum { SLICES = 28, RINGS = 9 };
-    float ground = 0.0f;
     float r, g, b;
     int ring, s;
     float rad = bumper->radius;
 
-    if (!native_level_height(level, bumper->x, bumper->y, &ground, NULL)) {
-        return;
-    }
     srgb_to_linear_rgb(bumper->color, &r, &g, &b);
 
     /* 1. Dark Metal Cylinder Base (rad * 1.18, ground .. ground + 0.20) + Glowing Ring (rad * 1.08) */
@@ -844,6 +877,16 @@ static void mb_add_bumper_mesh(MeshBuilder *mb, const NativeLevel *level,
                                u0, v0, u1, v1, r, g, b, 5.0f);
         }
     }
+}
+
+static void mb_add_bumper_mesh(MeshBuilder *mb, const NativeLevel *level,
+                               const Bumper *bumper)
+{
+    float ground = 0.0f;
+    if (!native_level_height(level, bumper->x, bumper->y, &ground, NULL)) {
+        return;
+    }
+    mb_add_bumper_mesh_at_z(mb, bumper, ground);
 }
 
 /*
@@ -914,12 +957,749 @@ static void mb_add_space_skybox(MeshBuilder *mb)
     mb_add_box(mb, -S, -S, -S, S, S, S, 0.02f, 0.04f, 0.08f, 7.0f);
 }
 
+/* --- Layered Arcade Course Format v1 (NativeCourseAsset) Mesh Generator --- */
+
+static const NativeCoursePatch *course_find_patch_by_id(const NativeCourseAsset *asset,
+                                                        uint32_t patch_id)
+{
+    size_t i;
+    if (asset == NULL || asset->patches == NULL) return NULL;
+    for (i = 0; i < asset->patch_count; ++i) {
+        if (asset->patches[i].id == patch_id) return &asset->patches[i];
+    }
+    return NULL;
+}
+
+static const NativeCourseType *course_find_type_by_id(const NativeCourseAsset *asset,
+                                                      uint16_t type_id)
+{
+    if (asset == NULL || asset->types == NULL || type_id >= asset->type_count) {
+        return NULL;
+    }
+    if (asset->types[type_id].id != type_id) return NULL;
+    return &asset->types[type_id];
+}
+
+static const NativeCourseWall *course_find_wall_by_id(const NativeCourseAsset *asset,
+                                                      uint32_t wall_id)
+{
+    size_t i;
+    if (asset == NULL || asset->walls == NULL) return NULL;
+    for (i = 0; i < asset->wall_count; ++i) {
+        if (asset->walls[i].id == wall_id) return &asset->walls[i];
+    }
+    return NULL;
+}
+
+static void course_style_linear_rgb(const NativeCourseType *type,
+                                    const NativeCoursePatch *patch,
+                                    uint16_t region_id,
+                                    float *out_r, float *out_g, float *out_b,
+                                    float *out_mat)
+{
+    /* Rainbow Road / Tron 9-color saturated palette from tools/look_target/space.py */
+    static const Rgb palette[9] = {
+        { 77, 181, 221}, /* Cyan */
+        {231, 106, 165}, /* Magenta-Pink */
+        {236, 171,  73}, /* Gold-Amber */
+        {112, 208, 146}, /* Mint-Green */
+        {115, 183, 236}, /* Electric-Blue */
+        {185, 136, 231}, /* Violet */
+        {238, 117,  94}, /* Coral-Red */
+        {229, 208,  91}, /* Laser-Yellow */
+        {102, 224, 170}, /* Seafoam */
+    };
+    unsigned idx;
+
+    if (type != NULL && (type->flags & NATIVE_COURSE_TYPE_GOAL) != 0) {
+        srgb_to_linear_rgb(palette[8], out_r, out_g, out_b);
+        *out_mat = 3.0f;
+        return;
+    }
+    if (type != NULL && (type->flags & NATIVE_COURSE_TYPE_LETHAL_ACID) != 0) {
+        *out_r = 0.06f;
+        *out_g = 0.92f;
+        *out_b = 0.22f;
+        *out_mat = 1.0f;
+        return;
+    }
+
+    if (type != NULL && type->render_style_id != 0) {
+        idx = (unsigned)(type->render_style_id - 1u);
+    } else if (patch != NULL && patch->style_id != 0) {
+        idx = (unsigned)(patch->style_id - 1u);
+    } else if (region_id != 0) {
+        idx = (unsigned)(region_id - 1u);
+    } else {
+        idx = 0u;
+    }
+    srgb_to_linear_rgb(palette[idx % 9u], out_r, out_g, out_b);
+    *out_mat = (type != NULL && type->material_id <= 2u) ? (float)type->material_id : 0.0f;
+}
+
+static Vec3 tri_normal_vec3(Vec3 a, Vec3 b, Vec3 c)
+{
+    float ax = b.x - a.x, ay = b.y - a.y, az = b.z - a.z;
+    float bx = c.x - a.x, by = c.y - a.y, bz = c.z - a.z;
+    float nx = ay * bz - az * by;
+    float ny = az * bx - ax * bz;
+    float nz = ax * by - ay * bx;
+    float len = sqrtf(nx * nx + ny * ny + nz * nz);
+    if (len > 1e-6f) {
+        return (Vec3){nx / len, ny / len, nz / len};
+    }
+    return (Vec3){0.0f, 0.0f, 1.0f};
+}
+
+static void mb_add_edge_rail_segment(MeshBuilder *mb, Vec3 a, Vec3 b,
+                                     float out_nx, float out_ny,
+                                     float r, float g, float bl)
+{
+    const float w = 0.026f;
+    float z_bot0 = a.z - 0.20f, z_top0 = a.z + 0.11f;
+    float z_bot1 = b.z - 0.20f, z_top1 = b.z + 0.11f;
+    Vec3 a_in_b  = {a.x - out_nx * w, a.y - out_ny * w, z_bot0};
+    Vec3 b_in_b  = {b.x - out_nx * w, b.y - out_ny * w, z_bot1};
+    Vec3 a_in_t  = {a.x - out_nx * w, a.y - out_ny * w, z_top0};
+    Vec3 b_in_t  = {b.x - out_nx * w, b.y - out_ny * w, z_top1};
+    Vec3 a_out_t = {a.x + out_nx * w, a.y + out_ny * w, z_top0};
+    Vec3 b_out_t = {b.x + out_nx * w, b.y + out_ny * w, z_top1};
+    Vec3 a_out_b = {a.x + out_nx * w, a.y + out_ny * w, z_bot0};
+    Vec3 b_out_b = {b.x + out_nx * w, b.y + out_ny * w, z_bot1};
+
+    mb_add_quad(mb, a_in_t, b_in_t, b_out_t, a_out_t,
+                (Vec3){0.0f, 0.0f, 1.0f}, 0.0f, 0.0f, 1.0f, 1.0f, r, g, bl, 4.0f);
+    mb_add_quad(mb, a_in_b, b_in_b, b_in_t, a_in_t,
+                (Vec3){-out_nx, -out_ny, 0.0f}, 0.0f, 0.0f, 1.0f, 1.0f, r, g, bl, 4.0f);
+    mb_add_quad(mb, a_out_t, b_out_t, b_out_b, a_out_b,
+                (Vec3){out_nx, out_ny, 0.0f}, 0.0f, 0.0f, 1.0f, 1.0f, r, g, bl, 4.0f);
+}
+
+static void mb_add_edge_hull_segment(MeshBuilder *mb, Vec3 a, Vec3 b,
+                                     float out_nx, float out_ny, float drop,
+                                     bool is_bridge_fascia,
+                                     float r, float g, float bl)
+{
+    static const float band_dz[5] = {-0.55f, -1.05f, -1.55f, -2.05f, -2.50f};
+    static const float band_th[5] = { 0.10f,  0.07f,  0.05f,  0.035f, 0.025f};
+    Vec3 n = {out_nx, out_ny, 0.0f};
+    float top_inset = is_bridge_fascia ? 0.0f : 0.20f;
+    int b_idx;
+
+    if (drop <= top_inset + 0.02f) return;
+
+    mb_add_quad(mb,
+                (Vec3){a.x, a.y, a.z - top_inset},
+                (Vec3){b.x, b.y, b.z - top_inset},
+                (Vec3){b.x, b.y, b.z - drop},
+                (Vec3){a.x, a.y, a.z - drop},
+                n, 0.0f, top_inset, 1.0f, fminf(drop, 2.95f), r, g, bl, 6.0f);
+
+    if (is_bridge_fascia) {
+        float th = fminf(0.06f, drop * 0.35f);
+        float outset = 0.014f;
+        mb_add_quad(mb,
+                    (Vec3){a.x + out_nx * outset, a.y + out_ny * outset, a.z - drop + th},
+                    (Vec3){b.x + out_nx * outset, b.y + out_ny * outset, b.z - drop + th},
+                    (Vec3){b.x + out_nx * outset, b.y + out_ny * outset, b.z - drop},
+                    (Vec3){a.x + out_nx * outset, a.y + out_ny * outset, a.z - drop},
+                    n, 0.0f, 0.0f, 1.0f, 1.0f, r * 2.8f, g * 2.8f, bl * 2.8f, 9.0f);
+        return;
+    }
+
+    for (b_idx = 0; b_idx < 5; ++b_idx) {
+        float dz = band_dz[b_idx];
+        float th = band_th[b_idx];
+        float outset = 0.015f;
+        if (drop < -dz + th + 0.05f) continue;
+        mb_add_quad(mb,
+                    (Vec3){a.x + out_nx * outset, a.y + out_ny * outset, a.z + dz},
+                    (Vec3){b.x + out_nx * outset, b.y + out_ny * outset, b.z + dz},
+                    (Vec3){b.x + out_nx * outset, b.y + out_ny * outset, b.z + dz - th},
+                    (Vec3){a.x + out_nx * outset, a.y + out_ny * outset, a.z + dz - th},
+                    n, 0.0f, 0.0f, 1.0f, 1.0f, r * 2.6f, g * 2.6f, bl * 2.6f, 9.0f);
+    }
+}
+
+/* Cardinal direction: 0=South(-Y, corners 0->1), 1=East(+X, corners 1->3),
+ * 2=North(+Y, corners 3->2), 3=West(-X, corners 2->0) */
+static bool course_cell_has_cardinal_edge(const NativeCourseCell *cell, int dir)
+{
+    uint8_t m;
+    if (cell == NULL || cell->type_id == 0) return false;
+    m = cell->triangle_mask & 3u;
+    if (m == 0) return false;
+    if (m == 3u) return true;
+    if (cell->diagonal == 0) {
+        /* sub 0 (bit 0): (0,1,3) -> South(0), East(1)
+         * sub 1 (bit 1): (0,3,2) -> North(2), West(3) */
+        if (dir == 0 || dir == 1) return (m & 1u) != 0;
+        return (m & 2u) != 0;
+    } else {
+        /* sub 0 (bit 0): (0,1,2) -> South(0), West(3)
+         * sub 1 (bit 1): (1,3,2) -> East(1), North(2) */
+        if (dir == 0 || dir == 3) return (m & 1u) != 0;
+        return (m & 2u) != 0;
+    }
+}
+
+static bool course_patch_cell_corners(const NativeCourseAsset *asset,
+                                      const NativeCoursePatch *patch,
+                                      uint32_t col, uint32_t row,
+                                      Vec3 base_corners[4],
+                                      Vec3 top_corners[4],
+                                      const NativeCourseCell **out_cell,
+                                      const NativeCourseType **out_type)
+{
+    uint32_t cell_idx;
+    uint32_t stride;
+    uint32_t h_idx[4];
+    const NativeCourseCell *cell;
+    const NativeCourseType *type;
+    float x0, x1, y0, y1, wall_h = 0.0f;
+    int i;
+
+    if (asset == NULL || patch == NULL || col >= patch->columns || row >= patch->rows) {
+        return false;
+    }
+    cell_idx = row * (uint32_t)patch->columns + col;
+    if (cell_idx >= patch->cell_count ||
+        (uint64_t)patch->cell_offset + cell_idx >= asset->cell_count) {
+        return false;
+    }
+    cell = &asset->cells[patch->cell_offset + cell_idx];
+    type = course_find_type_by_id(asset, cell->type_id);
+    if (out_cell != NULL) *out_cell = cell;
+    if (out_type != NULL) *out_type = type;
+    if (cell->type_id == 0 || (cell->triangle_mask & 3u) == 0 || type == NULL) {
+        return false;
+    }
+    if ((type->flags & NATIVE_COURSE_TYPE_WALL_COLUMN) != 0) {
+        wall_h = native_course_q_to_float(type->wall_height_q);
+    }
+
+    stride = (uint32_t)patch->columns + 1u;
+    h_idx[0] = row * stride + col;
+    h_idx[1] = h_idx[0] + 1u;
+    h_idx[2] = h_idx[0] + stride;
+    h_idx[3] = h_idx[2] + 1u;
+
+    x0 = native_course_q_to_float(patch->origin_x_q + (int32_t)col * (int32_t)patch->cell_size_q);
+    x1 = native_course_q_to_float(patch->origin_x_q + (int32_t)(col + 1u) * (int32_t)patch->cell_size_q);
+    y0 = native_course_q_to_float(patch->origin_y_q + (int32_t)row * (int32_t)patch->cell_size_q);
+    y1 = native_course_q_to_float(patch->origin_y_q + (int32_t)(row + 1u) * (int32_t)patch->cell_size_q);
+
+    base_corners[0] = (Vec3){x0, y0, 0.0f};
+    base_corners[1] = (Vec3){x1, y0, 0.0f};
+    base_corners[2] = (Vec3){x0, y1, 0.0f};
+    base_corners[3] = (Vec3){x1, y1, 0.0f};
+
+    for (i = 0; i < 4; ++i) {
+        int32_t z_q;
+        if (h_idx[i] >= patch->height_count ||
+            (uint64_t)patch->height_offset + h_idx[i] >= asset->height_delta_count) {
+            return false;
+        }
+        z_q = patch->origin_z_q + (int32_t)asset->height_deltas_q[patch->height_offset + h_idx[i]];
+        base_corners[i].z = native_course_q_to_float(z_q);
+        top_corners[i] = base_corners[i];
+        top_corners[i].z += wall_h;
+    }
+    return true;
+}
+
+/*
+ * Crease-aware vertex normal for banked curves and bowls:
+ * Smooths across shared grid vertices when adjacent cells meet at < 35 degrees (dot > 0.82),
+ * while preserving razor-sharp facet normals at architectural creases and wall steps.
+ */
+static Vec3 course_smooth_vertex_normal(const NativeCourseAsset *asset,
+                                        const NativeCoursePatch *patch,
+                                        Vec3 v_pos, Vec3 face_n)
+{
+    float pitch;
+    int gx, gy, dy, dx;
+    Vec3 sum = face_n;
+
+    if (asset == NULL || patch == NULL || patch->cell_size_q == 0) {
+        return face_n;
+    }
+    pitch = native_course_q_to_float(patch->cell_size_q);
+    gx = (int)floorf((v_pos.x - native_course_q_to_float(patch->origin_x_q)) / pitch + 0.5f);
+    gy = (int)floorf((v_pos.y - native_course_q_to_float(patch->origin_y_q)) / pitch + 0.5f);
+
+    for (dy = -1; dy <= 0; ++dy) {
+        for (dx = -1; dx <= 0; ++dx) {
+            int col = gx + dx;
+            int row = gy + dy;
+            Vec3 bc[4], tc[4], cn;
+            float dz_dx, dz_dy, len, dot;
+            if (col < 0 || col >= (int)patch->columns ||
+                row < 0 || row >= (int)patch->rows) {
+                continue;
+            }
+            if (!course_patch_cell_corners(asset, patch, (uint32_t)col, (uint32_t)row,
+                                           bc, tc, NULL, NULL)) {
+                continue;
+            }
+            dz_dx = ((tc[1].z - tc[0].z) + (tc[3].z - tc[2].z)) / (2.0f * pitch);
+            dz_dy = ((tc[2].z - tc[0].z) + (tc[3].z - tc[1].z)) / (2.0f * pitch);
+            cn = (Vec3){-dz_dx, -dz_dy, 1.0f};
+            len = sqrtf(cn.x * cn.x + cn.y * cn.y + cn.z * cn.z);
+            if (len > 1e-6f) {
+                cn.x /= len; cn.y /= len; cn.z /= len;
+            }
+            dot = cn.x * face_n.x + cn.y * face_n.y + cn.z * face_n.z;
+            if (dot > 0.82f) {
+                sum.x += cn.x;
+                sum.y += cn.y;
+                sum.z += cn.z;
+            }
+        }
+    }
+    {
+        float slen = sqrtf(sum.x * sum.x + sum.y * sum.y + sum.z * sum.z);
+        if (slen > 1e-6f) {
+            return (Vec3){sum.x / slen, sum.y / slen, sum.z / slen};
+        }
+    }
+    return face_n;
+}
+
+static void mb_build_native_course_asset(MeshBuilder *mb,
+                                         const NativeLevel *level,
+                                         const NativeCourseAsset *asset)
+{
+    NativeCourseFaceIterator it;
+    NativeCourseFace face;
+    size_t p_idx, a_idx, i;
+
+    /* 1. Emit canonical Top, Underside, and Explicit Wall faces from the shared iterator */
+    native_course_face_iterator_init(&it);
+    while (native_course_face_next(asset, &it, &face)) {
+        const NativeCoursePatch *patch = course_find_patch_by_id(asset, face.ref.patch_id);
+        const NativeCourseType *type = course_find_type_by_id(asset, face.type_id);
+        Vec3 p0 = {
+            native_course_q_to_float(face.vertices_q[0].x),
+            native_course_q_to_float(face.vertices_q[0].y),
+            native_course_q_to_float(face.vertices_q[0].z),
+        };
+        Vec3 p1 = {
+            native_course_q_to_float(face.vertices_q[1].x),
+            native_course_q_to_float(face.vertices_q[1].y),
+            native_course_q_to_float(face.vertices_q[1].z),
+        };
+        Vec3 p2 = {
+            native_course_q_to_float(face.vertices_q[2].x),
+            native_course_q_to_float(face.vertices_q[2].y),
+            native_course_q_to_float(face.vertices_q[2].z),
+        };
+        Vec3 n = tri_normal_vec3(p0, p1, p2);
+        float r, g, b, mat;
+
+        course_style_linear_rgb(type, patch, face.region_id, &r, &g, &b, &mat);
+
+        if (face.ref.face_kind == NATIVE_COURSE_FACE_TOP) {
+            Vec3 n0 = course_smooth_vertex_normal(asset, patch, p0, n);
+            Vec3 n1 = course_smooth_vertex_normal(asset, patch, p1, n);
+            Vec3 n2 = course_smooth_vertex_normal(asset, patch, p2, n);
+            mb_add_smooth_tri(mb, p0, p1, p2, n0, n1, n2,
+                              p0.x, p0.y, p1.x, p1.y, p2.x, p2.y,
+                              r, g, b, mat);
+        } else if (face.ref.face_kind == NATIVE_COURSE_FACE_UNDERSIDE) {
+            mb_add_tri(mb, p0, p1, p2, n,
+                       0.1f, 3.2f, 0.9f, 3.2f, 0.5f, 3.6f,
+                       r, g, b, 6.0f);
+        } else if (face.ref.face_kind == NATIVE_COURSE_FACE_EXPLICIT_WALL) {
+            mb_add_tri(mb, p0, p1, p2, n,
+                       0.0f, 0.2f, 1.0f, 0.2f, 1.0f, 1.2f,
+                       r, g, b, 6.0f);
+            if ((face.flags & NATIVE_COURSE_FACE_TWO_SIDED) != 0) {
+                Vec3 back_n = {-n.x, -n.y, -n.z};
+                mb_add_tri(mb, p0, p2, p1, back_n,
+                           0.0f, 0.2f, 1.0f, 1.2f, 1.0f, 0.2f,
+                           r, g, b, 6.0f);
+            }
+            if (face.ref.subindex == 0) {
+                const NativeCourseWall *wall = course_find_wall_by_id(asset, face.ref.cell_index);
+                if (wall != NULL) {
+                    Vec3 wa = {
+                        native_course_q_to_float(wall->x0_q),
+                        native_course_q_to_float(wall->y0_q),
+                        native_course_q_to_float(wall->top0_q),
+                    };
+                    Vec3 wb = {
+                        native_course_q_to_float(wall->x1_q),
+                        native_course_q_to_float(wall->y1_q),
+                        native_course_q_to_float(wall->top1_q),
+                    };
+                    float dx = wb.x - wa.x, dy = wb.y - wa.y;
+                    float len = hypotf(dx, dy);
+                    if (len > 1e-4f) {
+                        mb_add_edge_rail_segment(mb, wa, wb, -dy / len, dx / len, r, g, b);
+                    }
+                }
+            }
+        }
+    }
+
+    /* 2. Derive per-patch Wall-Column risers, Bridge Fascias, 5-Band Hulls, Tapered Hulls & Tron Rails */
+    for (p_idx = 0; p_idx < asset->patch_count; ++p_idx) {
+        const NativeCoursePatch *patch = &asset->patches[p_idx];
+        bool is_bridge = (patch->flags & NATIVE_COURSE_PATCH_SOLID_UNDERSIDE) != 0 &&
+                         patch->deck_thickness_q > 0;
+        bool no_fascia = (patch->flags & NATIVE_COURSE_PATCH_NO_FASCIA) != 0;
+        float deck_thick = is_bridge ? native_course_q_to_float(patch->deck_thickness_q) : 3.0f;
+        bool patch_has_rail_flags = false;
+        float min_x = 1e9f, min_y = 1e9f, max_x = -1e9f, max_y = -1e9f, sum_z = 0.0f;
+        uint32_t active_cells = 0;
+        uint32_t row, col;
+
+        for (i = 0; i < patch->cell_count; ++i) {
+            if ((uint64_t)patch->cell_offset + i < asset->cell_count) {
+                uint16_t cf = asset->cells[patch->cell_offset + i].flags;
+                if ((cf & (NATIVE_COURSE_CELL_RAIL_WEST | NATIVE_COURSE_CELL_RAIL_EAST |
+                           NATIVE_COURSE_CELL_RAIL_SOUTH | NATIVE_COURSE_CELL_RAIL_NORTH)) != 0) {
+                    patch_has_rail_flags = true;
+                    break;
+                }
+            }
+        }
+
+        for (row = 0; row < patch->rows; ++row) {
+            for (col = 0; col < patch->columns; ++col) {
+                Vec3 base_c[4], top_c[4];
+                const NativeCourseCell *cell = NULL;
+                const NativeCourseType *type = NULL;
+                float r, g, b, mat;
+                bool is_wall_col;
+                int dir;
+
+                if (!course_patch_cell_corners(asset, patch, col, row,
+                                               base_c, top_c, &cell, &type)) {
+                    continue;
+                }
+                course_style_linear_rgb(type, patch, cell->region_id, &r, &g, &b, &mat);
+                is_wall_col = (type->flags & NATIVE_COURSE_TYPE_WALL_COLUMN) != 0 &&
+                              type->wall_height_q > 0;
+
+                if (base_c[0].x < min_x) min_x = base_c[0].x;
+                if (base_c[0].y < min_y) min_y = base_c[0].y;
+                if (base_c[3].x > max_x) max_x = base_c[3].x;
+                if (base_c[3].y > max_y) max_y = base_c[3].y;
+                sum_z += 0.25f * (base_c[0].z + base_c[1].z + base_c[2].z + base_c[3].z);
+                ++active_cells;
+
+                /* Check the 4 cardinal edges: 0=South, 1=East, 2=North, 3=West */
+                for (dir = 0; dir < 4; ++dir) {
+                    static const int dc[4] = { 0,  1,  0, -1};
+                    static const int dr[4] = {-1,  0,  1,  0};
+                    static const int opp[4] = {2,  3,  0,  1};
+                    static const int c_a[4] = {0,  1,  3,  2};
+                    static const int c_b[4] = {1,  3,  2,  0};
+                    static const int n_a[4] = {2,  0,  1,  3};
+                    static const int n_b[4] = {3,  2,  0,  1};
+                    static const float out_nx[4] = { 0.0f,  1.0f,  0.0f, -1.0f};
+                    static const float out_ny[4] = {-1.0f,  0.0f,  1.0f,  0.0f};
+                    static const uint16_t rail_bits[4] = {
+                        NATIVE_COURSE_CELL_RAIL_SOUTH,
+                        NATIVE_COURSE_CELL_RAIL_EAST,
+                        NATIVE_COURSE_CELL_RAIL_NORTH,
+                        NATIVE_COURSE_CELL_RAIL_WEST,
+                    };
+                    int ncol = (int)col + dc[dir];
+                    int nrow = (int)row + dr[dir];
+                    Vec3 n_base[4], n_top[4];
+                    const NativeCourseCell *n_cell = NULL;
+                    const NativeCourseType *n_type = NULL;
+                    bool neighbor_shared = false;
+
+                    if (!course_cell_has_cardinal_edge(cell, dir)) {
+                        continue;
+                    }
+                    if (ncol >= 0 && ncol < (int)patch->columns &&
+                        nrow >= 0 && nrow < (int)patch->rows &&
+                        course_patch_cell_corners(asset, patch, (uint32_t)ncol, (uint32_t)nrow,
+                                                  n_base, n_top, &n_cell, &n_type) &&
+                        course_cell_has_cardinal_edge(n_cell, opp[dir])) {
+                        neighbor_shared = true;
+                    }
+
+                    /* Wall-column vertical side prism riser */
+                    if (is_wall_col) {
+                        float bot_a = neighbor_shared ? fminf(top_c[c_a[dir]].z, n_top[n_a[dir]].z) : base_c[c_a[dir]].z;
+                        float bot_b = neighbor_shared ? fminf(top_c[c_b[dir]].z, n_top[n_b[dir]].z) : base_c[c_b[dir]].z;
+                        if (top_c[c_a[dir]].z > bot_a + 0.02f || top_c[c_b[dir]].z > bot_b + 0.02f) {
+                            Vec3 n_side = {out_nx[dir], out_ny[dir], 0.0f};
+                            mb_add_quad(mb,
+                                        top_c[c_a[dir]], top_c[c_b[dir]],
+                                        (Vec3){top_c[c_b[dir]].x, top_c[c_b[dir]].y, bot_b},
+                                        (Vec3){top_c[c_a[dir]].x, top_c[c_a[dir]].y, bot_a},
+                                        n_side, 0.0f, 0.2f, 1.0f, 1.2f, r, g, b, 6.0f);
+                            mb_add_edge_rail_segment(mb, top_c[c_a[dir]], top_c[c_b[dir]],
+                                                     out_nx[dir], out_ny[dir], r, g, b);
+                        }
+                    }
+
+                    /* Explicit rail flag or exposed outer edge rail + fascia/hull */
+                    if ((cell->flags & rail_bits[dir]) != 0 ||
+                        (!neighbor_shared && !patch_has_rail_flags && !is_wall_col)) {
+                        mb_add_edge_rail_segment(mb, base_c[c_a[dir]], base_c[c_b[dir]],
+                                                 out_nx[dir], out_ny[dir], r, g, b);
+                    }
+                    if (!neighbor_shared && !no_fascia) {
+                        mb_add_edge_hull_segment(mb, base_c[c_a[dir]], base_c[c_b[dir]],
+                                                 out_nx[dir], out_ny[dir], deck_thick,
+                                                 is_bridge, r, g, b);
+                    }
+                }
+
+                /* Half-cell diagonal boundary (triangle_mask == 1 or 2) */
+                if ((cell->triangle_mask & 3u) == 1u || (cell->triangle_mask & 3u) == 2u) {
+                    Vec3 da, db;
+                    float dx, dy, len, nx, ny;
+                    if (cell->diagonal == 0) {
+                        /* Diagonal connects corners 0 and 3 */
+                        if ((cell->triangle_mask & 1u) != 0) {
+                            /* Sub 0 (0,1,3) kept -> outward points toward corner 2 (-X, +Y) */
+                            da = top_c[3]; db = top_c[0];
+                        } else {
+                            /* Sub 1 (0,3,2) kept -> outward points toward corner 1 (+X, -Y) */
+                            da = top_c[0]; db = top_c[3];
+                        }
+                    } else {
+                        /* Diagonal connects corners 1 and 2 */
+                        if ((cell->triangle_mask & 1u) != 0) {
+                            /* Sub 0 (0,1,2) kept -> outward points toward corner 3 (+X, +Y) */
+                            da = top_c[1]; db = top_c[2];
+                        } else {
+                            /* Sub 1 (1,3,2) kept -> outward points toward corner 0 (-X, -Y) */
+                            da = top_c[2]; db = top_c[1];
+                        }
+                    }
+                    dx = db.x - da.x;
+                    dy = db.y - da.y;
+                    len = hypotf(dx, dy);
+                    if (len > 1e-4f) {
+                        nx = dy / len;
+                        ny = -dx / len;
+                        if (!patch_has_rail_flags ||
+                            (cell->flags & (NATIVE_COURSE_CELL_RAIL_WEST | NATIVE_COURSE_CELL_RAIL_EAST |
+                                            NATIVE_COURSE_CELL_RAIL_SOUTH | NATIVE_COURSE_CELL_RAIL_NORTH)) != 0) {
+                            mb_add_edge_rail_segment(mb, da, db, nx, ny, r, g, b);
+                        }
+                        if (!no_fascia) {
+                            mb_add_edge_hull_segment(mb, da, db, nx, ny, deck_thick,
+                                                     is_bridge, r, g, b);
+                        }
+                    }
+                }
+            }
+        }
+
+        /* Sleek Tapered Floating WipEout Underside Hull + Thruster Core beneath main patches */
+        if (active_cells > 0 && !no_fascia && !is_bridge) {
+            CourseSurface proxy;
+            float r, g, b, mat;
+            memset(&proxy, 0, sizeof(proxy));
+            proxy.x0 = min_x;
+            proxy.y0 = min_y;
+            proxy.x1 = max_x;
+            proxy.y1 = max_y;
+            proxy.z = sum_z / (float)active_cells;
+            course_style_linear_rgb(NULL, patch, 1u, &r, &g, &b, &mat);
+            mb_add_tapered_hull(mb, &proxy, r, g, b);
+        }
+    }
+
+    /* 3. Render active Bumper anchors from NativeCourseAsset (plus legacy level->bumpers if any) */
+    for (a_idx = 0; a_idx < asset->anchor_count; ++a_idx) {
+        const NativeCourseAnchor *anchor = &asset->anchors[a_idx];
+        if ((anchor->flags & NATIVE_COURSE_ANCHOR_INACTIVE) != 0) continue;
+        if (anchor->kind == NATIVE_COURSE_ANCHOR_BUMPER) {
+            Bumper b_proxy;
+            b_proxy.x = native_course_q_to_float(anchor->x_q);
+            b_proxy.y = native_course_q_to_float(anchor->y_q);
+            b_proxy.radius = anchor->parameters[0] > 0
+                                 ? native_course_q_to_float(anchor->parameters[0])
+                                 : 0.65f;
+            b_proxy.color = (Rgb){255, 42, 68};
+            mb_add_bumper_mesh_at_z(mb, &b_proxy, native_course_q_to_float(anchor->z_q));
+        }
+    }
+    for (i = 0; i < level->bumper_count; ++i) {
+        mb_add_bumper_mesh(mb, level, &level->bumpers[i]);
+    }
+}
+
+/* Optional synthetic NativeCourseAsset v1 visual verification scene (MARBLE_COURSE_DEMO=1) */
+static const NativeCourseAsset *get_demo_course_asset(void)
+{
+    enum {
+        P0_COLS = 44, P0_ROWS = 36,
+        P0_HCOUNT = (P0_COLS + 1) * (P0_ROWS + 1),
+        P0_CCOUNT = P0_COLS * P0_ROWS,
+        P1_COLS = 8,  P1_ROWS = 28,
+        P1_HCOUNT = (P1_COLS + 1) * (P1_ROWS + 1),
+        P1_CCOUNT = P1_COLS * P1_ROWS,
+    };
+    static bool initialized = false;
+    static NativeCourseType types[7];
+    static NativeCoursePatch patches[2];
+    static int16_t heights[P0_HCOUNT + P1_HCOUNT];
+    static NativeCourseCell cells[P0_CCOUNT + P1_CCOUNT];
+    static NativeCourseWall walls[1];
+    static NativeCourseAnchor anchors[1];
+    static NativeCourseAsset asset;
+
+    if (!initialized) {
+        uint32_t r, c;
+        memset(&types, 0, sizeof(types));
+        types[0] = (NativeCourseType){0, 0, 0, 0, 0};
+        types[1] = (NativeCourseType){1, 0, 1, 0, NATIVE_COURSE_TYPE_RENDER_TOP | NATIVE_COURSE_TYPE_TOP_COLLISION};
+        types[2] = (NativeCourseType){2, 1, 2, 0, NATIVE_COURSE_TYPE_RENDER_TOP | NATIVE_COURSE_TYPE_TOP_COLLISION};
+        types[3] = (NativeCourseType){3, 4, 3, 0, NATIVE_COURSE_TYPE_RENDER_TOP | NATIVE_COURSE_TYPE_TOP_COLLISION | NATIVE_COURSE_TYPE_LETHAL_ACID};
+        types[4] = (NativeCourseType){4, 3, 4, 192, NATIVE_COURSE_TYPE_RENDER_TOP | NATIVE_COURSE_TYPE_TOP_COLLISION | NATIVE_COURSE_TYPE_WALL_COLUMN | NATIVE_COURSE_TYPE_WALL_COLLISION};
+        types[5] = (NativeCourseType){5, 5, 9, 0, NATIVE_COURSE_TYPE_RENDER_TOP | NATIVE_COURSE_TYPE_TOP_COLLISION | NATIVE_COURSE_TYPE_GOAL};
+        types[6] = (NativeCourseType){6, 3, 3, 0, NATIVE_COURSE_TYPE_RENDER_TOP | NATIVE_COURSE_TYPE_TOP_COLLISION};
+
+        patches[0] = (NativeCoursePatch){
+            10, 0, P0_COLS, P0_ROWS, 64, 48, 1, 0,
+            14 * 256, 1 * 256, 10 * 256,
+            0, P0_HCOUNT, 0, P0_CCOUNT,
+        };
+        patches[1] = (NativeCoursePatch){
+            20, 1, P1_COLS, P1_ROWS, 64, 64, 3, NATIVE_COURSE_PATCH_SOLID_UNDERSIDE,
+            18 * 256, 2 * 256, 12 * 256 + 128,
+            P0_HCOUNT, P1_HCOUNT, P0_CCOUNT, P1_CCOUNT,
+        };
+
+        /* Populate Patch 0 height field with a sweeping banked curve / funnel bowl */
+        for (r = 0; r <= P0_ROWS; ++r) {
+            for (c = 0; c <= P0_COLS; ++c) {
+                float fx = (float)c * 0.25f;
+                float fy = (float)r * 0.25f;
+                float dx = fx - 5.5f;
+                float dy = fy - 4.5f;
+                float rad = hypotf(dx, dy);
+                float bank = clamp_f((rad - 2.0f) / 3.2f, 0.0f, 1.0f);
+                float z_m = bank * bank * 1.65f - 0.35f * expf(-rad * rad * 0.35f);
+                heights[r * (P0_COLS + 1) + c] = (int16_t)(z_m * 256.0f);
+            }
+        }
+        for (r = 0; r < P0_ROWS; ++r) {
+            for (c = 0; c < P0_COLS; ++c) {
+                uint32_t idx = r * P0_COLS + c;
+                int dist_corner = (int)c + (int)r;
+                NativeCourseCell cell = {1, 1, NATIVE_COURSE_CELL_CHECKPOINT_SAFE, 3, 0};
+                if (dist_corner < 6 || (c > P0_COLS - 7 && r < 6 - (P0_COLS - 1 - c))) {
+                    cell.type_id = 0;
+                    cell.triangle_mask = 0;
+                } else if (dist_corner == 6) {
+                    cell.diagonal = 1;
+                    cell.triangle_mask = 2;
+                } else if (c > P0_COLS - 8 && r == 6 - (P0_COLS - 1 - c)) {
+                    cell.diagonal = 0;
+                    cell.triangle_mask = 2;
+                } else if (c >= 6 && c <= 10 && r >= 14 && r <= 18) {
+                    cell.type_id = 4; /* Raised wall-column prism */
+                    cell.region_id = 4;
+                } else if (c >= 26 && c <= 31 && r >= 8 && r <= 13) {
+                    cell.type_id = 3; /* Lethal acid pool */
+                    cell.region_id = 3;
+                    cell.flags = 0;
+                } else if (c >= 34 && c <= 40 && r >= 26 && r <= 32) {
+                    cell.type_id = 5; /* Checkered goal pad */
+                    cell.region_id = 9;
+                } else if (hypotf((float)c * 0.25f - 5.5f, (float)r * 0.25f - 4.5f) > 3.2f) {
+                    cell.type_id = 2; /* Outer banked curve region */
+                    cell.region_id = 2;
+                }
+                cells[idx] = cell;
+            }
+        }
+
+        /* Populate Patch 1 (elevated bridge overpass with gentle arch) */
+        for (r = 0; r <= P1_ROWS; ++r) {
+            float u = (float)r / (float)P1_ROWS;
+            int16_t arch_q = (int16_t)(sinf(u * PI_F) * 140.0f);
+            for (c = 0; c <= P1_COLS; ++c) {
+                heights[P0_HCOUNT + r * (P1_COLS + 1) + c] = arch_q;
+            }
+        }
+        for (r = 0; r < P1_ROWS; ++r) {
+            for (c = 0; c < P1_COLS; ++c) {
+                uint16_t flags = NATIVE_COURSE_CELL_CHECKPOINT_SAFE;
+                if (c == 0) flags |= NATIVE_COURSE_CELL_RAIL_WEST;
+                if (c + 1 == P1_COLS) flags |= NATIVE_COURSE_CELL_RAIL_EAST;
+                cells[P0_CCOUNT + r * P1_COLS + c] = (NativeCourseCell){3, 6, flags, 3, 0};
+            }
+        }
+
+        walls[0] = (NativeCourseWall){
+            3001, 10, 4, 4, NATIVE_COURSE_WALL_TWO_SIDED | NATIVE_COURSE_WALL_COLLIDABLE, 0, 0,
+            21 * 256, 5 * 256, 24 * 256, 5 * 256,
+            10 * 256, 10 * 256 + 64, 11 * 256 + 64, 11 * 256 + 128,
+        };
+        anchors[0] = (NativeCourseAnchor){
+            1001, 10, 1, NATIVE_COURSE_ANCHOR_BUMPER, 1, 0, 0, 0,
+            21 * 256 + 128, 3 * 256 + 128, 10 * 256 + 32,
+            {166, 0, 0, 0},
+        };
+
+        memset(&asset, 0, sizeof(asset));
+        asset.magic = NATIVE_COURSE_MAGIC;
+        asset.version_major = NATIVE_COURSE_VERSION_MAJOR;
+        asset.version_minor = NATIVE_COURSE_VERSION_MINOR;
+        asset.q_shift = NATIVE_COURSE_Q_SHIFT;
+        asset.region_count = 10;
+        asset.required_features = NATIVE_COURSE_SUPPORTED_FEATURES;
+        asset.course_id = NATIVE_COURSE_ID_BEGINNER;
+        asset.name = "DEMO COURSE V1";
+        asset.name_length = 14;
+        asset.bounds_min_x_q = 12 * 256;
+        asset.bounds_min_y_q = 0;
+        asset.bounds_min_z_q = 8 * 256;
+        asset.bounds_max_x_q = 28 * 256;
+        asset.bounds_max_y_q = 12 * 256;
+        asset.bounds_max_z_q = 15 * 256;
+        asset.types = types;
+        asset.type_count = 7;
+        asset.patches = patches;
+        asset.patch_count = 2;
+        asset.height_deltas_q = heights;
+        asset.height_delta_count = P0_HCOUNT + P1_HCOUNT;
+        asset.cells = cells;
+        asset.cell_count = P0_CCOUNT + P1_CCOUNT;
+        asset.walls = walls;
+        asset.wall_count = 1;
+        asset.anchors = anchors;
+        asset.anchor_count = 1;
+        asset.content_hash = native_course_content_hash(&asset);
+        initialized = true;
+    }
+    return &asset;
+}
+
 static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
 {
     MeshBuilder mb;
+    const NativeCourseAsset *course = (level != NULL) ? level->course : NULL;
+    uint64_t course_hash;
     size_t i;
 
-    if (st->cached_level == level && st->vb_course != NULL && st->ib_course != NULL) {
+    if (course == NULL && SDL_getenv("MARBLE_COURSE_DEMO") != NULL) {
+        course = get_demo_course_asset();
+    }
+    course_hash = (course != NULL)
+                      ? (course->content_hash != 0 ? course->content_hash
+                                                   : native_course_content_hash(course))
+                      : 0;
+
+    if (st->cached_level == level &&
+        st->cached_course == course &&
+        st->cached_course_hash == course_hash &&
+        st->vb_course != NULL && st->ib_course != NULL) {
         return true;
     }
     if (st->vb_course != NULL) {
@@ -941,51 +1721,55 @@ static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
         return false;
     }
 
-    /* 1. Subdivided 1.0 x 1.0 Rainbow Road / Tron Grid Decks, WipEout Chevrons, Rails & Hulls */
-    for (i = 0; i < level->surface_count; ++i) {
-        const CourseSurface *s = &level->surfaces[i];
-        Vec3 n = surface_norm(s);
-        float r, g, b;
-        float mat = (float)s->material;
-        float x, y;
+    if (course != NULL) {
+        mb_build_native_course_asset(&mb, level, course);
+    } else {
+        /* 1. Subdivided 1.0 x 1.0 Rainbow Road / Tron Grid Decks, WipEout Chevrons, Rails & Hulls */
+        for (i = 0; i < level->surface_count; ++i) {
+            const CourseSurface *s = &level->surfaces[i];
+            Vec3 n = surface_norm(s);
+            float r, g, b;
+            float mat = (float)s->material;
+            float x, y;
 
-        srgb_to_linear_rgb(s->color, &r, &g, &b);
+            srgb_to_linear_rgb(s->color, &r, &g, &b);
 
-        for (y = s->y0; y < s->y1 - 0.001f; y += 1.0f) {
-            float y1 = fminf(s->y1, y + 1.0f);
-            for (x = s->x0; x < s->x1 - 0.001f; x += 1.0f) {
-                float x1 = fminf(s->x1, x + 1.0f);
-                Vec3 p00 = {x,  y,  surface_z(s, x,  y)};
-                Vec3 p10 = {x1, y,  surface_z(s, x1, y)};
-                Vec3 p11 = {x1, y1, surface_z(s, x1, y1)};
-                Vec3 p01 = {x,  y1, surface_z(s, x,  y1)};
-                mb_add_quad(&mb, p00, p10, p11, p01, n, x, y, x1, y1, r, g, b, mat);
+            for (y = s->y0; y < s->y1 - 0.001f; y += 1.0f) {
+                float y1 = fminf(s->y1, y + 1.0f);
+                for (x = s->x0; x < s->x1 - 0.001f; x += 1.0f) {
+                    float x1 = fminf(s->x1, x + 1.0f);
+                    Vec3 p00 = {x,  y,  surface_z(s, x,  y)};
+                    Vec3 p10 = {x1, y,  surface_z(s, x1, y)};
+                    Vec3 p11 = {x1, y1, surface_z(s, x1, y1)};
+                    Vec3 p01 = {x,  y1, surface_z(s, x,  y1)};
+                    mb_add_quad(&mb, p00, p10, p11, p01, n, x, y, x1, y1, r, g, b, mat);
+                }
             }
+
+            /* Sheer Dark Metallic Hull Walls + 5 Protruding Horizontal Glowing Tron Bands */
+            mb_add_hull_wall_and_bands(&mb, level, i, s, s->x1, s->y0, s->x1, s->y1,  1.0f,  0.0f, r, g, b);
+            mb_add_hull_wall_and_bands(&mb, level, i, s, s->x0, s->y1, s->x1, s->y1,  0.0f,  1.0f, r, g, b);
+            mb_add_hull_wall_and_bands(&mb, level, i, s, s->x0, s->y0, s->x0, s->y1, -1.0f,  0.0f, r, g, b);
+            mb_add_hull_wall_and_bands(&mb, level, i, s, s->x0, s->y0, s->x1, s->y0,  0.0f, -1.0f, r, g, b);
+
+            /* Bright Neon Perimeter Rails on Open Edges */
+            mb_add_tron_edge_rail(&mb, level, i, s, s->x0, s->y0, s->x1, s->y0,  0.0f, -1.0f, r, g, b);
+            mb_add_tron_edge_rail(&mb, level, i, s, s->x0, s->y1, s->x1, s->y1,  0.0f,  1.0f, r, g, b);
+            mb_add_tron_edge_rail(&mb, level, i, s, s->x0, s->y0, s->x0, s->y1, -1.0f,  0.0f, r, g, b);
+            mb_add_tron_edge_rail(&mb, level, i, s, s->x1, s->y0, s->x1, s->y1,  1.0f,  0.0f, r, g, b);
+
+            /* WipEout V-Shaped Amber Speed-Pad Chevrons on Ramps */
+            mb_add_wipeout_chevrons(&mb, level, i);
+
+            /* Tapered Floating WipEout Underside Hull + Thruster Core */
+            mb_add_tapered_hull(&mb, s, r, g, b);
         }
 
-        /* Sheer Dark Metallic Hull Walls + 5 Protruding Horizontal Glowing Tron Bands */
-        mb_add_hull_wall_and_bands(&mb, level, i, s, s->x1, s->y0, s->x1, s->y1,  1.0f,  0.0f, r, g, b);
-        mb_add_hull_wall_and_bands(&mb, level, i, s, s->x0, s->y1, s->x1, s->y1,  0.0f,  1.0f, r, g, b);
-        mb_add_hull_wall_and_bands(&mb, level, i, s, s->x0, s->y0, s->x0, s->y1, -1.0f,  0.0f, r, g, b);
-        mb_add_hull_wall_and_bands(&mb, level, i, s, s->x0, s->y0, s->x1, s->y0,  0.0f, -1.0f, r, g, b);
-
-        /* Bright Neon Perimeter Rails on Open Edges */
-        mb_add_tron_edge_rail(&mb, level, i, s, s->x0, s->y0, s->x1, s->y0,  0.0f, -1.0f, r, g, b);
-        mb_add_tron_edge_rail(&mb, level, i, s, s->x0, s->y1, s->x1, s->y1,  0.0f,  1.0f, r, g, b);
-        mb_add_tron_edge_rail(&mb, level, i, s, s->x0, s->y0, s->x0, s->y1, -1.0f,  0.0f, r, g, b);
-        mb_add_tron_edge_rail(&mb, level, i, s, s->x1, s->y0, s->x1, s->y1,  1.0f,  0.0f, r, g, b);
-
-        /* WipEout V-Shaped Amber Speed-Pad Chevrons on Ramps */
-        mb_add_wipeout_chevrons(&mb, level, i);
-
-        /* Tapered Floating WipEout Underside Hull + Thruster Core */
-        mb_add_tapered_hull(&mb, s, r, g, b);
+        for (i = 0; i < level->bumper_count; ++i) {
+            mb_add_bumper_mesh(&mb, level, &level->bumpers[i]);
+        }
+        mb_add_tron_trail_ribbon(&mb, level);
     }
-
-    for (i = 0; i < level->bumper_count; ++i) {
-        mb_add_bumper_mesh(&mb, level, &level->bumpers[i]);
-    }
-    mb_add_tron_trail_ribbon(&mb, level);
 
     /* Record shadow caster index count before appending the enclosing Space Skybox */
     st->shadow_index_count = mb.icount;
@@ -997,6 +1781,8 @@ static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
                                       mb.indices, mb.icount * (uint32_t)sizeof(uint32_t));
     st->course_index_count = mb.icount;
     st->cached_level = level;
+    st->cached_course = course;
+    st->cached_course_hash = course_hash;
 
     free(mb.verts);
     free(mb.indices);
@@ -2009,18 +2795,39 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             sf_ubo.goal_pos_radius[3] = 0.0f;
         }
 
-        for (i = 0; i < 4 && i < view->level->bumper_count; ++i) {
-            const Bumper *bm = &view->level->bumpers[i];
-            float bz = 0.0f;
-            native_level_height(view->level, bm->x, bm->y, &bz, NULL);
-            sf_ubo.bumper_pos_rad[i][0] = bm->x;
-            sf_ubo.bumper_pos_rad[i][1] = bm->y;
-            sf_ubo.bumper_pos_rad[i][2] = bz;
-            sf_ubo.bumper_pos_rad[i][3] = bm->radius;
-            sf_ubo.bumper_col_int[i][0] = powf((float)bm->color.r / 255.0f, 2.2f);
-            sf_ubo.bumper_col_int[i][1] = powf((float)bm->color.g / 255.0f, 2.2f);
-            sf_ubo.bumper_col_int[i][2] = powf((float)bm->color.b / 255.0f, 2.2f);
-            sf_ubo.bumper_col_int[i][3] = 1.0f;
+        if (view->level->bumper_count > 0) {
+            for (i = 0; i < 4 && i < view->level->bumper_count; ++i) {
+                const Bumper *bm = &view->level->bumpers[i];
+                float bz = 0.0f;
+                native_level_height(view->level, bm->x, bm->y, &bz, NULL);
+                sf_ubo.bumper_pos_rad[i][0] = bm->x;
+                sf_ubo.bumper_pos_rad[i][1] = bm->y;
+                sf_ubo.bumper_pos_rad[i][2] = bz;
+                sf_ubo.bumper_pos_rad[i][3] = bm->radius;
+                sf_ubo.bumper_col_int[i][0] = powf((float)bm->color.r / 255.0f, 2.2f);
+                sf_ubo.bumper_col_int[i][1] = powf((float)bm->color.g / 255.0f, 2.2f);
+                sf_ubo.bumper_col_int[i][2] = powf((float)bm->color.b / 255.0f, 2.2f);
+                sf_ubo.bumper_col_int[i][3] = 1.0f;
+            }
+        } else if (view->level->course != NULL) {
+            size_t slot = 0;
+            for (i = 0; i < view->level->course->anchor_count && slot < 4; ++i) {
+                const NativeCourseAnchor *an = &view->level->course->anchors[i];
+                if ((an->flags & NATIVE_COURSE_ANCHOR_INACTIVE) == 0 &&
+                    an->kind == NATIVE_COURSE_ANCHOR_BUMPER) {
+                    sf_ubo.bumper_pos_rad[slot][0] = native_course_q_to_float(an->x_q);
+                    sf_ubo.bumper_pos_rad[slot][1] = native_course_q_to_float(an->y_q);
+                    sf_ubo.bumper_pos_rad[slot][2] = native_course_q_to_float(an->z_q);
+                    sf_ubo.bumper_pos_rad[slot][3] = an->parameters[0] > 0
+                                                         ? native_course_q_to_float(an->parameters[0])
+                                                         : 0.65f;
+                    sf_ubo.bumper_col_int[slot][0] = 1.0f;
+                    sf_ubo.bumper_col_int[slot][1] = 0.09f;
+                    sf_ubo.bumper_col_int[slot][2] = 0.20f;
+                    sf_ubo.bumper_col_int[slot][3] = 1.0f;
+                    ++slot;
+                }
+            }
         }
         for (i = 0; i < 4; ++i) {
             sf_ubo.trail_pos_age[i][0] = st->trail_pos[i].x;
