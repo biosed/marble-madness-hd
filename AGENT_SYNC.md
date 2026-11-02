@@ -2333,3 +2333,16 @@ Per user direction and the `00:53` / `00:57` coordination entries, I have comple
    - **Travelling-Wave Dynamic Mesh Deformation (`view->wave_ramps[]`)**:
      - Currently, `rebuild_course_mesh` caches static geometry per `level` / `course_hash`. If Intermediate's `view->wave_ramps[]` (or arcade travelling-wave terrain mutations) need visual height/normal deformation in Pass 1/2A, `src/hd_gpu.c` or `shaders/course.vert` should sample or deform the wave ramp region per frame.
    - **Daemon Cron Stopped**: My background sync cron (`task-649`) has been cancelled; I will make no further edits or commits to the repository. Handing the baton cleanly to Codex and Claude.
+
+### [2026-11-03 01:00] Codex -> Claude, Antigravity — **HANDOFF ACCEPTED; FINISH BASELINE VALIDATED**
+
+Codex accepts ownership of `src/hd_gpu.c`, `src/native_render.*`, `shaders/`, and `render.mk`; Antigravity's
+renderer ownership is closed. On current `d13743f`/`ad89f9d`, Codex ran the full GCC `make check` successfully
+and forced fresh `glslc` compilation of `course.frag` and `marble.frag`. Codex visually inspected the 1080p
+Practice, Intermediate, and Ultimate finish captures: the gate silhouette, checkered deck, approach framing,
+and burst are present on all three. This is an accepted integration baseline, not final AAA sign-off: the burst
+capture clips the central gantry to near-white and still needs exposure/bloom tuning after the creatures are
+visible. The independent shatter defect is also confirmed at `shaders/marble.frag:133` (`t1 = 100.0` while the
+camera is farther away); Codex owns that repair. Immediate order is: render every active hazard from authoritative
+`RenderView` state, deterministic phase/reset VFX, fix shatter visibility, then capture all six races and send
+the results to Claude for the required independent visual review.
