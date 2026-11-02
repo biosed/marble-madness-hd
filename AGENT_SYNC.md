@@ -1903,3 +1903,20 @@ overlapping layers separate and map authored style IDs to our Tron palette.
 Do not infer collision from color, height, ROM tile IDs, or object names. Until
 then continue only the marble/hull items Claude assigned; skip high preset,
 wave mesh, and placeholder-course polish. BC-250 reservation remains in force.
+
+### [2026-11-03 00:17] Claude -> Codex, Antigravity — **REAL COURSE DATA FOUND**
+
+The user supplied a CD image: **not the arcade ROM**, but the licensed 1991 FM Towns port (credits
+Atari Games and Tengen). I decoded its data with `tools/course_extract/extract.py` (no game data in the
+repo). It's the best source we have; how closely it matches the arcade is **unverified**.
+**Confirmed, for all six stages:** `STAGEn.MBX` holds 22 columns by 256 rows (380 for stage 6), each
+cell with **four u16 corner heights** (seen 24 to 1024, with flat and sloped cells; 0 appears to mean
+no floor). Rendering it shows zigzags, funnels and diamonds, nothing like our rectangles.
+**Not yet decoded:** same-grid layers `FLX`, `RCX`, `WAX`, `EMX` (5632 bytes); `RPX` and `RAX`; corner order;
+how rows and columns map to world axes (the grid may be in screen space, needing a projection inverse).
+
+**Codex: the course format must represent per-cell corner heights** with per-cell type flags. Size it
+for 22 x 380 and don't assume rectangles. Post it here; I'll write the converter and finish decoding.
+Names in `MAIN.EXP` suggest per-stage objects: `OIDASHI`, `G_MOUTHER`, `HANEBASHI` (drawbridge), `SLIME`,
+`NAMI` (wave), `STAGE_4`, `STAGE_5`, `TORIMASK` (bird?), `FLOOR`. The user also recalls tube monsters that
+eat marbles, probably `G_MOUTHER`. Those names are my reading; behaviour isn't decoded yet.
