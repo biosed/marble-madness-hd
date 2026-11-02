@@ -137,6 +137,9 @@ static const float steelie_spawn_x = 22.6f;
 static const float steelie_spawn_y = 6.2f;
 static const float steelie_wake_delay = 0.55f;
 static const float steelie_max_speed = 5.0f;
+/* Hit and back off: it charges, bumps once, then regroups instead of pushing. */
+static const float steelie_recoil_time = 0.70f;
+static const float steelie_recoil_speed = 2.2f;
 
 static bool surface_is_safe_checkpoint(const CourseSurface *surface)
 {
@@ -496,6 +499,7 @@ static void reset_steelie(NativeGame *game)
     game->steelie_radius = 0.72f;
     game->steelie_fall_time = 0;
     game->steelie_wake_time = steelie_wake_delay;
+    game->steelie_recoil = 0;
     game->steelie_velocity = (Vec3){0, 0, 0};
     game->steelie_angular_velocity = (Vec3){0, 0, 0};
     game->steelie_orientation = (Quaternion){0, 0, 0, 1};
@@ -1222,7 +1226,10 @@ static void update_bumpers(NativeGame *game)
 
 static Vec3 steelie_target(const NativeGame *game)
 {
-    if (game->steelie_surface == game->current_surface) {
+    Vec3 to_player = vec3_sub(game->marble_position, game->steelie_position);
+    if (game->steelie_surface == game->current_surface ||
+        (hypotf(to_player.x, to_player.y) < 5.0f &&
+         fabsf(to_player.z) < 2.5f)) {
         return vec3_add(game->marble_position,
                         vec3_scale(game->marble_velocity, 0.18f));
     } else {
@@ -1285,8 +1292,8 @@ static void clamp_steelie_horizontal_speed(NativeGame *game)
 static void update_steelie_player_collision(NativeGame *game)
 {
     const float player_inverse_mass = 1.0f;
-    const float steelie_inverse_mass = 1.0f / 2.25f;
-    const float restitution = 0.38f;
+    const float steelie_inverse_mass = 1.0f / 1.4f;
+    const float restitution = 0.25f;
     Vec3 difference;
     float minimum;
     float distance_squared;
@@ -1330,6 +1337,15 @@ static void update_steelie_player_collision(NativeGame *game)
             game->steelie_velocity = vec3_sub(
                 game->steelie_velocity,
                 vec3_scale(normal, impulse * steelie_inverse_mass));
+            if (contact_began && game->steelie_chasing) {
+                float away = vec3_dot(game->steelie_velocity, normal);
+                if (away > -steelie_recoil_speed) {
+                    game->steelie_velocity = vec3_sub(
+                        game->steelie_velocity,
+                        vec3_scale(normal, away + steelie_recoil_speed));
+                }
+                game->steelie_recoil = steelie_recoil_time;
+            }
             if (contact_began) {
                 Vec3 midpoint = vec3_scale(
                     vec3_add(game->marble_position, game->steelie_position),
@@ -1360,6 +1376,7 @@ static bool update_steelie(NativeGame *game, float dt)
         game->steelie_wake_time = fmaxf(0, game->steelie_wake_time - dt);
         if (game->steelie_wake_time == 0) game->steelie_chasing = true;
     }
+    game->steelie_recoil = fmaxf(0, game->steelie_recoil - dt);
 
     on_surface = native_level_height(game->level, game->steelie_position.x,
                                      game->steelie_position.y, &ground,
@@ -1378,14 +1395,14 @@ static bool update_steelie(NativeGame *game, float dt)
             Vec3 rolling_target;
             float rolling_blend;
             float spin;
-            if (game->steelie_chasing) {
+            if (game->steelie_chasing && game->steelie_recoil == 0) {
                 Vec3 target = steelie_target(game);
                 Vec3 offset = vec3_sub(target, game->steelie_position);
                 float distance_xy = hypotf(offset.x, offset.y);
                 Vec3 desired_velocity = {0, 0, 0};
                 Vec3 steering;
                 if (distance_xy > 0.001f) {
-                    float desired_speed = fminf(4.6f, distance_xy * 1.5f);
+                    float desired_speed = 4.6f;
                     desired_velocity.x = offset.x / distance_xy * desired_speed;
                     desired_velocity.y = offset.y / distance_xy * desired_speed;
                 }
@@ -1988,6 +2005,8 @@ uint64_t native_game_state_hash(const NativeGame *game)
                       sizeof(game->steelie_orientation));
     hash = hash_bytes(hash, &game->steelie_fall_time,
                       sizeof(game->steelie_fall_time));
+    hash = hash_bytes(hash, &game->steelie_recoil,
+                      sizeof(game->steelie_recoil));
     hash = hash_bytes(hash, &game->steelie_wake_time,
                       sizeof(game->steelie_wake_time));
     hash = hash_bytes(hash, &game->steelie_radius,

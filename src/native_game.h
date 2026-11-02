@@ -244,6 +244,7 @@ typedef struct NativeGame {
     float steelie_radius;
     float steelie_fall_time;
     float steelie_wake_time;
+    float steelie_recoil;
     float camera_x;
     float camera_y;
     unsigned current_surface;
