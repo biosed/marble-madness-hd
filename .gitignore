@@ -6,6 +6,7 @@ generated/
 
 # Build and test output
 build/
+dist/
 *.ppm
 *.wav
 
