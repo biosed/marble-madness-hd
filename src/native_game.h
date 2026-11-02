@@ -53,14 +53,17 @@ typedef struct Bumper {
 
 typedef enum NativeHazardType {
     HAZARD_MARBLE_MUNCHER,
+    HAZARD_ACID_OOZE,
 } NativeHazardType;
 
 typedef enum NativeHazardPhase {
-    HAZARD_DORMANT,
-    HAZARD_WINDUP,
-    HAZARD_AIRBORNE,
-    HAZARD_RECOVER,
-    HAZARD_CAPTURE,
+    HAZARD_DORMANT = 0,
+    HAZARD_WINDUP = 1,
+    HAZARD_AIRBORNE = 2,
+    HAZARD_RECOVER = 3,
+    HAZARD_CAPTURE = 4,
+    HAZARD_DISSOLVE = 5,
+    HAZARD_MOVING = 6,
 } NativeHazardPhase;
 
 typedef struct NativeHazardSpec {
@@ -76,6 +79,9 @@ typedef struct NativeHazardSpec {
     float flight_duration;
     float recover_duration;
     float capture_duration;
+    Vec3 path_end;
+    float hold_duration;
+    float dissolve_duration;
 } NativeHazardSpec;
 
 typedef struct NativeHazardState {
@@ -86,6 +92,8 @@ typedef struct NativeHazardState {
     Vec3 hop_start;
     Vec3 hop_target;
     float phase_time;
+    /* Current world-space footprint; acid position.z is its deck-surface anchor. */
+    float effective_radius;
     unsigned surface_index;
     bool active;
 } NativeHazardState;

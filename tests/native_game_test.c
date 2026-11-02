@@ -65,6 +65,9 @@ static const NativeHazardSpec test_muncher = {
     0.50f,
     0.30f,
     0.65f,
+    {0, 0, 0},
+    0,
+    0,
 };
 
 static const NativeLevel muncher_test_level = {
@@ -78,6 +81,38 @@ static const NativeLevel muncher_test_level = {
     0.5f,
     60.0f,
     &test_muncher,
+    1,
+};
+
+static const NativeHazardSpec acid_test_spec = {
+    HAZARD_ACID_OOZE,
+    {-4, 0, 0.03f},
+    0,
+    1.15f,
+    0,
+    0,
+    0,
+    0,
+    0.60f,
+    1.50f,
+    0.45f,
+    0.55f,
+    {4, 0, 0.03f},
+    0.90f,
+    0.30f,
+};
+
+static const NativeLevel acid_test_level = {
+    "ACID TEST",
+    &test_surface,
+    1,
+    NULL,
+    0,
+    {0, 10, 0.72f},
+    {18, 18, 0.72f},
+    0.5f,
+    60.0f,
+    &acid_test_spec,
     1,
 };
 
@@ -792,6 +827,181 @@ static void test_marble_muncher(void)
     }
 }
 
+static void test_acid_ooze(void)
+{
+    NativeGame game;
+    NativeGame twin;
+    RenderView view;
+    unsigned step;
+    unsigned fall_events = 0;
+
+    puts("Intermediate-style acid ooze");
+    CHECK(HAZARD_CAPTURE == 4,
+          "the landed Muncher capture phase keeps its numeric contract");
+    native_game_init(&game, &acid_test_level);
+    native_game_start(&game);
+    CHECK(game.hazard_count == 1 && game.hazards[0].active &&
+              game.hazards[0].type == HAZARD_ACID_OOZE &&
+              game.hazards[0].phase == HAZARD_DORMANT &&
+              fabsf(game.hazards[0].effective_radius -
+                         acid_test_spec.radius) < 0.0001f,
+          "the level publishes one active acid ooze");
+    CHECK(fabsf(game.hazards[0].position.x + 4.0f) < 0.0001f &&
+              fabsf(game.hazards[0].position.z - 0.03f) < 0.0001f &&
+              fabsf(game.hazards[0].hop_target.x - 4.0f) < 0.0001f,
+          "acid endpoints sit just above the supporting deck");
+    for (step = 0; step < 60; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_DORMANT &&
+              game.hazards[0].phase_time == 0,
+          "acid remains frozen during countdown");
+
+    game.countdown_time = 0;
+    for (step = 0; step < 108; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_WINDUP,
+          "lethal hold lasts exactly 108 ticks");
+    for (step = 0; step < 72; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_DISSOLVE,
+          "destination telegraph lasts exactly 72 ticks");
+    for (step = 0; step < 36; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_MOVING,
+          "source dissolve lasts exactly 36 ticks");
+    for (step = 0; step < 90; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_MOVING &&
+              fabsf(game.hazards[0].position.x) < 0.001f,
+          "the 180-tick smooth flow crosses its midpoint at tick 90 (%.3f)",
+          game.hazards[0].position.x);
+    for (step = 0; step < 90; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_RECOVER &&
+              fabsf(game.hazards[0].position.x - 4.0f) < 0.0001f,
+          "flow reaches the destination at tick 180");
+    for (step = 0; step < 54; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_DORMANT &&
+              fabsf(game.hazards[0].hop_target.x + 4.0f) < 0.0001f,
+          "54-tick reform reverses the next leg");
+    for (step = 0; step < 450; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.hazards[0].phase == HAZARD_DORMANT &&
+              fabsf(game.hazards[0].position.x + 4.0f) < 0.0001f,
+          "the full ping-pong round trip is exactly 900 ticks");
+    view = native_game_render_view(&game, 0.5f);
+    CHECK(view.hazards[0].type == HAZARD_ACID_OOZE &&
+              view.hazards[0].position.x == game.hazards[0].position.x &&
+              view.hazards[0].effective_radius ==
+                  game.hazards[0].effective_radius,
+          "RenderView publishes acid state and effective footprint");
+
+    native_game_init(&game, &acid_test_level);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    game.hazards[0].phase = HAZARD_WINDUP;
+    game.hazards[0].phase_time = 0;
+    game.marble_position = (Vec3){4, 0, 0.72f};
+    game.previous_marble_position = game.marble_position;
+    game.current_surface = 0;
+    game.grounded = true;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(!game.player_captured,
+          "telegraphed destination is non-lethal before the ooze arrives");
+
+    game.hazards[0].phase = HAZARD_MOVING;
+    game.hazards[0].phase_time = 0.75f;
+    game.hazards[0].hop_start = (Vec3){-4, 0, 0.03f};
+    game.hazards[0].hop_target = (Vec3){4, 0, 0.03f};
+    game.hazards[0].position = (Vec3){0, 0, 0.03f};
+    game.marble_position = (Vec3){1.5f, 0, 0.72f};
+    game.previous_marble_position = game.marble_position;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(!game.player_captured &&
+              fabsf(game.hazards[0].effective_radius -
+                         acid_test_spec.radius * 0.5f) < 0.0001f,
+          "the flowing glob publishes and uses its reduced physical radius");
+    game.marble_position = (Vec3){game.hazards[0].position.x + 1.0f,
+                                  game.hazards[0].position.y, 0.72f};
+    game.previous_marble_position = game.marble_position;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(game.player_captured && game.hazards[0].phase == HAZARD_CAPTURE,
+          "contact with the moving glob begins a dissolve capture");
+    for (step = 0; step < 80 && game.player_captured; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){1, 0, 0});
+        if (has_event(&game, GAME_EVENT_FALL, NULL)) ++fall_events;
+    }
+    CHECK(step == 66 && game.falls == 1 && fall_events == 1,
+          "acid dissolves for exactly 66 ticks then respawns once (%u)", step);
+    CHECK(game.hazards[0].phase == HAZARD_DORMANT &&
+              game.marble_position.x == game.checkpoint.x,
+          "acid capture resets its cycle and preserves the checkpoint");
+
+    native_game_init(&game, &acid_test_level);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    twin = game;
+    for (step = 0; step < 950; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+        native_game_update_controls(&twin, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(native_game_state_hash(&game) == native_game_state_hash(&twin),
+          "acid cycle remains deterministic across round trips");
+
+    {
+        NativeHazardSpec alternate_spec = acid_test_spec;
+        NativeLevel alternate_level = acid_test_level;
+        alternate_spec.hold_duration += 1.0f / 120.0f;
+        alternate_level.hazards = &alternate_spec;
+        native_game_init(&game, &acid_test_level);
+        native_game_init(&twin, &alternate_level);
+        CHECK(native_game_state_hash(&game) != native_game_state_hash(&twin),
+              "state hash includes immutable hazard timing specs");
+    }
+
+    {
+        NativeHazardSpec malformed_spec = acid_test_spec;
+        NativeLevel malformed_level = acid_test_level;
+        malformed_spec.path_end.x = 19.5f;
+        malformed_level.hazards = &malformed_spec;
+        native_game_init(&game, &malformed_level);
+        CHECK(!game.hazards[0].active,
+              "an out-of-bounds acid endpoint safely disables the hazard");
+    }
+    {
+        NativeHazardSpec malformed_spec = acid_test_spec;
+        NativeLevel malformed_level = acid_test_level;
+        malformed_spec.capture_duration = INFINITY;
+        malformed_level.hazards = &malformed_spec;
+        native_game_init(&game, &malformed_level);
+        CHECK(!game.hazards[0].active,
+              "an infinite hazard duration safely disables the hazard");
+    }
+}
+
 int main(void)
 {
     test_landing_threshold();
@@ -803,6 +1013,7 @@ int main(void)
     test_render_and_restart();
     test_time_carry();
     test_marble_muncher();
+    test_acid_ooze();
     if (failures != 0) {
         fprintf(stderr, "%d native game test(s) failed\n", failures);
         return 1;

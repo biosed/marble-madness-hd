@@ -275,15 +275,41 @@ static void reset_hazards(NativeGame *game)
         state->type = spec->type;
         state->phase = HAZARD_DORMANT;
         state->surface_index = spec->surface_index;
-        state->active = spec->type == HAZARD_MARBLE_MUNCHER &&
-                        spec->surface_index < game->level->surface_count &&
+        state->active = spec->surface_index < game->level->surface_count &&
                         isfinite(spec->home.x) && isfinite(spec->home.y) &&
-                        spec->radius > 0 && spec->activation_radius > 0 &&
-                        spec->chase_radius > 0 && spec->hop_distance > 0 &&
-                        spec->hop_height >= 0 && spec->windup_duration > 0 &&
-                        spec->flight_duration > 0 &&
-                        spec->recover_duration > 0 &&
+                        isfinite(spec->radius) && spec->radius > 0 &&
+                        isfinite(spec->capture_duration) &&
                         spec->capture_duration > 0;
+        if (state->active && spec->type == HAZARD_MARBLE_MUNCHER) {
+            state->active = isfinite(spec->activation_radius) &&
+                            spec->activation_radius > 0 &&
+                            isfinite(spec->chase_radius) &&
+                            spec->chase_radius > 0 &&
+                            isfinite(spec->hop_distance) &&
+                            spec->hop_distance > 0 &&
+                            isfinite(spec->hop_height) && spec->hop_height >= 0 &&
+                            isfinite(spec->windup_duration) &&
+                            spec->windup_duration > 0 &&
+                            isfinite(spec->flight_duration) &&
+                            spec->flight_duration > 0 &&
+                            isfinite(spec->recover_duration) &&
+                            spec->recover_duration > 0;
+        } else if (state->active && spec->type == HAZARD_ACID_OOZE) {
+            state->active = isfinite(spec->path_end.x) &&
+                            isfinite(spec->path_end.y) &&
+                            isfinite(spec->hold_duration) &&
+                            spec->hold_duration > 0 &&
+                            isfinite(spec->windup_duration) &&
+                            spec->windup_duration > 0 &&
+                            isfinite(spec->dissolve_duration) &&
+                            spec->dissolve_duration > 0 &&
+                            isfinite(spec->flight_duration) &&
+                            spec->flight_duration > 0 &&
+                            isfinite(spec->recover_duration) &&
+                            spec->recover_duration > 0;
+        } else {
+            state->active = false;
+        }
         state->position = spec->home;
         if (state->active) {
             const CourseSurface *surface =
@@ -293,15 +319,32 @@ static void reset_hazards(NativeGame *game)
                             state->position.x <= surface->x1 - margin &&
                             state->position.y >= surface->y0 + margin &&
                             state->position.y <= surface->y1 - margin;
+            if (state->active && spec->type == HAZARD_ACID_OOZE) {
+                state->active = spec->path_end.x >= surface->x0 + margin &&
+                                spec->path_end.x <= surface->x1 - margin &&
+                                spec->path_end.y >= surface->y0 + margin &&
+                                spec->path_end.y <= surface->y1 - margin;
+            }
             if (state->active) {
                 state->position.z = surface_height(surface, state->position.x,
                                                    state->position.y) +
-                                    spec->radius;
+                                    (spec->type == HAZARD_ACID_OOZE
+                                         ? 0.03f
+                                         : spec->radius);
             }
         }
         state->previous_position = state->position;
         state->hop_start = state->position;
         state->hop_target = state->position;
+        if (state->active && spec->type == HAZARD_ACID_OOZE) {
+            const CourseSurface *surface =
+                &game->level->surfaces[state->surface_index];
+            state->hop_target = spec->path_end;
+            state->hop_target.z =
+                surface_height(surface, state->hop_target.x,
+                               state->hop_target.y) + 0.03f;
+        }
+        state->effective_radius = state->active ? spec->radius : 0;
     }
     game->hazard_capture_time = 0;
     game->hazard_capture_duration = 0;
@@ -564,7 +607,117 @@ static bool update_marble_muncher(NativeGame *game, size_t index, float dt)
         }
         break;
     case HAZARD_CAPTURE:
+    case HAZARD_DISSOLVE:
+    case HAZARD_MOVING:
         break;
+    }
+    return false;
+}
+
+static float acid_ooze_effective_radius(const NativeHazardSpec *spec,
+                                        const NativeHazardState *state)
+{
+    float t;
+    switch (state->phase) {
+    case HAZARD_DISSOLVE:
+        t = fminf(1.0f, state->phase_time / spec->dissolve_duration);
+        return spec->radius * (1.0f - 0.5f * t);
+    case HAZARD_MOVING:
+        return spec->radius * 0.5f;
+    case HAZARD_RECOVER:
+        t = fminf(1.0f, state->phase_time / spec->recover_duration);
+        return spec->radius * (0.5f + 0.5f * t);
+    case HAZARD_DORMANT:
+    case HAZARD_WINDUP:
+    case HAZARD_AIRBORNE:
+    case HAZARD_CAPTURE:
+        return spec->radius;
+    }
+    return spec->radius;
+}
+
+static bool update_acid_ooze(NativeGame *game, size_t index, float dt)
+{
+    const float transition_epsilon = 0.00001f;
+    const NativeHazardSpec *spec = &game->level->hazards[index];
+    NativeHazardState *state = &game->hazards[index];
+    float effective_radius;
+    float dx;
+    float dy;
+    if (!state->active || state->phase == HAZARD_CAPTURE) return false;
+
+    switch (state->phase) {
+    case HAZARD_DORMANT:
+        state->phase_time += dt;
+        if (state->phase_time + transition_epsilon >= spec->hold_duration) {
+            state->phase = HAZARD_WINDUP;
+            state->phase_time =
+                fmaxf(0, state->phase_time - spec->hold_duration);
+        }
+        break;
+    case HAZARD_WINDUP:
+        state->phase_time += dt;
+        if (state->phase_time + transition_epsilon >= spec->windup_duration) {
+            state->phase = HAZARD_DISSOLVE;
+            state->phase_time =
+                fmaxf(0, state->phase_time - spec->windup_duration);
+        }
+        break;
+    case HAZARD_DISSOLVE:
+        state->phase_time += dt;
+        if (state->phase_time + transition_epsilon >= spec->dissolve_duration) {
+            state->phase = HAZARD_MOVING;
+            state->phase_time =
+                fmaxf(0, state->phase_time - spec->dissolve_duration);
+            state->hop_start = state->position;
+        }
+        break;
+    case HAZARD_MOVING: {
+        float t;
+        float smooth;
+        state->phase_time += dt;
+        t = fminf(1.0f, state->phase_time / spec->flight_duration);
+        smooth = t * t * (3.0f - 2.0f * t);
+        state->position.x = state->hop_start.x +
+                            (state->hop_target.x - state->hop_start.x) * smooth;
+        state->position.y = state->hop_start.y +
+                            (state->hop_target.y - state->hop_start.y) * smooth;
+        state->position.z = state->hop_start.z +
+                            (state->hop_target.z - state->hop_start.z) * smooth;
+        if (state->phase_time + transition_epsilon >= spec->flight_duration) {
+            state->position = state->hop_target;
+            state->phase = HAZARD_RECOVER;
+            state->phase_time =
+                fmaxf(0, state->phase_time - spec->flight_duration);
+        }
+        break;
+    }
+    case HAZARD_RECOVER:
+        state->phase_time += dt;
+        if (state->phase_time + transition_epsilon >= spec->recover_duration) {
+            Vec3 return_target = state->hop_start;
+            state->hop_start = state->position;
+            state->hop_target = return_target;
+            state->phase = HAZARD_DORMANT;
+            state->phase_time =
+                fmaxf(0, state->phase_time - spec->recover_duration);
+        }
+        break;
+    case HAZARD_AIRBORNE:
+    case HAZARD_CAPTURE:
+        break;
+    }
+
+    effective_radius = acid_ooze_effective_radius(spec, state);
+    state->effective_radius = effective_radius;
+    dx = game->marble_position.x - state->position.x;
+    dy = game->marble_position.y - state->position.y;
+    if (game->grounded && game->current_surface == state->surface_index &&
+        dx * dx + dy * dy <=
+            (effective_radius + game->marble_radius) *
+                (effective_radius + game->marble_radius)) {
+        begin_hazard_capture(game, index);
+        return true;
     }
     return false;
 }
@@ -574,8 +727,13 @@ static bool update_hazards(NativeGame *game, float dt)
     size_t i;
     if (game->respawn_cue_time > 0) return false;
     for (i = 0; i < game->hazard_count; ++i) {
-        if (game->hazards[i].type == HAZARD_MARBLE_MUNCHER &&
-            update_marble_muncher(game, i, dt)) {
+        bool captured = false;
+        if (game->hazards[i].type == HAZARD_MARBLE_MUNCHER) {
+            captured = update_marble_muncher(game, i, dt);
+        } else if (game->hazards[i].type == HAZARD_ACID_OOZE) {
+            captured = update_acid_ooze(game, i, dt);
+        }
+        if (captured) {
             return true;
         }
     }
@@ -1229,6 +1387,7 @@ uint64_t native_game_state_hash(const NativeGame *game)
     hash = hash_bytes(hash, &game->hazard_count, sizeof(game->hazard_count));
     for (size_t i = 0; i < game->hazard_count; ++i) {
         const NativeHazardState *hazard = &game->hazards[i];
+        const NativeHazardSpec *spec = &game->level->hazards[i];
         hash = hash_bytes(hash, &hazard->type, sizeof(hazard->type));
         hash = hash_bytes(hash, &hazard->phase, sizeof(hazard->phase));
         hash = hash_bytes(hash, &hazard->position, sizeof(hazard->position));
@@ -1236,9 +1395,35 @@ uint64_t native_game_state_hash(const NativeGame *game)
         hash = hash_bytes(hash, &hazard->hop_target, sizeof(hazard->hop_target));
         hash = hash_bytes(hash, &hazard->phase_time,
                           sizeof(hazard->phase_time));
+        hash = hash_bytes(hash, &hazard->effective_radius,
+                          sizeof(hazard->effective_radius));
         hash = hash_bytes(hash, &hazard->surface_index,
                           sizeof(hazard->surface_index));
         hash = hash_bytes(hash, &hazard->active, sizeof(hazard->active));
+        hash = hash_bytes(hash, &spec->home, sizeof(spec->home));
+        hash = hash_bytes(hash, &spec->surface_index,
+                          sizeof(spec->surface_index));
+        hash = hash_bytes(hash, &spec->radius, sizeof(spec->radius));
+        hash = hash_bytes(hash, &spec->activation_radius,
+                          sizeof(spec->activation_radius));
+        hash = hash_bytes(hash, &spec->chase_radius,
+                          sizeof(spec->chase_radius));
+        hash = hash_bytes(hash, &spec->hop_distance,
+                          sizeof(spec->hop_distance));
+        hash = hash_bytes(hash, &spec->hop_height, sizeof(spec->hop_height));
+        hash = hash_bytes(hash, &spec->windup_duration,
+                          sizeof(spec->windup_duration));
+        hash = hash_bytes(hash, &spec->flight_duration,
+                          sizeof(spec->flight_duration));
+        hash = hash_bytes(hash, &spec->recover_duration,
+                          sizeof(spec->recover_duration));
+        hash = hash_bytes(hash, &spec->capture_duration,
+                          sizeof(spec->capture_duration));
+        hash = hash_bytes(hash, &spec->path_end, sizeof(spec->path_end));
+        hash = hash_bytes(hash, &spec->hold_duration,
+                          sizeof(spec->hold_duration));
+        hash = hash_bytes(hash, &spec->dissolve_duration,
+                          sizeof(spec->dissolve_duration));
     }
     hash = hash_bytes(hash, &game->hazard_capture_time,
                       sizeof(game->hazard_capture_time));

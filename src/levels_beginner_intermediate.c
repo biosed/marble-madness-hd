@@ -44,6 +44,30 @@ static const NativeHazardSpec beginner_hazards[] = {
         0.50f,
         0.30f,
         0.65f,
+        {0, 0, 0},
+        0,
+        0,
+    },
+};
+
+/* A slow deterministic living acid pool, moving clear of the nearby bumper. */
+static const NativeHazardSpec intermediate_hazards[] = {
+    {
+        HAZARD_ACID_OOZE,
+        {25.0f, 22.5f, 10.03f},
+        4,
+        1.15f,
+        0,
+        0,
+        0,
+        0,
+        0.60f,
+        1.50f,
+        0.45f,
+        0.55f,
+        {21.0f, 22.5f, 10.03f},
+        0.90f,
+        0.30f,
     },
 };
 
@@ -103,8 +127,8 @@ static const NativeLevel intermediate_level = {
     {5.0f, 56.0f, -7.28f},
     1.15f,
     65.0f,
-    NULL,
-    0,
+    intermediate_hazards,
+    sizeof(intermediate_hazards) / sizeof(intermediate_hazards[0]),
 };
 
 const NativeLevel *native_beginner_level(void)

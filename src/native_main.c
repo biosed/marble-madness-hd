@@ -225,12 +225,30 @@ static uint32_t autoplay_input(const NativeGame *game)
         const NativeHazardState *hazard = &game->hazards[i];
         const NativeHazardSpec *spec = &game->level->hazards[i];
         int point_count = hazard->phase == HAZARD_WINDUP ||
-                                  hazard->phase == HAZARD_AIRBORNE
+                                  hazard->phase == HAZARD_AIRBORNE ||
+                                  hazard->phase == HAZARD_DISSOLVE ||
+                                  hazard->phase == HAZARD_MOVING
                               ? 2
                               : 1;
         if (!hazard->active || hazard->surface_index != surface) continue;
         for (int point = 0; point < point_count; ++point) {
-            Vec3 avoid = point == 0 ? hazard->position : hazard->hop_target;
+            Vec3 avoid = hazard->position;
+            if (point != 0) {
+                float path_x = hazard->hop_target.x - hazard->position.x;
+                float path_y = hazard->hop_target.y - hazard->position.y;
+                float path_length_squared = path_x * path_x + path_y * path_y;
+                float path_t = 0;
+                if (path_length_squared > 0.000001f) {
+                    path_t = ((game->marble_position.x - hazard->position.x) *
+                                  path_x +
+                              (game->marble_position.y - hazard->position.y) *
+                                  path_y) /
+                             path_length_squared;
+                    path_t = fmaxf(0, fminf(1, path_t));
+                }
+                avoid.x += path_x * path_t;
+                avoid.y += path_y * path_t;
+            }
             float away_x = game->marble_position.x - avoid.x;
             float away_y = game->marble_position.y - avoid.y;
             float away_distance = hypotf(away_x, away_y);
