@@ -30,6 +30,7 @@ typedef struct RenderView {
     float elapsed;
     float countdown_time;
     float race_start_cue_time;
+    float respawn_cue_time;
     float finish_time;
     float fall_time;
     unsigned current_surface;
@@ -60,6 +61,7 @@ static inline RenderView native_game_render_view(const NativeGame *game,
         game->elapsed,
         game->countdown_time,
         game->race_start_cue_time,
+        game->respawn_cue_time,
         game->finish_time,
         game->fall_time,
         game->current_surface,

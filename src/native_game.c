@@ -221,6 +221,7 @@ void native_game_start(NativeGame *game)
     game->elapsed = 0;
     game->countdown_time = 3.0f;
     game->race_start_cue_time = 0;
+    game->respawn_cue_time = 0;
     game->fall_time = 0;
     game->finish_time = 0;
     game->falls = 0;
@@ -257,10 +258,12 @@ static void respawn(NativeGame *game)
     emit_event(game, GAME_EVENT_FALL, game->marble_position, (Vec3){0, 0, 1},
                game->fall_time, game->current_surface, surface->material);
     game->marble_position = game->checkpoint;
+    game->previous_marble_position = game->checkpoint;
     game->marble_velocity = (Vec3){0, 0, 0};
     game->marble_angular_velocity = (Vec3){0, 0, 0};
     game->grounded = true;
     game->fall_time = 0;
+    game->respawn_cue_time = 0.45f;
     ++game->falls;
 }
 
@@ -410,7 +413,7 @@ static void update_playing(NativeGame *game, float dt, float input_x,
     }
 
     update_bumpers(game);
-    if (game->marble_position.z < -14.0f || game->fall_time > 3.0f) {
+    if (game->marble_position.z < -14.0f || game->fall_time > 1.10f) {
         respawn(game);
     }
 
@@ -457,6 +460,9 @@ void native_game_update_controls(NativeGame *game, float dt,
                ((game->mode == GAME_FINISHED || game->mode == GAME_TIME_UP) && start_pressed)) {
         native_game_start(game);
     } else if (game->mode == GAME_PLAYING) {
+        if (game->respawn_cue_time > 0) {
+            game->respawn_cue_time = fmaxf(0, game->respawn_cue_time - dt);
+        }
         if (game->countdown_time > 0) {
             if (game->countdown_time > dt) {
                 game->countdown_time -= dt;
@@ -528,6 +534,8 @@ uint64_t native_game_state_hash(const NativeGame *game)
                       sizeof(game->countdown_time));
     hash = hash_bytes(hash, &game->race_start_cue_time,
                       sizeof(game->race_start_cue_time));
+    hash = hash_bytes(hash, &game->respawn_cue_time,
+                      sizeof(game->respawn_cue_time));
     hash = hash_bytes(hash, &game->falls, sizeof(game->falls));
     return hash;
 }

@@ -120,6 +120,7 @@ typedef struct NativeGame {
     float elapsed;
     float countdown_time;
     float race_start_cue_time;
+    float respawn_cue_time;
     float fall_time;
     float finish_time;
     float camera_x;
