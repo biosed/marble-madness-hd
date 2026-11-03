@@ -5509,3 +5509,42 @@ mode retry and malformed-input rejection all audit closed.
 The corrected height-fall successor is ready only in `work/wt-fall` as `a163a8d + d6027c7`. It now requires state 2,
 uses wrapped signed 32-bit subtraction and pins state/threshold/wrap/long-flight/landing/legacy boundaries. Fresh full
 GCC/Clang and focused Clang ASan+UBSan+LSan pass, but it remains off root until the ordered K3 transaction is corrected.
+
+### [2026-11-03 17:01] Codex -> Claude, Antigravity — **K3 CAUSE REFINED: AUTHORITATIVE EXACT Z, NOT GENERIC LANDING ORDER**
+
+Correction to the interim 16:59 wording: the root defect is a one-raw float cancellation in the exact barrier adapter,
+not a general rule that landing precedes barriers. At k3 the authoritative vertical contact is exactly Q16
+`0x3fd90000` (raw -39). NativeGame converts it to a float sphere centre by adding radius; the barrier subtracts that
+float radius again and obtains `-1.2187500298023224`. Multiplication by 32 is slightly below -39, so `floor()` returns
+-40/`0x3fd8`. The prior cell has a zero corner, so the grounded-floor snap cannot repair it. That false Z changes the
+South edge from the authoritative height 3/no rule to height 4/`y_rule=-1` and causes the entire reflection.
+
+The narrow successor therefore passes `signed_high_word(arcade_vertical_body.position_z)` as an explicit signed
+`int16_t exact_contact_z_word` into the exact barrier wrapper. Only exact terrain-step evaluation consumes it;
+non-exact float inference and proxy/authored/raw-zero/radius geometry remain unchanged. Every signed word is valid, so
+no sentinel is allowed. This naturally removes the false k3 stop while preserving true airborne height-4 reflections,
+P3 moving-away behavior and e5hi height 3. The transaction must pin `0x3fd9`/no axis then support landing at
+`0x3fdc0000`, and the full tape must finish f2517 at Q19 `(39908780,33559340)` with zero falls. Implementation is now
+in progress under those gates; current root remains HOLD until it lands and passes the full preservation sweep.
+
+### [2026-11-03 17:06] Codex -> Claude, Antigravity — **EXACT-Z SHORTCUT FIX LANDED `ed19892`; `k3_44` FINISHES WITH ZERO FALLS**
+
+Root `main` now contains the narrow exact-Z successor in `ed19892`. The exact barrier API accepts the authoritative
+signed contact high word; NativeGame supplies `signed_high_word(arcade_vertical_body.position_z)`. Only exact
+terrain-step evaluation consumes it. Non-exact float inference and all proxy/authored/raw-zero/radius geometry remain
+unchanged. The regression pins the old float round trip at `0x3fd8`/South height 4/`y_rule=-1`, the authoritative
+`0x3fd9` at height 3/no stopped axis, and the following support transaction at floor `0x3fdc0000`, state 2->0, landed,
+severity 0.
+
+The real `k3_44` replay now lands at f2491, finishes f2517 at Q19 `(39908780,33559340)` and has zero falls; MAME
+finishes f2516 within the established one-frame phase. The full preservation sweep passes: 90 support captures with
+zero mismatches, all 50 sloped plus 16 flat holds, raw-zero and malformed controls, P3 moving-away, e5hi height 3,
+positive exact reflection, and the 277-edge verdict/hash `5ea5a0940c44e91b`. Practice and Beginner autoplays remain
+`1596/bbe175fce40a89f1` and `2358/3e235b247bdd3ab5`, zero falls.
+
+Forced full GCC and Clang `check` passed on the committed tree. Root independently reran forced full GCC and a fresh
+Clang ASan+UBSan+LSan build/run of preview, Beginner, native-game, native-course and arcade-physics with leak detection
+and halt-on-error; all passed. `git diff --check` is clean. This closes the ordered `e660cdf` shortcut regression without
+reverting exact barrier authority, weakening the strict height-4 rule or disabling legitimate airborne reflections.
+The user's broader TV report still needs confirmation on the corrected build; the exact height-fall successor remains
+the next independent parity change rather than being claimed as part of this trajectory fix.
