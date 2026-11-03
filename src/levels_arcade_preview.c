@@ -1,6 +1,7 @@
 #include "levels_arcade_preview.h"
 
 #include "native_arcade_actors.h"
+#include "native_arcade_dispatch_tables.h"
 #include "native_arcade_runtime.h"
 #include "native_course_arcade_dynamic_sidecars.h"
 #include "native_course_arcade_preview_beginner.h"
@@ -31,33 +32,35 @@ static const NativeFinishLine beginner_finish_lines[] = {
  * identities are recomputed and cross-wired in native_arcade_runtime_binding_test.
  */
 static const NativeArcadeRaceTables practice_arcade_tables = {
-    .identity = UINT64_C(0x0dc752de30adb126),
+    .identity = UINT64_C(0x946ae2b238a97b40),
     .schema_major = NATIVE_ARCADE_RUNTIME_SCHEMA_MAJOR,
     .schema_minor = NATIVE_ARCADE_RUNTIME_SCHEMA_MINOR,
     .components = NATIVE_ARCADE_RUNTIME_REGION |
-                  NATIVE_ARCADE_RUNTIME_RESPAWN,
+                  NATIVE_ARCADE_RUNTIME_RESPAWN |
+                  NATIVE_ARCADE_RUNTIME_DISPATCHER,
     .race = NATIVE_ARCADE_RACE_PRACTICE,
     .region = &native_arcade_region_practice,
     .respawn = &native_arcade_respawn_practice,
-    .dispatcher = NULL,
+    .dispatcher = &native_arcade_dispatcher_practice,
     .landing = NULL,
 };
 
 static const NativeArcadeRaceTables beginner_arcade_tables = {
-    .identity = UINT64_C(0x0d86dce9a7554126),
+    .identity = UINT64_C(0xae8012fe85e99871),
     .schema_major = NATIVE_ARCADE_RUNTIME_SCHEMA_MAJOR,
     .schema_minor = NATIVE_ARCADE_RUNTIME_SCHEMA_MINOR,
     .components = NATIVE_ARCADE_RUNTIME_REGION |
-                  NATIVE_ARCADE_RUNTIME_RESPAWN,
+                  NATIVE_ARCADE_RUNTIME_RESPAWN |
+                  NATIVE_ARCADE_RUNTIME_DISPATCHER,
     .race = NATIVE_ARCADE_RACE_BEGINNER,
     .region = &native_arcade_region_beginner,
     .respawn = &native_arcade_respawn_beginner,
-    .dispatcher = NULL,
+    .dispatcher = &native_arcade_dispatcher_beginner,
     .landing = NULL,
 };
 
 static const NativeArcadeRuntime practice_arcade_runtime = {
-    .identity = UINT64_C(0xbadb3cf52dc0aa52),
+    .identity = UINT64_C(0xd4b496dc0d5a0a74),
     .schema_major = NATIVE_ARCADE_RUNTIME_SCHEMA_MAJOR,
     .schema_minor = NATIVE_ARCADE_RUNTIME_SCHEMA_MINOR,
     .components = NATIVE_ARCADE_RUNTIME_PARTIAL_COMPONENTS,
@@ -73,12 +76,12 @@ static const NativeArcadeRuntime practice_arcade_runtime = {
     .dynamic = &native_course_arcade_preview_practice_dynamic,
     .dynamic_identity = NATIVE_ARCADE_PRACTICE_DYNAMIC_IDENTITY,
     .tables = &practice_arcade_tables,
-    .tables_identity = UINT64_C(0x0dc752de30adb126),
+    .tables_identity = UINT64_C(0x946ae2b238a97b40),
     .actor_tables_identity = UINT64_C(0xf5ac6be2b2edc7f3),
 };
 
 static const NativeArcadeRuntime beginner_arcade_runtime = {
-    .identity = UINT64_C(0x7c0d706f377e9e0a),
+    .identity = UINT64_C(0xb71cd5aef995c316),
     .schema_major = NATIVE_ARCADE_RUNTIME_SCHEMA_MAJOR,
     .schema_minor = NATIVE_ARCADE_RUNTIME_SCHEMA_MINOR,
     .components = NATIVE_ARCADE_RUNTIME_PARTIAL_COMPONENTS,
@@ -94,7 +97,7 @@ static const NativeArcadeRuntime beginner_arcade_runtime = {
     .dynamic = &native_course_arcade_preview_beginner_dynamic,
     .dynamic_identity = NATIVE_ARCADE_BEGINNER_DYNAMIC_IDENTITY,
     .tables = &beginner_arcade_tables,
-    .tables_identity = UINT64_C(0x0d86dce9a7554126),
+    .tables_identity = UINT64_C(0xae8012fe85e99871),
     .actor_tables_identity = UINT64_C(0xc1b6a55ebf2554ad),
 };
 
@@ -150,14 +153,16 @@ static const char *const preview_gaps[NATIVE_ARCADE_PREVIEW_COUNT] = {
     "materials/fascia and 0.155 radius are estimates; 10 corroborated "
     "Practice bars retain approximate visuals with exact arcade centre-box "
     "collision; MAME-verified 30 Hz planar handling and local respawn are active; "
-    "ROM-free stream/dynamic evidence is attached but not production-ticked; "
-    "no live arcade objects, dispatcher or landing table",
+    "ROM-free stream/dynamic evidence and the immutable 13-record dispatcher "
+    "descriptor are attached but not production-ticked; no live arcade "
+    "objects, dispatcher slots or timers, and no landing table",
     "terrain dynamics frozen at reviewed Beginner B0 (mostly raw -120); "
     "route/goal center, materials/fascia and 0.155 radius are estimates; legacy "
     "motion remains pending live B0-B6 scheduling and an arcade-authored route; "
     "local respawn is active; Beginner has no proxy bars; no live arcade "
-    "objects; ROM-free stream/dynamic evidence is attached but not "
-    "production-ticked; no dispatcher or landing table",
+    "objects; ROM-free stream/dynamic evidence and the immutable 9-record "
+    "dispatcher descriptor are attached but not production-ticked; no "
+    "dispatcher slots, timers or landing table",
 };
 
 const NativeLevel *native_arcade_preview_level(size_t index)

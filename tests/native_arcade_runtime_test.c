@@ -1,5 +1,6 @@
 #include "levels_arcade_preview.h"
 #include "native_arcade_actors.h"
+#include "native_arcade_dispatch_tables.h"
 #include "native_arcade_runtime.h"
 #include "native_course_arcade_dynamic_sidecars.h"
 
@@ -46,8 +47,9 @@ static void harness_full_setup(RuntimeHarness *harness,
     const NativeArcadeRuntime *descriptor = level->arcade_runtime;
     assert(descriptor != NULL);
     assert(descriptor->tables != NULL);
-    assert(descriptor->tables->dispatcher == NULL &&
-           descriptor->tables->landing == NULL);
+    assert(descriptor->tables->dispatcher != NULL);
+    assert(descriptor->tables->dispatcher->race == descriptor->race);
+    assert(descriptor->tables->landing == NULL);
     assert(native_arcade_stream_setup(&harness->stream, &descriptor->stream,
                                       descriptor->stream.axis_min,
                                       counter_mode));

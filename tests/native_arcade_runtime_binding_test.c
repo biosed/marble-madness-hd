@@ -1,5 +1,6 @@
 #include "levels_arcade_preview.h"
 #include "native_arcade_actors.h"
+#include "native_arcade_dispatch_tables.h"
 #include "native_arcade_runtime.h"
 #include "native_course_arcade_dynamic_sidecars.h"
 
@@ -35,6 +36,44 @@ static void copy_tables_semantic(NativeArcadeRaceTables *target,
     target->respawn = source->respawn;
     target->dispatcher = source->dispatcher;
     target->landing = source->landing;
+}
+
+static void copy_dispatcher_records_semantic(
+    NativeArcadeDispatcherRecord *target,
+    const NativeArcadeDispatcherRecord *source,
+    uint32_t count,
+    int poison)
+{
+    uint32_t i;
+    memset(target, poison,
+           (size_t)count * sizeof(NativeArcadeDispatcherRecord));
+    for (i = 0; i < count; ++i) {
+        target[i].window_min = source[i].window_min;
+        target[i].window_max = source[i].window_max;
+        target[i].x_word = source[i].x_word;
+        target[i].y_word = source[i].y_word;
+        target[i].z_word = source[i].z_word;
+        target[i].kind = source[i].kind;
+        target[i].tag = source[i].tag;
+    }
+}
+
+static void copy_dispatcher_semantic(
+    NativeArcadeDispatcherTable *target,
+    const NativeArcadeDispatcherTable *source,
+    const NativeArcadeDispatcherRecord *records,
+    int poison)
+{
+    memset(target, poison, sizeof(*target));
+    target->identity = source->identity;
+    target->schema_major = source->schema_major;
+    target->schema_minor = source->schema_minor;
+    target->race = source->race;
+    target->reserved[0] = 0;
+    target->reserved[1] = 0;
+    target->reserved[2] = 0;
+    target->record_count = source->record_count;
+    target->records = records;
 }
 
 static void copy_runtime_semantic(NativeArcadeRuntime *target,
@@ -86,28 +125,41 @@ static void test_exact_mappings(void)
     const NativeArcadeRuntime *b = beginner->arcade_runtime;
 
     assert(p != NULL && b != NULL);
-    assert(p->identity == UINT64_C(0xbadb3cf52dc0aa52));
-    assert(b->identity == UINT64_C(0x7c0d706f377e9e0a));
-    assert(p->tables->identity == UINT64_C(0x0dc752de30adb126));
-    assert(b->tables->identity == UINT64_C(0x0d86dce9a7554126));
+    assert(p->components == NATIVE_ARCADE_RUNTIME_PARTIAL_COMPONENTS);
+    assert(b->components == NATIVE_ARCADE_RUNTIME_PARTIAL_COMPONENTS);
+    assert(p->tables->components ==
+           (NATIVE_ARCADE_RUNTIME_REGION | NATIVE_ARCADE_RUNTIME_RESPAWN |
+            NATIVE_ARCADE_RUNTIME_DISPATCHER));
+    assert(b->tables->components == p->tables->components);
+    assert(p->identity == UINT64_C(0xd4b496dc0d5a0a74));
+    assert(b->identity == UINT64_C(0xb71cd5aef995c316));
+    assert(p->tables->identity == UINT64_C(0x946ae2b238a97b40));
+    assert(b->tables->identity == UINT64_C(0xae8012fe85e99871));
     assert(p->tables->region->identity == UINT64_C(0x38eea72d3ce4162e));
     assert(b->tables->region->identity == UINT64_C(0x96309fa1517ebed9));
     assert(p->tables->respawn->identity ==
            UINT64_C(0xb6dacde9f0976ec1));
     assert(b->tables->respawn->identity ==
            UINT64_C(0x4d5ba4b21fc36d47));
+    assert(p->tables->dispatcher->record_count == 13);
+    assert(p->tables->dispatcher->identity ==
+           UINT64_C(0x83b4e969560f9cc8));
+    assert(b->tables->dispatcher->record_count == 9);
+    assert(b->tables->dispatcher->identity ==
+           UINT64_C(0xc82f6fc37f1d3244));
     assert(p->actor_tables_identity == UINT64_C(0xf5ac6be2b2edc7f3));
     assert(b->actor_tables_identity == UINT64_C(0xc1b6a55ebf2554ad));
     assert(native_arcade_runtime_validate(
         p, practice->course, NATIVE_ARCADE_RUNTIME_PARTIAL_COMPONENTS));
     assert(native_arcade_runtime_validate(
         b, beginner->course, NATIVE_ARCADE_RUNTIME_PARTIAL_COMPONENTS));
-    assert(!native_arcade_runtime_validate(
+    assert(native_arcade_runtime_validate(
         p, practice->course, NATIVE_ARCADE_RUNTIME_DISPATCHER));
     assert(!native_arcade_runtime_validate(
         b, beginner->course, NATIVE_ARCADE_RUNTIME_LANDING));
-    assert(p->tables->dispatcher == NULL && p->tables->landing == NULL);
-    assert(b->tables->dispatcher == NULL && b->tables->landing == NULL);
+    assert(p->tables->dispatcher == &native_arcade_dispatcher_practice);
+    assert(b->tables->dispatcher == &native_arcade_dispatcher_beginner);
+    assert(p->tables->landing == NULL && b->tables->landing == NULL);
 }
 
 static void test_relocation_and_padding(void)
@@ -116,8 +168,12 @@ static void test_relocation_and_padding(void)
     const NativeArcadeRuntime *original = level->arcade_runtime;
     uint8_t region_bytes[66];
     uint8_t respawn_bytes[240];
+    NativeArcadeDispatcherRecord dispatcher_records_a[13];
+    NativeArcadeDispatcherRecord dispatcher_records_b[13];
     NativeArcadeRegionTable region;
     NativeArcadeRespawnTable respawn;
+    NativeArcadeDispatcherTable dispatcher_a;
+    NativeArcadeDispatcherTable dispatcher_b;
     NativeCourseDynamicSidecar dynamic = *original->dynamic;
     NativeArcadeRaceTables tables_a;
     NativeArcadeRaceTables tables_b;
@@ -136,13 +192,29 @@ static void test_relocation_and_padding(void)
     respawn.bytes = respawn_bytes;
     respawn.byte_count = original->tables->respawn->byte_count;
     respawn.identity = original->tables->respawn->identity;
+    copy_dispatcher_records_semantic(
+        dispatcher_records_a, original->tables->dispatcher->records,
+        original->tables->dispatcher->record_count, 0x1a);
+    copy_dispatcher_records_semantic(
+        dispatcher_records_b, original->tables->dispatcher->records,
+        original->tables->dispatcher->record_count, 0xa1);
+    copy_dispatcher_semantic(
+        &dispatcher_a, original->tables->dispatcher,
+        dispatcher_records_a, 0x1a);
+    copy_dispatcher_semantic(
+        &dispatcher_b, original->tables->dispatcher,
+        dispatcher_records_b, 0xa1);
+    assert(native_arcade_dispatcher_table_canonical(&dispatcher_a));
+    assert(native_arcade_dispatcher_table_canonical(&dispatcher_b));
 
     copy_tables_semantic(&tables_a, original->tables, 0x35);
     copy_tables_semantic(&tables_b, original->tables, 0x53);
     tables_a.region = &region;
     tables_a.respawn = &respawn;
+    tables_a.dispatcher = &dispatcher_a;
     tables_b.region = &region;
     tables_b.respawn = &respawn;
+    tables_b.dispatcher = &dispatcher_b;
     seal_tables(&tables_a);
     seal_tables(&tables_b);
     assert(tables_a.identity == original->tables->identity);
@@ -173,8 +245,10 @@ static void test_table_mutation_and_canonicality(void)
     const NativeArcadeRuntime *p = practice_level()->arcade_runtime;
     uint8_t region_bytes[66];
     uint8_t respawn_bytes[240];
+    NativeArcadeDispatcherRecord dispatcher_records[13];
     NativeArcadeRegionTable region = *p->tables->region;
     NativeArcadeRespawnTable respawn = *p->tables->respawn;
+    NativeArcadeDispatcherTable dispatcher;
     NativeArcadeRaceTables tables;
 
     memcpy(region_bytes, region.bytes, sizeof(region_bytes));
@@ -208,12 +282,47 @@ static void test_table_mutation_and_canonicality(void)
     tables.respawn = NULL;
     seal_tables(&tables);
     assert(!native_arcade_race_tables_valid(&tables));
+
     copy_tables_semantic(&tables, p->tables, 0);
-    tables.dispatcher =
-        (const struct NativeArcadeDispatcherTable *)(uintptr_t)1;
+    tables.components &= ~(uint32_t)NATIVE_ARCADE_RUNTIME_DISPATCHER;
+    tables.dispatcher = NULL;
+    seal_tables(&tables);
     assert(!native_arcade_race_tables_valid(&tables));
     copy_tables_semantic(&tables, p->tables, 0);
+    tables.dispatcher = NULL;
+    seal_tables(&tables);
+    assert(!native_arcade_race_tables_valid(&tables));
+
+    copy_dispatcher_records_semantic(
+        dispatcher_records, p->tables->dispatcher->records,
+        p->tables->dispatcher->record_count, 0);
+    ++dispatcher_records[0].x_word;
+    copy_dispatcher_semantic(
+        &dispatcher, p->tables->dispatcher, dispatcher_records, 0);
+    dispatcher.identity = native_arcade_dispatcher_table_identity(&dispatcher);
+    assert(native_arcade_dispatcher_table_valid(&dispatcher));
+    assert(!native_arcade_dispatcher_table_canonical(&dispatcher));
+    copy_tables_semantic(&tables, p->tables, 0);
+    tables.dispatcher = &dispatcher;
+    seal_tables(&tables);
+    assert(!native_arcade_race_tables_valid(&tables));
+
+    copy_dispatcher_semantic(
+        &dispatcher, p->tables->dispatcher,
+        p->tables->dispatcher->records, 0);
+    --dispatcher.record_count;
+    dispatcher.identity = native_arcade_dispatcher_table_identity(&dispatcher);
+    assert(native_arcade_dispatcher_table_valid(&dispatcher));
+    assert(!native_arcade_dispatcher_table_canonical(&dispatcher));
+    copy_tables_semantic(&tables, p->tables, 0);
+    tables.dispatcher = &dispatcher;
+    seal_tables(&tables);
+    assert(!native_arcade_race_tables_valid(&tables));
+
+    copy_tables_semantic(&tables, p->tables, 0);
+    tables.components |= NATIVE_ARCADE_RUNTIME_LANDING;
     tables.landing = (const struct NativeArcadeLandingTable *)(uintptr_t)1;
+    seal_tables(&tables);
     assert(!native_arcade_race_tables_valid(&tables));
 }
 
@@ -239,6 +348,11 @@ static void test_every_cross_wire(void)
 
         copy_tables_semantic(&tables, source->tables, 0);
         tables.respawn = other->arcade_runtime->tables->respawn;
+        seal_tables(&tables);
+        assert(!native_arcade_race_tables_valid(&tables));
+
+        copy_tables_semantic(&tables, source->tables, 0);
+        tables.dispatcher = other->arcade_runtime->tables->dispatcher;
         seal_tables(&tables);
         assert(!native_arcade_race_tables_valid(&tables));
 
@@ -310,6 +424,8 @@ static void test_scalar_and_mask_rejection(void)
     MUTATE_AND_REJECT(runtime.actor_tables_identity ^= UINT64_C(1));
     MUTATE_AND_REJECT(runtime.components &=
                       ~(uint32_t)NATIVE_ARCADE_RUNTIME_RESPAWN);
+    MUTATE_AND_REJECT(runtime.components &=
+                      ~(uint32_t)NATIVE_ARCADE_RUNTIME_DISPATCHER);
     MUTATE_AND_REJECT(runtime.components |= UINT32_C(1) << 31);
     MUTATE_AND_REJECT(runtime.reserved[1] = 1);
 

@@ -1,4 +1,5 @@
 #include "levels_arcade_preview.h"
+#include "native_arcade_dispatch_tables.h"
 
 #include "native_arcade_actors.h"
 #include "native_arcade_runtime.h"
@@ -774,7 +775,18 @@ static void verify_level(size_t index, const char *slug)
     assert(native_arcade_preview_known_gaps(index) != NULL);
     assert(level->arcade_runtime != NULL);
     assert(level->arcade_runtime->tables != NULL);
-    assert(level->arcade_runtime->tables->dispatcher == NULL);
+    assert(level->arcade_runtime->tables->dispatcher != NULL);
+    assert(level->arcade_runtime->tables->dispatcher->race ==
+           level->arcade_runtime->race);
+    if (index == NATIVE_ARCADE_PREVIEW_PRACTICE) {
+        assert(level->arcade_runtime->tables->dispatcher->record_count == 13);
+        assert(level->arcade_runtime->tables->dispatcher->identity ==
+               UINT64_C(0x83b4e969560f9cc8));
+    } else {
+        assert(level->arcade_runtime->tables->dispatcher->record_count == 9);
+        assert(level->arcade_runtime->tables->dispatcher->identity ==
+               UINT64_C(0xc82f6fc37f1d3244));
+    }
     assert(level->arcade_runtime->tables->landing == NULL);
     assert(fabsf(level->marble_radius - 0.155f) < 0.000001f);
     assert(fabsf(level->time_limit - 60.0f) < 0.000001f);

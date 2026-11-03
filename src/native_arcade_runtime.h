@@ -46,15 +46,15 @@ typedef enum NativeArcadeRuntimeComponent {
 #define NATIVE_ARCADE_RUNTIME_PARTIAL_COMPONENTS                          \
     (NATIVE_ARCADE_RUNTIME_STREAM | NATIVE_ARCADE_RUNTIME_DYNAMIC |       \
      NATIVE_ARCADE_RUNTIME_ACTORS | NATIVE_ARCADE_RUNTIME_REGION |        \
-     NATIVE_ARCADE_RUNTIME_RESPAWN)
+     NATIVE_ARCADE_RUNTIME_RESPAWN | NATIVE_ARCADE_RUNTIME_DISPATCHER)
 
 struct NativeArcadeDispatcherTable;
 struct NativeArcadeLandingTable;
 
 /*
- * Region and respawn share a raw logical-layer namespace, so they are bound as
- * one per-race unit. Dispatcher and landing remain canonically absent until
- * their generated tables and lifecycles exist.
+ * Region, respawn and the immutable dispatcher descriptor are bound as one
+ * per-race unit. Landing remains canonically absent. This is binding evidence
+ * only: it neither creates nor advances dispatcher slots or timers.
  */
 typedef struct NativeArcadeRaceTables {
     uint64_t identity;

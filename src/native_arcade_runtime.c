@@ -1,6 +1,7 @@
 #include "native_arcade_runtime.h"
 
 #include "native_arcade_actors.h"
+#include "native_arcade_dispatch_tables.h"
 
 static uint64_t hash_byte(uint64_t hash, uint8_t value)
 {
@@ -67,6 +68,20 @@ static bool expected_respawn_for_race(
     return false;
 }
 
+static bool expected_dispatcher_for_race(
+    uint8_t race, const NativeArcadeDispatcherTable *dispatcher)
+{
+    if (race == NATIVE_ARCADE_RACE_PRACTICE) {
+        return dispatcher->record_count == 13 &&
+               dispatcher->identity == UINT64_C(0x83b4e969560f9cc8);
+    }
+    if (race == NATIVE_ARCADE_RACE_BEGINNER) {
+        return dispatcher->record_count == 9 &&
+               dispatcher->identity == UINT64_C(0xc82f6fc37f1d3244);
+    }
+    return false;
+}
+
 uint64_t native_arcade_race_tables_identity(
     const NativeArcadeRaceTables *tables)
 {
@@ -75,6 +90,7 @@ uint64_t native_arcade_race_tables_identity(
     uint64_t region_bytes = 0;
     uint64_t respawn_identity = 0;
     uint64_t respawn_bytes = 0;
+    uint64_t dispatcher_identity = 0;
     if (tables == NULL) return 0;
     if (tables->region != NULL) {
         region_identity = tables->region->identity;
@@ -83,6 +99,9 @@ uint64_t native_arcade_race_tables_identity(
     if (tables->respawn != NULL) {
         respawn_identity = tables->respawn->identity;
         respawn_bytes = tables->respawn->byte_count;
+    }
+    if (tables->dispatcher != NULL) {
+        dispatcher_identity = tables->dispatcher->identity;
     }
     hash = hash_domain(hash, "native-arcade-race-tables-v1");
     hash = hash_u16(hash, tables->schema_major);
@@ -93,8 +112,8 @@ uint64_t native_arcade_race_tables_identity(
     hash = hash_u64(hash, region_bytes);
     hash = hash_u64(hash, respawn_identity);
     hash = hash_u64(hash, respawn_bytes);
-    /* Reserved semantic positions for future dispatcher and landing tables. */
-    hash = hash_u64(hash, 0);
+    /* These positions were reserved by v1 for dispatcher and landing. */
+    hash = hash_u64(hash, dispatcher_identity);
     hash = hash_u64(hash, 0);
     return hash;
 }
@@ -130,6 +149,7 @@ bool native_arcade_race_tables_valid(
 {
     bool has_region;
     bool has_respawn;
+    bool has_dispatcher;
     if (tables == NULL || tables->identity == 0 ||
         tables->schema_major != NATIVE_ARCADE_RUNTIME_SCHEMA_MAJOR ||
         tables->schema_minor != NATIVE_ARCADE_RUNTIME_SCHEMA_MINOR ||
@@ -141,12 +161,14 @@ bool native_arcade_race_tables_valid(
     }
     has_region = (tables->components & NATIVE_ARCADE_RUNTIME_REGION) != 0;
     has_respawn = (tables->components & NATIVE_ARCADE_RUNTIME_RESPAWN) != 0;
-    if (!has_region || !has_respawn ||
+    has_dispatcher =
+        (tables->components & NATIVE_ARCADE_RUNTIME_DISPATCHER) != 0;
+    if (!has_region || !has_respawn || !has_dispatcher ||
         (tables->region != NULL) != has_region ||
         (tables->respawn != NULL) != has_respawn ||
-        (tables->components & (NATIVE_ARCADE_RUNTIME_DISPATCHER |
-                               NATIVE_ARCADE_RUNTIME_LANDING)) != 0 ||
-        tables->dispatcher != NULL || tables->landing != NULL) {
+        (tables->dispatcher != NULL) != has_dispatcher ||
+        (tables->components & NATIVE_ARCADE_RUNTIME_LANDING) != 0 ||
+        tables->landing != NULL) {
         return false;
     }
     if (has_region &&
@@ -157,6 +179,12 @@ bool native_arcade_race_tables_valid(
     if (has_respawn &&
         (!native_arcade_respawn_descriptor_valid(tables->respawn) ||
          !expected_respawn_for_race(tables->race, tables->respawn))) {
+        return false;
+    }
+    if (has_dispatcher &&
+        (!native_arcade_dispatcher_table_canonical(tables->dispatcher) ||
+         !expected_dispatcher_for_race(tables->race,
+                                       tables->dispatcher))) {
         return false;
     }
     return native_arcade_race_tables_identity(tables) == tables->identity;

@@ -25,7 +25,8 @@ ARCADE_DYNAMIC_C := $(ARCADE_PREVIEW_GENERATED_DIR)/native_course_arcade_dynamic
 ARCADE_DYNAMIC_H := $(ARCADE_PREVIEW_GENERATED_DIR)/native_course_arcade_dynamic_sidecars.h
 ARCADE_DYNAMIC_OBJECT := $(BUILD)/native_course_arcade_dynamic_sidecars.o
 ARCADE_RUNTIME_DATA_OBJECTS := $(BUILD)/native_arcade_progress.o \
-	$(BUILD)/native_arcade_respawn.o
+	$(BUILD)/native_arcade_respawn.o \
+	$(BUILD)/native_arcade_dispatch_tables_data.o
 NATIVE_OBJECTS := $(BUILD)/native_main.o $(BUILD)/native_game.o $(BUILD)/native_render.o \
 	$(BUILD)/audio.o $(BUILD)/audio_engine.o \
 	$(BUILD)/levels.o $(BUILD)/levels_beginner_intermediate.o \
@@ -67,7 +68,8 @@ NATIVE_ARCADE_DISPATCH_TEST_OBJECTS := $(BUILD)/native_arcade_dispatch_test.o \
 	$(BUILD)/arcade_physics.o
 NATIVE_ARCADE_DISPATCH_TABLES_TEST_OBJECTS := \
 	$(BUILD)/native_arcade_dispatch_tables_test.o \
-	$(BUILD)/native_arcade_dispatch_tables.o
+	$(BUILD)/native_arcade_dispatch_tables.o \
+	$(BUILD)/native_arcade_dispatch_tables_data.o
 NATIVE_ARCADE_RUNTIME_TEST_OBJECTS := $(BUILD)/native_arcade_runtime_test.o \
 	$(BUILD)/native_arcade_stream.o $(BUILD)/native_arcade_actors.o \
 	$(BUILD)/native_course_dynamic.o $(BUILD)/arcade_physics.o \
@@ -79,6 +81,7 @@ NATIVE_ARCADE_RUNTIME_TEST_OBJECTS := $(BUILD)/native_arcade_runtime_test.o \
 NATIVE_ARCADE_RUNTIME_BINDING_TEST_OBJECTS := \
 	$(BUILD)/native_arcade_runtime_binding_test.o \
 	$(BUILD)/native_arcade_runtime.o $(BUILD)/native_arcade_stream.o \
+	$(BUILD)/native_arcade_dispatch_tables.o \
 	$(BUILD)/native_arcade_actors.o $(BUILD)/native_course_dynamic.o \
 	$(BUILD)/arcade_physics.o $(ARCADE_RUNTIME_DATA_OBJECTS) \
 	$(BUILD)/levels_arcade_preview.o \
@@ -174,10 +177,17 @@ $(BUILD)/native_arcade_dispatch_tables.o: \
 		src/native_arcade_actors.h src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/native_arcade_dispatch_tables_data.o: \
+		src/native_arcade_dispatch_tables_data.c \
+		src/native_arcade_dispatch_tables.h src/native_arcade_dispatch.h \
+		src/native_arcade_actors.h src/arcade_physics.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/native_arcade_runtime.o: src/native_arcade_runtime.c \
 		src/native_arcade_runtime.h src/native_arcade_progress.h \
 		src/native_arcade_respawn.h src/native_arcade_stream.h \
-		src/native_arcade_actors.h src/native_course_dynamic.h \
+		src/native_arcade_actors.h src/native_arcade_dispatch_tables.h \
+		src/native_course_dynamic.h \
 		src/native_course.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
@@ -260,6 +270,7 @@ $(BUILD)/native_main.o: src/native_main.c src/levels_arcade_preview.h \
 $(BUILD)/levels_arcade_preview.o: src/levels_arcade_preview.c \
 		src/levels_arcade_preview.h src/native_game.h src/native_course.h \
 		src/native_course_dynamic.h src/native_arcade_runtime.h \
+		src/native_arcade_dispatch_tables.h \
 		$(ARCADE_DYNAMIC_H) $(ARCADE_PREVIEW_PRACTICE_H) \
 		$(ARCADE_PREVIEW_BEGINNER_H) | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) -c $< -o $@
@@ -325,7 +336,8 @@ $(BUILD)/native_arcade_dispatch_tables_test.o: \
 
 $(BUILD)/native_arcade_runtime_test.o: tests/native_arcade_runtime_test.c \
 		src/native_arcade_runtime.h src/native_arcade_stream.h \
-		src/native_arcade_actors.h src/native_course_dynamic.h \
+		src/native_arcade_actors.h src/native_arcade_dispatch_tables.h \
+		src/native_course_dynamic.h \
 		src/levels_arcade_preview.h $(ARCADE_DYNAMIC_H) | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) -c $< -o $@
 
@@ -333,6 +345,7 @@ $(BUILD)/native_arcade_runtime_binding_test.o: \
 		tests/native_arcade_runtime_binding_test.c \
 		src/native_arcade_runtime.h src/native_arcade_progress.h \
 		src/native_arcade_respawn.h src/native_arcade_actors.h \
+		src/native_arcade_dispatch_tables.h \
 		src/native_course_dynamic.h src/levels_arcade_preview.h \
 		$(ARCADE_DYNAMIC_H) | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) -c $< -o $@
@@ -351,6 +364,7 @@ $(BUILD)/arcade_input_windup_test.o: tests/arcade_input_windup_test.c \
 $(BUILD)/levels_arcade_preview_test.o: tests/levels_arcade_preview_test.c \
 		src/levels_arcade_preview.h src/native_game.h src/native_course.h \
 		src/native_course_dynamic.h src/native_arcade_runtime.h \
+		src/native_arcade_dispatch_tables.h \
 		$(ARCADE_DYNAMIC_H) | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) -c $< -o $@
 

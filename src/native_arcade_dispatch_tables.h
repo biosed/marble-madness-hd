@@ -22,10 +22,11 @@
  * first body.  This preserves the ROM's otherwise easy-to-miss stale-slot
  * transaction without exposing ROM addresses or pointers as identity.
  *
- * Dormant.  No production target links this module and NativeGame has no
- * reader.  Gate/hatch terrain and Practice bar collision remain with their
- * existing owners; their records are present because they reserve physical
- * slots and therefore determine dispatcher order.
+ * Dormant. Production links only the split immutable descriptor-data object;
+ * it does not link these lifecycle functions, and NativeGame has no reader.
+ * Gate/hatch terrain and Practice bar collision remain with their existing
+ * owners; their records are present because they reserve physical slots and
+ * therefore determine dispatcher order.
  */
 enum {
     NATIVE_ARCADE_DISPATCH_TABLE_SCHEMA_MAJOR = 1,
