@@ -410,8 +410,131 @@ static bool second_player_leads(const NativeArcadeBody *first,
         int32_t first_progress = wrap16(cell_of(first->y)) + wrap16(cell_of(first->x));
         return wrap16(second_progress) > wrap16(first_progress);
     }
-    /* The layer bytes compare signed. */
+    /*
+     * The layer bytes compare signed. Kept from the ROM, but both callers need
+     * each player on the actor's layer, so it can't run here.
+     */
     return wrap8(first->layer) < wrap8(second->layer);
+}
+
+/* ---- State validation ---- */
+
+static bool slinky_anim_valid(const NativeArcadeSlinky *slinky)
+{
+    return slinky->anim < NATIVE_ARCADE_SLINKY_ANIM_COUNT &&
+           slinky->anim_cursor >= 0 &&
+           slinky->anim_cursor < slinky_anims[slinky->anim].count;
+}
+
+/* Every table index, in every slot; other fields only matter in a live slot. */
+static bool slinky_valid(const NativeArcadeSlinky *slinky, unsigned race)
+{
+    if (slinky->active > 1 || slinky->path >= SLINKY_RECORD_COUNT ||
+        slinky->waypoint >= beginner_slinkies[slinky->path].waypoint_count ||
+        !slinky_anim_valid(slinky)) {
+        return false;
+    }
+    if (slinky->active == 0) {
+        return true;
+    }
+    return race == NATIVE_ARCADE_RACE_BEGINNER &&
+           slinky->state <= NATIVE_ARCADE_SLINKY_MISS &&
+           (slinky->anim_direction == 1 || slinky->anim_direction == -1) &&
+           (slinky->anim_rate == 1 || slinky->anim_rate == 2) &&
+           slinky->anim_tick < slinky->anim_rate;
+}
+
+static bool steelie_valid(const NativeArcadeSteelie *steelie, unsigned race)
+{
+    if (steelie->body.active > NATIVE_ARCADE_BODY_DYING ||
+        steelie->graph >= STEELIE_RECORD_COUNT ||
+        steelie->node >= beginner_steelies[steelie->graph].node_count) {
+        return false;
+    }
+    if (steelie->body.active == NATIVE_ARCADE_BODY_ABSENT) {
+        return true;
+    }
+    return race == NATIVE_ARCADE_RACE_BEGINNER &&
+           (steelie->body.state == NATIVE_ARCADE_STEELIE_SHATTER ||
+            (steelie->body.state >= NATIVE_ARCADE_STEELIE_PATROL &&
+             steelie->body.state <= NATIVE_ARCADE_STEELIE_STUNNED));
+}
+
+bool native_arcade_actors_valid(const NativeArcadeActors *actors)
+{
+    size_t slot;
+
+    if (actors == NULL || actors->ground == NULL ||
+        actors->race > NATIVE_ARCADE_RACE_BEGINNER) {
+        return false;
+    }
+    for (slot = 0; slot < NATIVE_ARCADE_SLINKY_SLOTS; ++slot) {
+        if (!slinky_valid(&actors->slinkies[slot], actors->race)) {
+            return false;
+        }
+    }
+    for (slot = 0; slot < NATIVE_ARCADE_STEELIE_SLOTS; ++slot) {
+        if (!steelie_valid(&actors->steelies[slot], actors->race)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool actors_usable(const NativeArcadeActors *actors)
+{
+    return native_arcade_actors_valid(actors);
+}
+
+static bool players_usable(const NativeArcadeBody *players, size_t player_count)
+{
+    size_t p;
+
+    if (player_count > NATIVE_ARCADE_PLAYER_SLOTS ||
+        (players == NULL && player_count != 0)) {
+        return false;
+    }
+    for (p = 0; p < player_count; ++p) {
+        if (players[p].index != p) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool native_arcade_actors_tables_valid(void)
+{
+    size_t r;
+    int a;
+
+    for (r = 0; r < SLINKY_RECORD_COUNT; ++r) {
+        const SlinkyRecord *record = &beginner_slinkies[r];
+        unsigned i;
+        for (i = 0; i < record->waypoint_count; ++i) {
+            if (record->waypoints[i].next < 0 ||
+                record->waypoints[i].next >= record->waypoint_count) {
+                return false;
+            }
+        }
+    }
+    for (r = 0; r < STEELIE_RECORD_COUNT; ++r) {
+        const SteelieRecord *record = &beginner_steelies[r];
+        unsigned i;
+        for (i = 0; i < record->node_count; ++i) {
+            unsigned link;
+            for (link = 0; link < 4; ++link) {
+                if (record->nodes[i].links[link] >= record->node_count) {
+                    return false;
+                }
+            }
+        }
+    }
+    for (a = 0; a < NATIVE_ARCADE_SLINKY_ANIM_COUNT; ++a) {
+        if (slinky_anims[a].frames == NULL || slinky_anims[a].count <= 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /* ---- Slinky ---- */
@@ -880,20 +1003,29 @@ static void slinky_body(NativeArcadeActors *actors,
 
 NativeArcadeSlinkyBox native_arcade_slinky_box(const NativeArcadeSlinky *slinky)
 {
+    static const NativeArcadeSlinkyBox none = {0, 0, 0, 0};
+
+    if (slinky == NULL || !slinky_anim_valid(slinky)) {
+        return none;
+    }
     return slinky_anims[slinky->anim].frames[slinky->anim_cursor];
 }
 
-void native_arcade_slinkies_body(NativeArcadeActors *actors,
+bool native_arcade_slinkies_body(NativeArcadeActors *actors,
                                  NativeArcadeBody *players,
                                  size_t player_count,
                                  NativeArcadeActorEvents *events)
 {
     size_t slot;
 
+    if (!actors_usable(actors) || !players_usable(players, player_count)) {
+        return false;
+    }
     for (slot = 0; slot < NATIVE_ARCADE_SLINKY_SLOTS; ++slot) {
         slinky_body(actors, &actors->slinkies[slot], players, player_count,
                     events);
     }
+    return true;
 }
 
 /* The strict range tests of $14F54..$14FAC: either end of the marble inside. */
@@ -912,7 +1044,8 @@ bool native_arcade_slinky_contact(NativeArcadeActors *actors,
     int player_z;
     size_t slot;
 
-    if (actors->race != NATIVE_ARCADE_RACE_BEGINNER) {
+    if (!actors_usable(actors) || player == NULL ||
+        actors->race != NATIVE_ARCADE_RACE_BEGINNER) {
         return false;
     }
     player_x = high_word(player->x);
@@ -1243,6 +1376,10 @@ static void body_start_shatter(NativeArcadeBody *body,
 {
     body->velocity_x = 0;
     body->velocity_y = 0;
+    /* 0x25BC0: ROM only, not observed live. */
+    if (body->state == NATIVE_ARCADE_MARBLE_STATE_6) {
+        body->active = NATIVE_ARCADE_BODY_STATE_3;
+    }
     push_sound(events, SOUND_SHATTER);
     body->counter_56 = 2;
     body->state = NATIVE_ARCADE_MARBLE_SHATTERING;
@@ -1261,14 +1398,15 @@ static void steelie_start_shatter(NativeArcadeSteelie *steelie,
 
 bool native_arcade_steelie_think(NativeArcadeActors *actors,
                                  size_t slot,
-                                 NativeArcadeBody *players,
+                                 const NativeArcadeBody *players,
                                  size_t player_count,
                                  NativeArcadeActorEvents *events)
 {
     NativeArcadeSteelie *steelie;
     NativeArcadeBody *body;
 
-    if (slot >= NATIVE_ARCADE_STEELIE_SLOTS) {
+    if (!actors_usable(actors) || !players_usable(players, player_count) ||
+        slot >= NATIVE_ARCADE_STEELIE_SLOTS) {
         return false;
     }
     steelie = &actors->steelies[slot];
@@ -1302,17 +1440,15 @@ bool native_arcade_steelie_think(NativeArcadeActors *actors,
     return true;
 }
 
-void native_arcade_steelie_remove(NativeArcadeActors *actors,
-                                  size_t slot,
-                                  bool award,
-                                  bool remove,
-                                  NativeArcadeBody *players,
-                                  size_t player_count,
-                                  NativeArcadeActorEvents *events)
+/* FUN_15BD0. */
+static void steelie_remove(NativeArcadeActors *actors,
+                           size_t slot,
+                           bool award,
+                           bool remove,
+                           const NativeArcadeBody *players,
+                           size_t player_count,
+                           NativeArcadeActorEvents *events)
 {
-    if (slot >= NATIVE_ARCADE_STEELIE_SLOTS) {
-        return;
-    }
     if (remove) {
         actors->steelies[slot].body.active = NATIVE_ARCADE_BODY_ABSENT;
         push_event(events, NATIVE_ARCADE_ACTOR_EVENT_STEELIE_DESPAWN,
@@ -1330,15 +1466,32 @@ void native_arcade_steelie_remove(NativeArcadeActors *actors,
     }
 }
 
+bool native_arcade_steelie_remove(NativeArcadeActors *actors,
+                                  size_t slot,
+                                  bool award,
+                                  bool remove,
+                                  const NativeArcadeBody *players,
+                                  size_t player_count,
+                                  NativeArcadeActorEvents *events)
+{
+    if (!actors_usable(actors) || !players_usable(players, player_count) ||
+        slot >= NATIVE_ARCADE_STEELIE_SLOTS) {
+        return false;
+    }
+    steelie_remove(actors, slot, award, remove, players, player_count, events);
+    return true;
+}
+
 bool native_arcade_steelie_check_fall(NativeArcadeActors *actors,
                                       size_t slot,
-                                      NativeArcadeBody *players,
+                                      const NativeArcadeBody *players,
                                       size_t player_count,
                                       NativeArcadeActorEvents *events)
 {
     const NativeArcadeBody *body;
 
-    if (slot >= NATIVE_ARCADE_STEELIE_SLOTS) {
+    if (!actors_usable(actors) || !players_usable(players, player_count) ||
+        slot >= NATIVE_ARCADE_STEELIE_SLOTS) {
         return false;
     }
     body = &actors->steelies[slot].body;
@@ -1347,15 +1500,14 @@ bool native_arcade_steelie_check_fall(NativeArcadeActors *actors,
         sub32(body->last_ground_z, body->z) <= 0x800000) {
         return false;
     }
-    native_arcade_steelie_remove(actors, slot, true, true, players,
-                                 player_count, events);
+    steelie_remove(actors, slot, true, true, players, player_count, events);
     return true;
 }
 
-void native_arcade_steelie_landed(NativeArcadeActors *actors,
+bool native_arcade_steelie_landed(NativeArcadeActors *actors,
                                   size_t slot,
                                   int16_t severity,
-                                  NativeArcadeBody *players,
+                                  const NativeArcadeBody *players,
                                   size_t player_count,
                                   NativeArcadeActorEvents *events)
 {
@@ -1363,11 +1515,15 @@ void native_arcade_steelie_landed(NativeArcadeActors *actors,
     NativeArcadeBody *body;
     int counter;
 
-    if (slot >= NATIVE_ARCADE_STEELIE_SLOTS) {
-        return;
+    if (!actors_usable(actors) || !players_usable(players, player_count) ||
+        slot >= NATIVE_ARCADE_STEELIE_SLOTS) {
+        return false;
     }
     steelie = &actors->steelies[slot];
     body = &steelie->body;
+    if (body->active == NATIVE_ARCADE_BODY_ABSENT) {
+        return false;
+    }
     body->state = NATIVE_ARCADE_STEELIE_STUNNED;
     counter = body->counter_57 + severity;
     if (counter > 0x7F) {
@@ -1376,11 +1532,11 @@ void native_arcade_steelie_landed(NativeArcadeActors *actors,
     body->counter_57 = wrap8(counter);
     body->counter_56 = wrap8(body->counter_56 + severity);
     if (body->counter_56 > 0x50 || severity > 0x1F) {
-        native_arcade_steelie_remove(actors, slot, true, false, players,
-                                     player_count, events);
+        steelie_remove(actors, slot, true, false, players, player_count, events);
         body->active = NATIVE_ARCADE_BODY_DYING;
         steelie_start_shatter(steelie, slot, events);
     }
+    return true;
 }
 
 static int contact_separation_at(int32_t velocity)
@@ -1438,15 +1594,34 @@ bool native_arcade_marble_contact(NativeArcadeActors *actors,
     /* The table at 0x24AC6, in order. Steelies only on races 1, 3 and 5. */
     NativeArcadeBody *others[NATIVE_ARCADE_PLAYER_SLOTS + NATIVE_ARCADE_STEELIE_SLOTS];
     size_t other_count = 0;
-    size_t mover_slot = steelie_slot_of(actors, mover);
-    bool mover_is_player = mover_slot == NATIVE_ARCADE_STEELIE_SLOTS;
-    int mover_x = high_word(mover->x);
-    int mover_y = high_word(mover->y);
-    int mover_z = high_word(mover->z);
+    size_t mover_slot;
+    bool mover_is_player;
+    int mover_x;
+    int mover_y;
+    int mover_z;
     bool hit = false;
     size_t i;
 
-    for (i = 0; i < player_count && i < NATIVE_ARCADE_PLAYER_SLOTS; ++i) {
+    if (!actors_usable(actors) || !players_usable(players, player_count) ||
+        mover == NULL) {
+        return false;
+    }
+    mover_slot = steelie_slot_of(actors, mover);
+    mover_is_player = mover_slot == NATIVE_ARCADE_STEELIE_SLOTS;
+    if (mover_is_player) {
+        bool known = false;
+        for (i = 0; i < player_count; ++i) {
+            known = known || mover == &players[i];
+        }
+        if (!known) {
+            return false;
+        }
+    }
+    mover_x = high_word(mover->x);
+    mover_y = high_word(mover->y);
+    mover_z = high_word(mover->z);
+
+    for (i = 0; i < player_count; ++i) {
         others[other_count++] = &players[i];
     }
     if (actors->race == NATIVE_ARCADE_RACE_BEGINNER) {
@@ -1530,8 +1705,8 @@ bool native_arcade_marble_contact(NativeArcadeActors *actors,
                 push_event(events, NATIVE_ARCADE_ACTOR_EVENT_MARBLE_SHATTER,
                            other->index, 0);
             } else {
-                native_arcade_steelie_remove(actors, other_slot, true, false,
-                                             players, player_count, events);
+                steelie_remove(actors, other_slot, true, false, players,
+                               player_count, events);
                 other->active = NATIVE_ARCADE_BODY_DYING;
                 steelie_start_shatter(&actors->steelies[other_slot], other_slot,
                                       events);
@@ -1606,8 +1781,6 @@ static void stream_steelies(NativeArcadeActors *actors,
         body->z = ground_at(actors, body->x, body->y);
         body->velocity_x = 0;
         body->velocity_y = 0;
-        body->velocity_z = 0;
-        body->index = (uint8_t)(NATIVE_ARCADE_PLAYER_SLOTS + free_index);
         body->layer = record->layer;
         body->active = NATIVE_ARCADE_BODY_LIVE;
         body->support = NATIVE_ARCADE_SUPPORT_GROUNDED;
@@ -1624,8 +1797,7 @@ static void stream_steelies(NativeArcadeActors *actors,
         if (steelie->body.active != NATIVE_ARCADE_BODY_ABSENT &&
             stream_leaves(old_index, new_index, steelie->window_min,
                           steelie->window_max)) {
-            native_arcade_steelie_remove(actors, slot, false, true, NULL, 0,
-                                         events);
+            steelie_remove(actors, slot, false, true, NULL, 0, events);
         }
     }
 }
@@ -1697,16 +1869,19 @@ static void stream_slinkies(NativeArcadeActors *actors,
     }
 }
 
-void native_arcade_actors_stream(NativeArcadeActors *actors,
+bool native_arcade_actors_stream(NativeArcadeActors *actors,
                                  int8_t old_index,
                                  int8_t new_index,
                                  NativeArcadeActorEvents *events)
 {
-    if (actors->race != NATIVE_ARCADE_RACE_BEGINNER) {
-        return;
+    if (!actors_usable(actors)) {
+        return false;
     }
-    stream_steelies(actors, old_index, new_index, events);
-    stream_slinkies(actors, old_index, new_index, events);
+    if (actors->race == NATIVE_ARCADE_RACE_BEGINNER) {
+        stream_steelies(actors, old_index, new_index, events);
+        stream_slinkies(actors, old_index, new_index, events);
+    }
+    return true;
 }
 
 bool native_arcade_actors_init(NativeArcadeActors *actors,
@@ -1714,6 +1889,8 @@ bool native_arcade_actors_init(NativeArcadeActors *actors,
                                NativeArcadeGroundFn ground,
                                void *ground_context)
 {
+    size_t slot;
+
     if (actors == NULL || ground == NULL ||
         race > NATIVE_ARCADE_RACE_BEGINNER) {
         return false;
@@ -1722,5 +1899,8 @@ bool native_arcade_actors_init(NativeArcadeActors *actors,
     actors->race = (uint8_t)race;
     actors->ground = ground;
     actors->ground_context = ground_context;
+    for (slot = 0; slot < NATIVE_ARCADE_STEELIE_SLOTS; ++slot) {
+        actors->steelies[slot].body.index = (uint8_t)slot;
+    }
     return true;
 }

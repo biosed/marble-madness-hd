@@ -23,6 +23,12 @@
  * `players` is always the array of the player_count players in the game ($400396,
  * inactive ones included), with each body's index equal to its array position.
  *
+ * Every entry point checks its state first and fails closed: on an out-of-range
+ * index or enum anywhere in the pools, a null pointer, a bad slot, or a player
+ * whose index isn't its array position, it changes nothing, raises no event and
+ * returns false. So the public structs may be written by a caller without opening
+ * an out-of-bounds path; see native_arcade_actors_valid.
+ *
  * Tube, flags and zone belong to the player dispatcher, the jump bonus to landing
  * and gate and hatch to native_course_dynamic. The Magic Wand needs its own
  * decision. None of them are here.
@@ -42,6 +48,11 @@ typedef enum NativeArcadeBodyActive {
     NATIVE_ARCADE_BODY_LIVE = 1,
     /* Steelie playing its shatter animation; the slot frees when it ends. */
     NATIVE_ARCADE_BODY_DYING = 2,
+    /*
+     * ROM only, 0x25BC8: a crushed marble in state 6 is left with this value.
+     * Only players reach it. Name unknown.
+     */
+    NATIVE_ARCADE_BODY_STATE_3 = 3,
 } NativeArcadeBodyActive;
 
 /* The marble states these actors read or write (object byte $1A). */
@@ -51,6 +62,7 @@ enum {
     NATIVE_ARCADE_MARBLE_SHATTERING = 2,
     NATIVE_ARCADE_MARBLE_RESPAWNING = 4,
     NATIVE_ARCADE_MARBLE_STUNNED = 5,
+    NATIVE_ARCADE_MARBLE_STATE_6 = 6, /* Name unknown; read at 0x25BC0. */
     NATIVE_ARCADE_MARBLE_SWALLOWED = 7,
     NATIVE_ARCADE_MARBLE_STATE_0B = 0x0B,
 };
@@ -217,28 +229,44 @@ typedef struct NativeArcadeSlinkyBox {
     int8_t height;
 } NativeArcadeSlinkyBox;
 
-/* False, leaving actors unusable, for a race this module has no tables for. */
+/*
+ * False, leaving actors unusable, for a race this module has no tables for. Clears
+ * every field, including those the arcade keeps across races and respawns: a new
+ * race here starts from the power-on state, and only stream re-entry within a race
+ * sees retained values.
+ */
 bool native_arcade_actors_init(NativeArcadeActors *actors,
                                unsigned race,
                                NativeArcadeGroundFn ground,
                                void *ground_context);
 
 /*
+ * True when every table index and enum in both pools is in range for its table:
+ * path, waypoint, animation and cursor, graph and node, in all slots, plus active
+ * and, in a live slot, state and animation step. Fields used only as bounded
+ * numbers, such as target, need no check here.
+ */
+bool native_arcade_actors_valid(const NativeArcadeActors *actors);
+
+/* True when the compiled tables refer only to their own entries. */
+bool native_arcade_actors_tables_valid(void);
+
+/*
  * FUN_15A12 then FUN_14C46, for one change of the stream index
  * s = (scroll - origin) >> 4. Both bytes compare signed. Spawn needs new == a
  * window bound with old outside the window; despawn needs old == a bound with
- * new beyond it. Skipped bounds do nothing.
+ * new beyond it. Skipped bounds do nothing. False if the state was refused.
  */
-void native_arcade_actors_stream(NativeArcadeActors *actors,
+bool native_arcade_actors_stream(NativeArcadeActors *actors,
                                  int8_t old_index,
                                  int8_t new_index,
                                  NativeArcadeActorEvents *events);
 
 /*
  * FUN_1493C: every slinky body, after every player and Steelie body of this
- * tick. May kick or swallow a player.
+ * tick. May kick or swallow a player. False if the state was refused.
  */
-void native_arcade_slinkies_body(NativeArcadeActors *actors,
+bool native_arcade_slinkies_body(NativeArcadeActors *actors,
                                  NativeArcadeBody *players,
                                  size_t player_count,
                                  NativeArcadeActorEvents *events);
@@ -256,11 +284,12 @@ bool native_arcade_slinky_contact(NativeArcadeActors *actors,
  * FUN_158F6 up to FUN_121B8, for one Steelie slot: timers, waypoint and target
  * choice, steering, speed cap. Call slots in order, after the players of this
  * tick. True means the caller must now run the shared marble physics on the
- * embedded body; false means this slot has no physics this body.
+ * embedded body; false means this slot has no physics this body, or the state was
+ * refused.
  */
 bool native_arcade_steelie_think(NativeArcadeActors *actors,
                                  size_t slot,
-                                 NativeArcadeBody *players,
+                                 const NativeArcadeBody *players,
                                  size_t player_count,
                                  NativeArcadeActorEvents *events);
 
@@ -274,34 +303,45 @@ bool native_arcade_marble_contact(NativeArcadeActors *actors,
                                   size_t player_count,
                                   NativeArcadeActorEvents *events);
 
-/* FUN_15BD0: optionally free the slot; optionally +1000 to each live player. */
-void native_arcade_steelie_remove(NativeArcadeActors *actors,
+/*
+ * FUN_15BD0: optionally free the slot; optionally +1000 to each live player. False
+ * if the state was refused.
+ */
+bool native_arcade_steelie_remove(NativeArcadeActors *actors,
                                   size_t slot,
                                   bool award,
                                   bool remove,
-                                  NativeArcadeBody *players,
+                                  const NativeArcadeBody *players,
                                   size_t player_count,
                                   NativeArcadeActorEvents *events);
 
 /*
  * The non-player path of $12690 in FUN_121B8. True, with the slot removed and
  * awarded, when an airborne Steelie is over 128 units below its last ground.
+ * The ROM only gets here with z still above the ground (0x1249E), which this
+ * module can't see, so the caller checks for a landing first.
  */
 bool native_arcade_steelie_check_fall(NativeArcadeActors *actors,
                                       size_t slot,
-                                      NativeArcadeBody *players,
+                                      const NativeArcadeBody *players,
                                       size_t player_count,
                                       NativeArcadeActorEvents *events);
 
-/* FUN_25C74 for a Steelie landing with this severity. */
-void native_arcade_steelie_landed(NativeArcadeActors *actors,
+/*
+ * FUN_25C74 for a Steelie landing with this severity. False for an empty slot or if
+ * the state was refused.
+ */
+bool native_arcade_steelie_landed(NativeArcadeActors *actors,
                                   size_t slot,
                                   int16_t severity,
-                                  NativeArcadeBody *players,
+                                  const NativeArcadeBody *players,
                                   size_t player_count,
                                   NativeArcadeActorEvents *events);
 
-/* The current frame's collision box (FUN_14E92), in 1/8 cells from x/y. */
+/*
+ * The current frame's collision box (FUN_14E92), in 1/8 cells from x/y. All zero if
+ * the animation or cursor is out of range.
+ */
 NativeArcadeSlinkyBox native_arcade_slinky_box(const NativeArcadeSlinky *slinky);
 
 #endif
