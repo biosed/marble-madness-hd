@@ -55,8 +55,9 @@ typedef struct NativeArcadeBarrierProvider {
 
 typedef struct NativeArcadeBarrierResult {
     NativeArcadeBarrierBody body;
-    /* Axes restored by the decoded terrain rule, then by Practice proxy bars. */
+    /* Axes restored by terrain, physical raw-zero sides, then proxy bars. */
     uint8_t terrain_restore_axes;
+    uint8_t raw_zero_restore_axes;
     uint8_t proxy_restore_axes;
     uint8_t restore_axes;
     /* FUN_1BAB2 is due after any restored X or Y axis. */
@@ -75,12 +76,14 @@ NativeArcadeBarrierStatus native_arcade_barrier_provider_init(
  * Resolve one post-integration body in decoded order:
  *
  *   1. the exact terrain-step rule, restoring full body-start axes;
- *   2. Practice's decoded authored-wall proxy boxes and endpoint caps.
+ *   2. Practice's retained physical raw-zero confinement sides;
+ *   3. Practice's decoded authored-wall proxy boxes and endpoint caps.
  *
  * overlay must validate as the current immutable dynamic snapshot for course.
- * Detection reads only the signed high words seen by the 68010; restoration,
- * wrapped velocity negation and every untouched field preserve all fixed-point
- * bits.  On any non-OK status, result is unchanged.
+ * Terrain/proxy detection reads the signed high words seen by the 68010;
+ * raw-zero sides use the authoritative full Q19/Q16 contact footprint.
+ * Restoration, wrapped velocity negation and every untouched field preserve
+ * all fixed-point bits.  On any non-OK status, result is unchanged.
  */
 NativeArcadeBarrierStatus native_arcade_barrier_resolve(
     const NativeArcadeBarrierProvider *provider,

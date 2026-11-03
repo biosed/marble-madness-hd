@@ -185,6 +185,15 @@ static void test_provider_contract(
               NATIVE_ARCADE_BARRIER_UNSUPPORTED_GEOMETRY &&
               memcmp(&sentinel, &unchanged, sizeof(sentinel)) == 0,
           "an unproved geometry family is unsupported, atomically");
+
+    unsupported = *practice;
+    unsupported.required_features &=
+        ~(uint32_t)NATIVE_COURSE_FEATURE_TERRAIN_RISERS;
+    unsupported.content_hash = native_course_content_hash(&unsupported);
+    CHECK(native_arcade_barrier_provider_init(&unsupported, &sentinel) ==
+              NATIVE_ARCADE_BARRIER_UNSUPPORTED_GEOMETRY &&
+              memcmp(&sentinel, &unchanged, sizeof(sentinel)) == 0,
+          "Practice without retained raw-zero authority is unsupported");
 }
 
 static void test_beginner_terrain(
@@ -293,6 +302,7 @@ static void test_practice_capture_and_proxies(
     CHECK(native_arcade_barrier_resolve(provider, overlay, &body, &result) ==
               NATIVE_ARCADE_BARRIER_OK &&
               result.terrain_restore_axes == NATIVE_COURSE_BARRIER_AXIS_X &&
+              result.raw_zero_restore_axes == 0 &&
               result.body.x == body.body_start_x &&
               result.body.velocity_x == INT32_C(0x28765),
           "live Practice terrain vector restores exact X");
@@ -375,6 +385,210 @@ static void test_practice_capture_and_proxies(
     }
 }
 
+static void test_practice_raw_zero_sides(
+    const NativeCourseAsset *practice,
+    const NativeArcadeBarrierProvider *provider,
+    const NativeCourseCornerOverlay *current_overlay)
+{
+    enum {
+        CELL_Q19 = INT32_C(1) << 19,
+        WORD_Q19 = INT32_C(1) << 16,
+        RAW_Q16 = INT32_C(1) << 16,
+    };
+    const int32_t east_plane = INT32_C(51) * CELL_Q19;
+    const int32_t endpoint_y = INT32_C(32) * CELL_Q19;
+    const int32_t high_edge_z = INT32_C(0x40000000) -
+                                INT32_C(288) * INT32_C(8192);
+    NativeArcadeBarrierBody body;
+    NativeArcadeBarrierResult result;
+    TestOverlay unbound_test = {practice, true, false};
+    NativeCourseCornerOverlay unbound_overlay = make_test_overlay(
+        &unbound_test);
+    const NativeCourseCornerOverlay *overlay = &unbound_overlay;
+
+    puts("Practice physical raw-zero sides and fixed-point thresholds");
+
+    /* Captured low-side contact retained by the independent arcade path. */
+    body = (NativeArcadeBarrierBody){
+        INT32_C(33135271), INT32_C(31342310), INT32_C(1069187072),
+        -INT32_C(0x34567), INT32_C(0x12345), -INT32_C(0x22222),
+        INT32_C(33313855), INT32_C(31240685), INT32_C(1069187072),
+    };
+    CHECK(native_arcade_barrier_resolve(provider, overlay, &body, &result) ==
+              NATIVE_ARCADE_BARRIER_OK &&
+              result.terrain_restore_axes == NATIVE_COURSE_BARRIER_AXIS_X &&
+              result.raw_zero_restore_axes == 0 &&
+              result.proxy_restore_axes == 0 &&
+              result.restore_axes == NATIVE_COURSE_BARRIER_AXIS_X &&
+              result.grid_dirty && result.body.x == body.body_start_x &&
+              result.body.velocity_x == INT32_C(0x34567) &&
+              result.body.y == body.y && result.body.z == body.z &&
+              result.body.velocity_y == body.velocity_y &&
+              result.body.velocity_z == body.velocity_z,
+          "captured direct raw-zero contact is owned by terrain first "
+          "(terrain=%u raw=%u proxy=%u)",
+          result.terrain_restore_axes, result.raw_zero_restore_axes,
+          result.proxy_restore_axes);
+
+    /* The remaining cells are outside the owner and use a live snapshot. */
+    overlay = current_overlay;
+
+    /*
+     * Flat cell (50,31) is isolated from physical raw-zero cells on its
+     * East and North.  The previous X cell makes the decoded terrain corner
+     * arrival ineligible; the retained endpoint side must still respond.
+     */
+    body = (NativeArcadeBarrierBody){
+        east_plane + INT32_C(2) * WORD_Q19 + INT32_C(0x4321),
+        endpoint_y + INT32_C(2) * WORD_Q19,
+        high_edge_z - INT32_C(4) * RAW_Q16,
+        INT32_MIN, INT32_C(0x2468), INT32_MIN,
+        INT32_C(50) * CELL_Q19 + INT32_C(6) * WORD_Q19 +
+            INT32_C(0x1357),
+        endpoint_y + WORD_Q19 + INT32_C(0x3579),
+        high_edge_z - INT32_C(4) * RAW_Q16 + INT32_C(0x7777),
+    };
+    CHECK(native_arcade_barrier_resolve(provider, overlay, &body, &result) ==
+              NATIVE_ARCADE_BARRIER_OK &&
+              result.terrain_restore_axes == 0 &&
+              result.raw_zero_restore_axes == NATIVE_COURSE_BARRIER_AXIS_X &&
+              result.proxy_restore_axes == 0 &&
+              result.body.x == body.body_start_x &&
+              result.body.velocity_x == INT32_MIN &&
+              result.body.y == body.y && result.body.z == body.z &&
+              result.body.velocity_y == body.velocity_y &&
+              result.body.velocity_z == INT32_MIN &&
+              result.body.body_start_y == body.body_start_y &&
+              result.body.body_start_z == body.body_start_z,
+          "endpoint-clamped edge at inclusive clearance preserves all bits");
+
+    /*
+     * Cell (79,67)'s East edge rises from -336q to -288q.  This contact is
+     * beyond its North endpoint, so exact interpolation must clamp to -288q;
+     * choosing the opposite endpoint would miss the four-raw clearance.
+     */
+    body = (NativeArcadeBarrierBody){
+        INT32_C(80) * CELL_Q19 + INT32_C(2) * WORD_Q19,
+        INT32_C(68) * CELL_Q19 + INT32_C(2) * WORD_Q19,
+        high_edge_z - INT32_C(4) * RAW_Q16,
+        -INT32_C(0x16789), INT32_C(0x1789a), INT32_C(0x189ab),
+        INT32_C(79) * CELL_Q19 + INT32_C(6) * WORD_Q19 +
+            INT32_C(0x7654),
+        INT32_C(68) * CELL_Q19 + WORD_Q19 + INT32_C(0x6543),
+        high_edge_z - INT32_C(4) * RAW_Q16,
+    };
+    CHECK(native_arcade_barrier_resolve(provider, overlay, &body, &result) ==
+              NATIVE_ARCADE_BARRIER_OK &&
+              result.terrain_restore_axes == 0 &&
+              result.raw_zero_restore_axes == NATIVE_COURSE_BARRIER_AXIS_X &&
+              result.proxy_restore_axes == 0 &&
+              result.body.x == body.body_start_x &&
+              result.body.velocity_x == INT32_C(0x16789),
+          "sloped high edge interpolates and clamps to its tangent endpoint");
+
+    body = (NativeArcadeBarrierBody){
+        east_plane + INT32_C(2) * WORD_Q19 + INT32_C(0x4321),
+        endpoint_y + INT32_C(2) * WORD_Q19,
+        high_edge_z - INT32_C(3) * RAW_Q16,
+        -INT32_C(0x11111), INT32_C(0x2468), INT32_MIN,
+        INT32_C(50) * CELL_Q19 + INT32_C(6) * WORD_Q19 +
+            INT32_C(0x1357),
+        endpoint_y + WORD_Q19 + INT32_C(0x3579),
+        high_edge_z - INT32_C(3) * RAW_Q16,
+    };
+    CHECK(native_arcade_barrier_resolve(provider, overlay, &body, &result) ==
+              NATIVE_ARCADE_BARRIER_OK &&
+              result.raw_zero_restore_axes == 0,
+          "a high edge only three raw words above contact does not restore");
+
+    body.z = high_edge_z - INT32_C(4) * RAW_Q16;
+    body.body_start_z = body.z;
+    body.x = east_plane + INT32_C(4) * WORD_Q19;
+    CHECK(native_arcade_barrier_resolve(provider, overlay, &body, &result) ==
+              NATIVE_ARCADE_BARRIER_OK &&
+              result.raw_zero_restore_axes == 0,
+          "normal distance exactly four words is outside");
+    body.x -= 1;
+    CHECK(native_arcade_barrier_resolve(provider, overlay, &body, &result) ==
+              NATIVE_ARCADE_BARRIER_OK &&
+              result.raw_zero_restore_axes == NATIVE_COURSE_BARRIER_AXIS_X,
+          "normal distance one Q19 bit inside four words restores");
+
+    body.x = east_plane + INT32_C(2) * WORD_Q19;
+    body.y = endpoint_y + INT32_C(4) * WORD_Q19;
+    body.z = high_edge_z - INT32_C(4) * RAW_Q16;
+    body.body_start_z = body.z;
+    CHECK(native_arcade_barrier_resolve(provider, overlay, &body, &result) ==
+              NATIVE_ARCADE_BARRIER_OK &&
+              result.raw_zero_restore_axes == 0,
+          "tangent overrun exactly four words is outside");
+    body.y -= 1;
+    CHECK(native_arcade_barrier_resolve(provider, overlay, &body, &result) ==
+              NATIVE_ARCADE_BARRIER_OK &&
+              result.raw_zero_restore_axes == NATIVE_COURSE_BARRIER_AXIS_X,
+          "tangent overrun one Q19 bit inside four words restores");
+
+    body.velocity_x = INT32_C(0x11111);
+    CHECK(native_arcade_barrier_resolve(provider, overlay, &body, &result) ==
+              NATIVE_ARCADE_BARRIER_OK &&
+              result.raw_zero_restore_axes == 0,
+          "high-to-low velocity remains a one-sided fall");
+
+    /* The East and North retained faces meet beyond the isolated high cell. */
+    body = (NativeArcadeBarrierBody){
+        east_plane + WORD_Q19 + INT32_C(0x1234),
+        endpoint_y + WORD_Q19 + INT32_C(0x2345),
+        INT32_C(0x40000000) - INT32_C(1000) * INT32_C(8192),
+        -INT32_C(0x23456), -INT32_C(0x34567), INT32_C(0x45678),
+        INT32_C(50) * CELL_Q19 + INT32_C(6) * WORD_Q19 +
+            INT32_C(0x4321),
+        endpoint_y + INT32_C(0x5432),
+        INT32_C(0x40000000) - INT32_C(1000) * INT32_C(8192),
+    };
+    CHECK(native_arcade_barrier_resolve(provider, overlay, &body, &result) ==
+              NATIVE_ARCADE_BARRIER_OK &&
+              result.terrain_restore_axes == 0 &&
+              result.raw_zero_restore_axes ==
+                  (NATIVE_COURSE_BARRIER_AXIS_X |
+                   NATIVE_COURSE_BARRIER_AXIS_Y) &&
+              result.proxy_restore_axes == 0 &&
+              result.body.x == body.body_start_x &&
+              result.body.y == body.body_start_y &&
+              result.body.velocity_x == INT32_C(0x23456) &&
+              result.body.velocity_y == INT32_C(0x34567),
+          "raw-zero corner restores both complete body-start axes once "
+          "(terrain=%u raw=%u proxy=%u)",
+          result.terrain_restore_axes, result.raw_zero_restore_axes,
+          result.proxy_restore_axes);
+
+    /*
+     * East is scanned before North.  Its X restore moves the North tangent
+     * outside the strict four-word footprint, so sequential authority is X
+     * only; deferred axis accumulation would incorrectly report X|Y.
+     */
+    body = (NativeArcadeBarrierBody){
+        east_plane + WORD_Q19 + INT32_C(0x1234),
+        endpoint_y + WORD_Q19 + INT32_C(0x2345),
+        INT32_C(0x40000000) - INT32_C(1000) * INT32_C(8192),
+        -INT32_C(0x23456), -INT32_C(0x34567), INT32_C(0x45678),
+        INT32_C(48) * CELL_Q19 + INT32_C(2) * WORD_Q19 +
+            INT32_C(0x4321),
+        INT32_C(31) * CELL_Q19 + INT32_C(6) * WORD_Q19 +
+            INT32_C(0x5432),
+        INT32_C(0x40000000) - INT32_C(1000) * INT32_C(8192),
+    };
+    CHECK(native_arcade_barrier_resolve(provider, overlay, &body, &result) ==
+              NATIVE_ARCADE_BARRIER_OK &&
+              result.terrain_restore_axes == 0 &&
+              result.raw_zero_restore_axes == NATIVE_COURSE_BARRIER_AXIS_X &&
+              result.proxy_restore_axes == 0 &&
+              result.body.x == body.body_start_x &&
+              result.body.y == body.y &&
+              result.body.velocity_x == INT32_C(0x23456) &&
+              result.body.velocity_y == body.velocity_y,
+          "sequential East restore moves outside the later North footprint");
+}
+
 static void test_body_order_and_reversed_wall(
     const NativeCourseAsset *practice,
     const NativeArcadeBarrierProvider *provider)
@@ -395,6 +609,14 @@ static void test_body_order_and_reversed_wall(
         1,
         ordered_overlay_current,
     };
+    OrderedOverlay raw_zero_ordered = ordered;
+    NativeCourseCornerOverlay raw_zero_ordered_view = {
+        &raw_zero_ordered,
+        ordered_overlay_lookup,
+        UINT64_C(0x4f524445525a4552),
+        1,
+        ordered_overlay_current,
+    };
     NativeArcadeBarrierBody body = body_from_words(
         193, 110, 0x3f00, 191, 110, 0x3f00,
         -INT32_C(0x1234), 0, 0);
@@ -410,10 +632,28 @@ static void test_body_order_and_reversed_wall(
                                          &result) ==
               NATIVE_ARCADE_BARRIER_OK &&
               result.terrain_restore_axes == NATIVE_COURSE_BARRIER_AXIS_X &&
+              result.raw_zero_restore_axes == 0 &&
               result.proxy_restore_axes == 0 &&
               result.body.x == body.body_start_x &&
               result.body.velocity_x == INT32_C(0x1234),
           "terrain restore moves outside the proxy before proxy evaluation");
+
+    raw_zero_ordered.low_delta_q =
+        practice->extension->patch_extensions[0].zero_sentinel_delta_q;
+    body = body_from_words(193, 113, 0x3f00, 191, 113, 0x3f00,
+                           -INT32_C(0x1234), INT32_C(0x1111), 0);
+    CHECK(native_arcade_barrier_resolve(
+              provider, &raw_zero_ordered_view, &body, &result) ==
+              NATIVE_ARCADE_BARRIER_OK &&
+              result.terrain_restore_axes == 0 &&
+              result.raw_zero_restore_axes == NATIVE_COURSE_BARRIER_AXIS_X &&
+              result.proxy_restore_axes == 0 &&
+              result.body.x == body.body_start_x &&
+              result.body.velocity_x == INT32_C(0x1234),
+          "raw-zero restore moves outside proxy before proxy evaluation "
+          "(terrain=%u raw=%u proxy=%u)",
+          result.terrain_restore_axes, result.raw_zero_restore_axes,
+          result.proxy_restore_axes);
 
     memcpy(walls, practice->walls, sizeof(walls));
     {
@@ -528,6 +768,8 @@ int main(void)
     test_beginner_terrain(&beginner_provider, &beginner_dynamic.overlay);
     test_practice_capture_and_proxies(&practice_provider,
                                       &practice_dynamic.overlay);
+    test_practice_raw_zero_sides(practice, &practice_provider,
+                                 &practice_dynamic.overlay);
     test_body_order_and_reversed_wall(practice, &practice_provider);
     test_overlay_and_atomic_failure(
         &practice_provider, &beginner_provider,

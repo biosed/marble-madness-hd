@@ -8,25 +8,36 @@ runtime ownership.
 The caller validates an immutable course once, then passes one immutable
 **current** dynamic-overlay view and one post-integration body to each resolve.
 X/Y position and velocity remain signed Q19 cells; Z position and velocity
-remain signed Q16 raw-height values. Collision decisions read the signed high
-words seen by the 68010, while every restored axis copies the complete saved
-body-start long and wrapped negation preserves all 32 velocity bits. No float
-conversion is present.
+remain signed Q16 raw-height values. Terrain/proxy decisions read the signed
+high words seen by the 68010; retained raw-zero sides use the authoritative
+full Q19 footprint and Q16 contact plane. Every restored axis copies the
+complete saved body-start long and wrapped negation preserves all 32 velocity
+bits. No float conversion is present.
 
 The fixed order is the order documented for the shared body:
 
 1. Run the exact terrain-step evaluator. A rule acts only when its velocity
    points into the rule, then restores that complete body-start axis and
    negates its complete velocity long.
-2. On Practice, scan the paired authored-wall proxy boxes from the resulting
+2. On Practice, resolve retained physical raw-zero sides from the resulting
+   body. A side exists only between a visible collidable high edge and an
+   invisible collidable neighbor whose four current-overlay corners are the
+   decoded zero sentinel. Its normal distance is `[0, 4 words)`, its tangent
+   interval is strictly within four words of the cell edge, and the
+   interpolated high edge must clear the Q16 contact plane by at least four
+   raw-height words. Only low-to-high velocity responds. The complete saved
+   normal axis is restored and the complete velocity long is negated
+   immediately in row/column/side order, so each later side observes every
+   earlier restore.
+3. On Practice, scan the paired authored-wall proxy boxes from the resulting
    body. Bounds are exclusive. The authored wall axis always restores; the
    first/last eight-word endpoint caps add the tangent axis only for the
    decoded inward velocity sign. Accumulate axes across all boxes, then restore
    and negate each selected axis once.
 
-The result separates terrain and proxy restore masks, reports their union, and
-sets `grid_dirty` exactly when either X or Y was restored. The caller must then
-recompute the body grid before dispatcher evaluation.
+The result separates terrain, raw-zero and proxy restore masks, reports their
+union, and sets `grid_dirty` exactly when either X or Y was restored. The
+caller must then recompute the body grid before dispatcher evaluation.
 
 This provider deliberately does not run generic `CourseSurface` or floating
 sphere-face collision. It accepts the current single-patch exact-support
