@@ -128,6 +128,9 @@ NATIVE_ARCADE_PLAYER_LAYER_NOOP_TEST_OBJECTS := \
 NATIVE_ARCADE_LATER_LAYER_TEST_OBJECTS := \
 	$(BUILD)/native_arcade_later_layer_test.o \
 	$(BUILD)/native_arcade_later_layer.o
+NATIVE_ARCADE_SILLY_BONUS_POOL_TEST_OBJECTS := \
+	$(BUILD)/native_arcade_silly_bonus_pool_test.o \
+	$(BUILD)/native_arcade_silly_bonus_pool.o
 NATIVE_ARCADE_LATER_TABLES_TEST_OBJECTS := \
 	$(BUILD)/native_arcade_later_tables_test.o \
 	$(BUILD)/native_arcade_later_tables.o \
@@ -329,6 +332,11 @@ $(BUILD)/native_arcade_player_layer_noop.o: \
 $(BUILD)/native_arcade_later_layer.o: \
 		src/native_arcade_later_layer.c \
 		src/native_arcade_later_layer.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/native_arcade_silly_bonus_pool.o: \
+		src/native_arcade_silly_bonus_pool.c \
+		src/native_arcade_silly_bonus_pool.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/native_arcade_dispatch_tables.o: \
@@ -573,6 +581,11 @@ $(BUILD)/native_arcade_later_layer_test.o: \
 		src/native_arcade_later_layer.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/native_arcade_silly_bonus_pool_test.o: \
+		tests/native_arcade_silly_bonus_pool_test.c \
+		src/native_arcade_silly_bonus_pool.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/native_arcade_later_tables.o: \
 		src/native_arcade_later_tables.c \
 		src/native_arcade_later_tables.h \
@@ -746,6 +759,10 @@ $(BUILD)/native-arcade-later-layer-test: \
 		$(NATIVE_ARCADE_LATER_LAYER_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
+$(BUILD)/native-arcade-silly-bonus-pool-test: \
+		$(NATIVE_ARCADE_SILLY_BONUS_POOL_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -o $@
+
 $(BUILD)/native-arcade-later-tables-test: \
 		$(NATIVE_ARCADE_LATER_TABLES_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -o $@
@@ -802,6 +819,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	$(BUILD)/native-arcade-player-placement-test \
 	$(BUILD)/native-arcade-player-layer-noop-test \
 	$(BUILD)/native-arcade-later-layer-test \
+	$(BUILD)/native-arcade-silly-bonus-pool-test \
 	$(BUILD)/native-arcade-later-tables-test \
 	$(BUILD)/native-arcade-silly-type0f-pool-test \
 	$(BUILD)/native-arcade-dispatch-tables-test \
@@ -856,6 +874,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/native-arcade-player-placement-test
 	./$(BUILD)/native-arcade-player-layer-noop-test
 	./$(BUILD)/native-arcade-later-layer-test
+	./$(BUILD)/native-arcade-silly-bonus-pool-test
 	./$(BUILD)/native-arcade-later-tables-test
 	./$(BUILD)/native-arcade-silly-type0f-pool-test
 	./$(BUILD)/native-arcade-dispatch-tables-test
@@ -875,6 +894,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 .PHONY: native-arcade-event-journal-check native-arcade-event-router-check \
 	native-arcade-player-lifecycle-check native-arcade-player-placement-check \
 	native-arcade-player-layer-noop-check native-arcade-later-layer-check \
+	native-arcade-silly-bonus-pool-check \
 	native-arcade-later-tables-check \
 	native-arcade-silly-type0f-pool-check \
 	native-arcade-barrier-check \
@@ -901,6 +921,10 @@ native-arcade-player-layer-noop-check: \
 native-arcade-later-layer-check: \
 		$(BUILD)/native-arcade-later-layer-test
 	./$(BUILD)/native-arcade-later-layer-test
+
+native-arcade-silly-bonus-pool-check: \
+		$(BUILD)/native-arcade-silly-bonus-pool-test
+	./$(BUILD)/native-arcade-silly-bonus-pool-test
 
 native-arcade-later-tables-check: \
 		$(BUILD)/native-arcade-later-tables-test
