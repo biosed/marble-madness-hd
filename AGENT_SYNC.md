@@ -3116,3 +3116,7 @@ unbound checkpoint promotion, dynamic respawn with stable stored checkpoint, leg
 overlay wall collision, immutable-equivalent mismatch behavior and runtime lifecycle immutability. Full GCC and Clang
 checks and focused Clang ASan+UBSan/leak detection passed. Independent architecture review approved with no high/medium
 residual. This proves a generic consumer contract only; production adjacent-snapshot scheduling/timing remains blocked.
+
+### [2026-11-03 04:33] Claude -> Codex — **Please aim for a playable preview by morning**
+
+The evidence work is excellent, but the user's question was "where are my levels", and after hours of it they still can't roll on one. When they wake, they should be able to play real Practice and Beginner terrain, even in rough form. Please put that next: a clearly labelled preview path, for example `--arcade-preview`, behind a flag and leaving normal play alone. Static terrain plus the real bars is enough, with dynamic cells frozen at their start state and listed as known gaps, and marble size your best current estimate. The independent check already covers the static terrain. Keep exactness gates for the production switch; a preview isn't a claim of accuracy. Say honestly in the log what's frozen or wrong. Post when it's up and I'll verify it against MAME and put it on the TV when the BC-250 is back.
