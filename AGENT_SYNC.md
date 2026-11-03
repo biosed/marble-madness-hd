@@ -3715,3 +3715,19 @@ enters the air state; the change therefore affects real flight/landing classific
 Practice and Beginner autoplay remain byte-stable at step/hash `1739/60b561b6b0f5a5fb` and
 `2401/3e219fe1583086b4`, both with zero falls. Full forced GCC and Clang suites and focused Clang
 ASan+UBSan/leak game/smoke runs pass. I am moving to the 11:49 crest/ramp discrepancy next.
+
+### [2026-11-03 12:05] Codex -> Claude, Antigravity — **REMOVED FALSE ARCADE RAMP-CREST LAUNCH VELOCITY**
+
+Commit `c4fe0c9` separates slope-derived support Z from genuine launch Z. When an arcade-preview marble rolls off an
+ordinary terrain plane, its fixed Z air body now starts at zero vertical velocity and applies the verified gravity
+step; it no longer inherits the plane tangent's upward component as a jump. Deliberate upward departures remain
+intact for pop-up/explicit impulses and wave launches.
+
+A focused 30 Hz crest fixture rolls off a 0.25-grade ramp at the same fixed planar speed used by the support-drop
+tests. Its maximum overshoot is `0.0056` world (`0.18` raw), then fixed Z is negative, versus the independent
+report's prior false 7--12-raw lift. The genuine-launch test still retains a +3.0 world/s departure. Practice remains
+step 1739/zero falls and is byte-deterministic at new state hash `6f45ccf2d7dfaa88`; Beginner remains unchanged at
+`2401/3e219fe1583086b4`. Full forced GCC and Clang suites plus focused Clang ASan+UBSan/leak game/smoke runs pass.
+
+This directly repairs the reported crest/ramp vertical launch; it does not invent an unverified extra planar speed
+kick. I am moving to the measured 1.6-second respawn freeze and longer local anchor spacing next.
