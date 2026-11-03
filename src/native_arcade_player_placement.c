@@ -15,6 +15,8 @@ enum {
 
 #define PLACEMENT_PLAN_SCHEMA UINT32_C(0x504C0004)
 
+static bool bool_representation_valid(const bool *value);
+
 static const int16_t reset_orientation_74[
     NATIVE_ARCADE_PLAYER_ORIENTATION_SAMPLES] = {
     4096, 4096, 0, -4096, -8192, -4096, 0, 8192,
@@ -129,6 +131,7 @@ static bool lifecycle_placement_input_valid(
     NativeArcadeBody ordinary;
 
     if (body == NULL || lifecycle == NULL ||
+        !bool_representation_valid(&lifecycle->recovery_active) ||
         body->active == NATIVE_ARCADE_BODY_ABSENT) {
         return false;
     }
@@ -566,6 +569,7 @@ bool native_arcade_player_placement_result_valid(
     const NativeArcadePlayerPlacementResult *result)
 {
     if (!native_arcade_respawn_descriptor_valid(table) || result == NULL ||
+        !bool_representation_valid(&result->target_valid) ||
         result->transition <= NATIVE_ARCADE_PLAYER_PLACEMENT_INVALID ||
         result->transition >= NATIVE_ARCADE_PLAYER_PLACEMENT_TRANSITION_COUNT) {
         return false;
@@ -859,6 +863,31 @@ static bool bool_representation_valid(const bool *value)
     memcpy(true_bytes, &true_value, sizeof(true_bytes));
     return memcmp(bytes, false_bytes, sizeof(bytes)) == 0 ||
            memcmp(bytes, true_bytes, sizeof(bytes)) == 0;
+}
+
+static bool occupancy_boolean_representations_valid(
+    const NativeArcadeOccupancySnapshot *occupancy)
+{
+    size_t index;
+    for (index = 0; index < NATIVE_ARCADE_OCCUPANCY_PLAYER_SLOTS; ++index) {
+        if (!bool_representation_valid(
+                &occupancy->players[index].present)) {
+            return false;
+        }
+    }
+    for (index = 0; index < NATIVE_ARCADE_OCCUPANCY_STEELIE_SLOTS; ++index) {
+        if (!bool_representation_valid(
+                &occupancy->steelies[index].present)) {
+            return false;
+        }
+    }
+    for (index = 0; index < NATIVE_ARCADE_OCCUPANCY_SLINKY_SLOTS; ++index) {
+        if (!bool_representation_valid(
+                &occupancy->slinkies[index].present)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool plan_boolean_representations_valid(
@@ -1373,9 +1402,12 @@ bool native_arcade_player_place_mode4_prepare(
     if (body == NULL || lifecycle == NULL || progress == NULL ||
         state == NULL || course == NULL || runtime == NULL ||
         dynamic_runtime == NULL || occupancy == NULL || plan == NULL ||
+        !plan_boolean_representations_valid(plan) ||
         plan->_busy || plan->_pending ||
         !prepare_slots_match(
             plan, body, lifecycle, progress, state, occupancy) ||
+        !bool_representation_valid(&lifecycle->recovery_active) ||
+        !occupancy_boolean_representations_valid(occupancy) ||
         body->layer != progress->live_layer ||
         !lifecycle_placement_input_valid(body, lifecycle) ||
         !authority_binding_valid(
@@ -1439,9 +1471,12 @@ bool native_arcade_player_placement_hold_prepare(
     if (body == NULL || lifecycle == NULL || progress == NULL ||
         state == NULL || course == NULL || runtime == NULL ||
         dynamic_runtime == NULL || occupancy == NULL || plan == NULL ||
+        !plan_boolean_representations_valid(plan) ||
         plan->_busy || plan->_pending ||
         !prepare_slots_match(
             plan, body, lifecycle, progress, state, occupancy) ||
+        !bool_representation_valid(&lifecycle->recovery_active) ||
+        !occupancy_boolean_representations_valid(occupancy) ||
         body->layer != progress->live_layer ||
         !native_arcade_player_lifecycle_valid(body, lifecycle) ||
         body->active == NATIVE_ARCADE_BODY_ABSENT ||
@@ -1624,6 +1659,7 @@ bool native_arcade_player_placement_finalize(
         state != plan->_placement_state_slot ||
         result != plan->_result_slot ||
         !plan_valid(plan, plan, false) ||
+        !bool_representation_valid(&lifecycle->recovery_active) ||
         !public_inputs_match_plan(plan, body, lifecycle, progress, state) ||
         (plan->_requires_layer_side_effect && layer_side_effect == NULL) ||
         (plan->_requires_layer_side_effect &&

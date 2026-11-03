@@ -21,6 +21,16 @@ enum {
 #define RELEASE_PLAYER_BODY_BUDGET_NS UINT64_C(70000)
 #endif
 
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || \
+    __has_feature(undefined_behavior_sanitizer)
+#define PLACEMENT_TEST_SANITIZED 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) && !defined(PLACEMENT_TEST_SANITIZED)
+#define PLACEMENT_TEST_SANITIZED 1
+#endif
+
 #define CHECK(condition, ...)                                                \
     do {                                                                     \
         if (!(condition)) {                                                  \
@@ -2462,10 +2472,16 @@ static void test_release_hot_path_bound(void)
            (unsigned long long)hold24_one,
            (unsigned long long)hold24_two);
     for (sample = 0; sample < sizeof(samples) / sizeof(samples[0]); ++sample) {
+#if defined(PLACEMENT_TEST_SANITIZED)
+        CHECK(samples[sample] != UINT64_MAX,
+              "instrumented placement hot path sample %zu completes",
+              sample);
+#else
         CHECK(samples[sample] < RELEASE_PLAYER_BODY_BUDGET_NS,
               "release placement hot path sample %zu is %llu ns, bound %llu",
               sample, (unsigned long long)samples[sample],
               (unsigned long long)RELEASE_PLAYER_BODY_BUDGET_NS);
+#endif
     }
 }
 
@@ -2846,6 +2862,81 @@ static void test_capability_slot_and_pending_exclusivity(void)
           "consumed authentic capability may be rebound");
 }
 
+static void test_invalid_plan_bool_representations(void)
+{
+    CourseFixture course;
+    unsigned operation;
+    unsigned field;
+    uint8_t layer;
+    int16_t x;
+    int16_t y;
+
+    CHECK(course_fixture(&course, NATIVE_ARCADE_PREVIEW_PRACTICE),
+          "invalid plan-bool fixture");
+    first_query(course.table, &layer, &x, &y);
+    for (operation = 0; operation < 2; ++operation) {
+        for (field = 0; field < 2; ++field) {
+            PlayerFixture player;
+            PlayerFixture before;
+            NativeArcadePlayerPlacementPlan plan;
+            NativeArcadePlayerPlacementPlan before_plan;
+            NativeArcadePlayerPlacementResult result;
+            NativeArcadePlayerPlacementResult before_result;
+            LayerEffectProbe probe;
+            LayerEffectProbe before_probe;
+            unsigned char invalid = UINT8_C(0x96);
+            bool prepared;
+
+            player_fixture(&player, layer, x, y);
+            if (operation != 0) {
+                CHECK(commit_mode4(&player, &course, -16144, &result),
+                      "prepare valid hold input for invalid bool probe");
+                player.body.counter_57 = 0x64;
+            }
+            probe = (LayerEffectProbe){
+                .expected_body_state = player.body.state,
+                .expected_animation = player.lifecycle.animation,
+                .expected_counter = player.placement.placement_counter_d2,
+            };
+            memset(&result, 0x7A, sizeof(result));
+            CHECK(bind_plan(
+                      &plan, &course, &player, &result,
+                      &probe, sizeof(probe)),
+                  "bind plan before invalid bool probe");
+            if (field == 0) {
+                memcpy(&plan._busy, &invalid, sizeof(invalid));
+            } else {
+                memcpy(&plan._pending, &invalid, sizeof(invalid));
+            }
+            before = player;
+            before_result = result;
+            before_probe = probe;
+            memcpy(&before_plan, &plan, sizeof(before_plan));
+            if (operation == 0) {
+                prepared = native_arcade_player_place_mode4_prepare(
+                    &player.body, &player.lifecycle, &player.progress,
+                    &player.placement, course.level->course,
+                    course.level->arcade_runtime, &course.runtime,
+                    &player.occupancy, -16144, &plan);
+            } else {
+                prepared = native_arcade_player_placement_hold_prepare(
+                    &player.body, &player.lifecycle, &player.progress,
+                    &player.placement, course.level->course,
+                    course.level->arcade_runtime, &course.runtime,
+                    &player.occupancy, -16144, &plan);
+            }
+            CHECK(!prepared &&
+                      memcmp(&plan, &before_plan, sizeof(plan)) == 0 &&
+                      memcmp(&player, &before, sizeof(player)) == 0 &&
+                      memcmp(&result, &before_result, sizeof(result)) == 0 &&
+                      memcmp(&probe, &before_probe, sizeof(probe)) == 0,
+                  "%s prepare rejects raw invalid _%s without mutation",
+                  operation == 0 ? "mode4" : "hold",
+                  field == 0 ? "busy" : "pending");
+        }
+    }
+}
+
 int main(void)
 {
     puts("exact mode-4 normal placement fields");
@@ -2875,6 +2966,7 @@ int main(void)
     test_transitive_authority_overlaps();
     test_authority_adjacency();
     test_capability_slot_and_pending_exclusivity();
+    test_invalid_plan_bool_representations();
     puts("48/24-body hold, release and occupied retry");
     test_hold_release_and_retry();
     puts("state-7 entry and malformed rollback");
