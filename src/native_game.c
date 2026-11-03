@@ -284,7 +284,67 @@ static SurfaceMaterial course_sample_material(
     return SURFACE_STONE;
 }
 
-static bool course_surface_sample(const NativeLevel *level, float x, float y,
+typedef struct NativeGameCourseOverlays {
+    const NativeCourseDynamicSidecar *sidecar;
+    NativeCourseCornerOverlay current;
+    NativeCourseCornerOverlay previous;
+    bool active;
+} NativeGameCourseOverlays;
+
+static NativeGameCourseOverlays game_course_overlays(const NativeGame *game)
+{
+    NativeGameCourseOverlays views = {0};
+    const NativeCourseAsset *course;
+    const NativeCourseDynamicRuntime *runtime;
+    const NativeCourseDynamicSidecar *sidecar;
+    if (game == NULL || game->level == NULL || game->level->course == NULL) {
+        return views;
+    }
+    course = game->level->course;
+    runtime = &game->course_dynamic;
+    sidecar = runtime->sidecar;
+    /*
+     * sidecar_identity is installed only by native_course_dynamic_setup()
+     * after full validation (including every target).  Sidecars/assets are
+     * immutable after setup; recheck the semantic token and asset identity
+     * here so a retained runtime can never bleed into a different course.
+     */
+    if (sidecar == NULL || runtime->sidecar_identity == 0 ||
+        runtime->sidecar_identity != sidecar->identity ||
+        sidecar->asset_content_hash != course->content_hash ||
+        sidecar->course_id != course->course_id ||
+        sidecar->asset_version_major != course->version_major ||
+        sidecar->asset_version_minor != course->version_minor ||
+        runtime->owner_count != sidecar->program_count) {
+        return views;
+    }
+    views.sidecar = sidecar;
+    views.current = native_course_dynamic_overlay_current(runtime);
+    views.previous = native_course_dynamic_overlay_previous(runtime);
+    views.active = views.current.identity == sidecar->identity &&
+                   views.previous.identity == sidecar->identity;
+    return views;
+}
+
+static bool course_dynamic_cell_bound(
+    const NativeCourseDynamicSidecar *sidecar, NativeFaceRef face)
+{
+    size_t i;
+    if (sidecar == NULL || !native_course_face_ref_valid(face)) return false;
+    for (i = 0; i < sidecar->binding_count; ++i) {
+        const NativeCourseDynamicCornerBinding *binding =
+            &sidecar->bindings[i];
+        if (binding->patch_id == face.patch_id &&
+            binding->cell_index == face.cell_index) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool course_surface_sample(const NativeLevel *level,
+                                  const NativeCourseCornerOverlay *overlay,
+                                  float x, float y,
                                   float probe_z, float max_above,
                                   float max_below, NativeFaceRef preferred,
                                   NativeSurfaceSample *sample)
@@ -302,7 +362,10 @@ static bool course_surface_sample(const NativeLevel *level, float x, float y,
         .preferred = preferred,
         .forbidden_type_flags = 0,
     };
-    if (!native_course_find_support(level->course, &query, &top)) return false;
+    if (!native_course_find_support_with_overlay(
+            level->course, overlay, &query, &top)) {
+        return false;
+    }
     *sample = (NativeSurfaceSample){
         .height = (float)top.height,
         .normal = {top.normal.x, top.normal.y, top.normal.z},
@@ -317,6 +380,41 @@ static bool course_surface_sample(const NativeLevel *level, float x, float y,
         .dynamic = false,
         .course_asset = true,
     };
+    return true;
+}
+
+static bool game_course_surface_sample(const NativeGame *game,
+                                       bool previous_tick,
+                                       float x, float y, float probe_z,
+                                       float max_above, float max_below,
+                                       NativeFaceRef preferred,
+                                       NativeSurfaceSample *sample)
+{
+    NativeGameCourseOverlays views = game_course_overlays(game);
+    const NativeCourseCornerOverlay *selected = NULL;
+    if (views.active) {
+        selected = previous_tick ? &views.previous : &views.current;
+    }
+    if (!course_surface_sample(game->level, selected, x, y, probe_z,
+                               max_above, max_below, preferred, sample)) {
+        return false;
+    }
+    if (views.active &&
+        course_dynamic_cell_bound(views.sidecar, sample->course_face)) {
+        NativeCourseTopSample current;
+        NativeCourseTopSample previous;
+        sample->dynamic = true;
+        if (native_course_sample_top_with_overlay(
+                game->level->course, &views.current, sample->course_face,
+                x, y, &current) &&
+            native_course_sample_top_with_overlay(
+                game->level->course, &views.previous, sample->course_face,
+                x, y, &previous) &&
+            native_course_face_ref_compare(current.ref, previous.ref) == 0) {
+            sample->surface_velocity.z =
+                (float)((current.height - previous.height) * 120.0);
+        }
+    }
     return true;
 }
 
@@ -344,13 +442,11 @@ static SurfaceMaterial game_surface_material(const NativeGame *game)
 {
     NativeSurfaceSample sample;
     if (game->level->course != NULL &&
-        course_surface_sample(game->level,
-                              game->marble_position.x,
-                              game->marble_position.y,
-                              game->marble_position.z - game->marble_radius,
-                              game->marble_radius + 0.12f, 256.0f,
-                              game->current_course_face,
-                              &sample)) {
+        game_course_surface_sample(
+            game, false, game->marble_position.x, game->marble_position.y,
+            game->marble_position.z - game->marble_radius,
+            game->marble_radius + 0.12f, 256.0f,
+            game->current_course_face, &sample)) {
         return sample.material;
     }
     if (game->level->surfaces != NULL &&
@@ -370,7 +466,7 @@ bool native_level_height(const NativeLevel *level, float x, float y,
         NativeSurfaceSample sample;
         float top = native_course_q_to_float(level->course->bounds_max_z_q);
         float bottom = native_course_q_to_float(level->course->bounds_min_z_q);
-        if (!course_surface_sample(level, x, y, top + 1.0f, 0.0f,
+        if (!course_surface_sample(level, NULL, x, y, top + 1.0f, 0.0f,
                                    fmaxf(1.0f, top - bottom + 2.0f),
                                    native_course_invalid_face_ref(),
                                    &sample)) {
@@ -585,7 +681,7 @@ bool native_level_surface_sample(const NativeLevel *level,
     if (level->course != NULL) {
         float top = native_course_q_to_float(level->course->bounds_max_z_q);
         float bottom = native_course_q_to_float(level->course->bounds_min_z_q);
-        return course_surface_sample(level, x, y, top + 1.0f, 0.0f,
+        return course_surface_sample(level, NULL, x, y, top + 1.0f, 0.0f,
                                      fmaxf(1.0f, top - bottom + 2.0f),
                                      native_course_invalid_face_ref(),
                                      sample);
@@ -630,12 +726,11 @@ static bool native_game_surface_sample(const NativeGame *game,
         float probe_z = game->marble_position.z - game->marble_radius;
         float top = native_course_q_to_float(game->level->course->bounds_max_z_q);
         float bottom = native_course_q_to_float(game->level->course->bounds_min_z_q);
-        (void)previous_tick;
-        return course_surface_sample(game->level, x, y, probe_z,
-                                     game->marble_radius + 0.12f,
-                                     fmaxf(2.0f, top - bottom + 2.0f),
-                                     game->current_course_face,
-                                     sample);
+        return game_course_surface_sample(
+            game, previous_tick, x, y, probe_z,
+            game->marble_radius + 0.12f,
+            fmaxf(2.0f, top - bottom + 2.0f),
+            game->current_course_face, sample);
     }
     if (!previous_tick) {
         return native_level_surface_sample(
@@ -876,8 +971,8 @@ void native_game_start_with_carry(NativeGame *game, float carried_time)
             game->level->course->bounds_max_z_q);
         float bottom = native_course_q_to_float(
             game->level->course->bounds_min_z_q);
-        has_start_sample = course_surface_sample(
-            game->level, game->marble_position.x, game->marble_position.y,
+        has_start_sample = game_course_surface_sample(
+            game, false, game->marble_position.x, game->marble_position.y,
             game->marble_position.z - game->marble_radius,
             game->marble_radius + 0.12f,
             fmaxf(2.0f, top - bottom + 2.0f),
@@ -961,6 +1056,10 @@ static void respawn(NativeGame *game, bool emit_fall)
 {
     unsigned checkpoint_surface = game->current_surface;
     NativeSurfaceSample checkpoint_sample;
+    NativeGameCourseOverlays views = game_course_overlays(game);
+    bool resample_dynamic_checkpoint =
+        views.active && course_dynamic_cell_bound(
+                            views.sidecar, game->checkpoint_course_face);
     if (emit_fall) {
         emit_event(game, GAME_EVENT_FALL, game->marble_position,
                    (Vec3){0, 0, 1}, game->fall_time,
@@ -969,14 +1068,23 @@ static void respawn(NativeGame *game, bool emit_fall)
     game->marble_position = game->checkpoint;
     game->previous_marble_position = game->checkpoint;
     if (game->level->course != NULL &&
-        course_surface_sample(game->level,
-                              game->checkpoint.x,
-                              game->checkpoint.y,
-                              game->checkpoint.z - game->marble_radius,
-                              game->marble_radius + 0.12f,
-                              256.0f,
-                              game->checkpoint_course_face,
-                              &checkpoint_sample)) {
+        game_course_surface_sample(
+            game, false, game->checkpoint.x, game->checkpoint.y,
+            game->checkpoint.z - game->marble_radius,
+            resample_dynamic_checkpoint
+                ? 256.0f : game->marble_radius + 0.12f,
+            256.0f,
+            game->checkpoint_course_face, &checkpoint_sample)) {
+        if (resample_dynamic_checkpoint &&
+            native_course_face_ref_compare(
+                checkpoint_sample.course_face,
+                game->checkpoint_course_face) == 0) {
+            float current_z = checkpoint_sample.height +
+                              game->marble_radius /
+                                  checkpoint_sample.normal.z;
+            game->marble_position.z = current_z;
+            game->previous_marble_position.z = current_z;
+        }
         game->current_surface = checkpoint_sample.surface_index;
         game->current_course_face = checkpoint_sample.course_face;
     } else if (game->level->course == NULL &&
@@ -1944,6 +2052,9 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                                      vec3_scale(game->marble_velocity, dt));
 
     if (game->level->course != NULL) {
+        NativeGameCourseOverlays views = game_course_overlays(game);
+        const NativeCourseCornerOverlay *overlay =
+            views.active ? &views.current : NULL;
         NativeCourseVec3 position = {
             game->marble_position.x,
             game->marble_position.y,
@@ -1954,9 +2065,9 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             game->marble_velocity.y,
             game->marble_velocity.z,
         };
-        if (native_course_resolve_sphere_barriers(game->level->course,
-                                                  &position, &velocity,
-                                                  game->marble_radius)) {
+        if (native_course_resolve_sphere_barriers_with_overlay(
+                game->level->course, overlay, &position, &velocity,
+                game->marble_radius)) {
             game->marble_position = (Vec3){position.x, position.y, position.z};
             game->marble_velocity = (Vec3){velocity.x, velocity.y, velocity.z};
         }

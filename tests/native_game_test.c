@@ -128,6 +128,133 @@ static const NativeLevel course_test_level = {
     .course = &course_level_asset,
 };
 
+/* Generic opt-in dynamic course fixture; no production level uses it. */
+static const NativeCourseType overlay_course_types[] = {
+    {.id = 0, .flags = 0},
+    {.id = 1, .material_id = 0, .render_style_id = 1,
+     .flags = NATIVE_COURSE_TYPE_RENDER_TOP |
+              NATIVE_COURSE_TYPE_TOP_COLLISION},
+    {.id = 2, .material_id = 0, .render_style_id = 1,
+     .wall_height_q = 256,
+     .flags = NATIVE_COURSE_TYPE_RENDER_TOP |
+              NATIVE_COURSE_TYPE_TOP_COLLISION |
+              NATIVE_COURSE_TYPE_WALL_COLUMN |
+              NATIVE_COURSE_TYPE_WALL_COLLISION},
+};
+
+static const NativeCourseCell overlay_course_cells[] = {
+    {.region_id = 1, .type_id = 1,
+     .flags = NATIVE_COURSE_CELL_CHECKPOINT_SAFE,
+     .triangle_mask = 3, .diagonal = 0},
+    {.region_id = 2, .type_id = 2,
+     .flags = NATIVE_COURSE_CELL_CHECKPOINT_SAFE,
+     .triangle_mask = 3, .diagonal = 0},
+};
+
+static const NativeCoursePatch overlay_course_patches[] = {{
+    .id = 30, .layer = 0, .columns = 2, .rows = 1,
+    .cell_size_q = 1024, .style_id = 1,
+    .flags = NATIVE_COURSE_PATCH_CELL_CORNERS_I32,
+    .origin_x_q = 0, .origin_y_q = 0, .origin_z_q = 0,
+    .corner_height_offset = 0, .corner_height_count = 8,
+    .cell_offset = 0, .cell_count = 2,
+}};
+
+static const int32_t overlay_course_corners[] = {
+    0, 0, 0, 0,
+    0, 0, 0, 0,
+};
+
+static const uint8_t overlay_course_render_masks[] = {3, 3};
+
+static const NativeCoursePatchExtension overlay_course_patch_extensions[] = {
+    {0, 0, 0},
+};
+
+static const NativeCourseExtension overlay_course_extension = {
+    .byte_size = sizeof(NativeCourseExtension),
+    .cell_corner_deltas_q32 = overlay_course_corners,
+    .cell_corner_delta_q32_count =
+        sizeof(overlay_course_corners) / sizeof(overlay_course_corners[0]),
+    .render_triangle_masks = overlay_course_render_masks,
+    .render_triangle_mask_count =
+        sizeof(overlay_course_render_masks) /
+        sizeof(overlay_course_render_masks[0]),
+    .patch_extensions = overlay_course_patch_extensions,
+    .patch_extension_count =
+        sizeof(overlay_course_patch_extensions) /
+        sizeof(overlay_course_patch_extensions[0]),
+};
+
+static NativeCourseAsset overlay_course_asset = {
+    .magic = NATIVE_COURSE_MAGIC,
+    .version_major = NATIVE_COURSE_VERSION_MAJOR,
+    .version_minor = NATIVE_COURSE_VERSION_MINOR_EXTENDED,
+    .q_shift = NATIVE_COURSE_Q_SHIFT,
+    .region_count = 2,
+    .required_features = NATIVE_COURSE_FEATURE_CELL_CORNERS_I32 |
+                         NATIVE_COURSE_FEATURE_RENDER_MASKS,
+    .course_id = NATIVE_COURSE_ID_PRACTICE,
+    .name = "OVERLAY GAME TEST",
+    .name_length = 17,
+    .bounds_min_x_q = 0, .bounds_min_y_q = 0, .bounds_min_z_q = 0,
+    .bounds_max_x_q = 2048, .bounds_max_y_q = 1024,
+    .bounds_max_z_q = 512,
+    .types = overlay_course_types,
+    .type_count = sizeof(overlay_course_types) /
+                  sizeof(overlay_course_types[0]),
+    .patches = overlay_course_patches,
+    .patch_count = sizeof(overlay_course_patches) /
+                   sizeof(overlay_course_patches[0]),
+    .cells = overlay_course_cells,
+    .cell_count = sizeof(overlay_course_cells) /
+                  sizeof(overlay_course_cells[0]),
+    .extension = &overlay_course_extension,
+};
+
+static NativeLevel overlay_course_level = {
+    .name = "OVERLAY GAME TEST",
+    .spawn = {1.0f, 2.0f, 0.72f},
+    .goal = {100.0f, 100.0f, 0.72f},
+    .goal_radius = 0.1f,
+    .time_limit = 60.0f,
+    .course = &overlay_course_asset,
+};
+
+static const NativeCourseDynamicCornerVariant overlay_course_variants[] = {
+    {.raw_word = 0, .delta_q = 0},
+    {.raw_word = 1, .delta_q = 64},
+    {.raw_word = 2, .delta_q = 128},
+    {.raw_word = 3, .delta_q = 256},
+};
+
+static const NativeCourseDynamicCornerBinding overlay_course_bindings[] = {
+    {.patch_id = 30, .cell_index = 1, .word_index = 0,
+     .corner_index = 0, .decode_lane = 0, .variant_offset = 0,
+     .variant_count = 4},
+    {.patch_id = 30, .cell_index = 1, .word_index = 0,
+     .corner_index = 1, .decode_lane = 1, .variant_offset = 0,
+     .variant_count = 4},
+    {.patch_id = 30, .cell_index = 1, .word_index = 0,
+     .corner_index = 2, .decode_lane = 2, .variant_offset = 0,
+     .variant_count = 4},
+    {.patch_id = 30, .cell_index = 1, .word_index = 0,
+     .corner_index = 3, .decode_lane = 3, .variant_offset = 0,
+     .variant_count = 4},
+};
+
+static NativeCourseDynamicSidecar overlay_course_sidecar = {
+    .course_id = NATIVE_COURSE_ID_PRACTICE,
+    .asset_version_major = NATIVE_COURSE_VERSION_MAJOR,
+    .asset_version_minor = NATIVE_COURSE_VERSION_MINOR_EXTENDED,
+    .bindings = overlay_course_bindings,
+    .binding_count = sizeof(overlay_course_bindings) /
+                     sizeof(overlay_course_bindings[0]),
+    .variants = overlay_course_variants,
+    .variant_count = sizeof(overlay_course_variants) /
+                     sizeof(overlay_course_variants[0]),
+};
+
 static const NativeLevel next_test_level = {
     "NEXT RACE",
     &test_surface,
@@ -2043,6 +2170,290 @@ static void test_course_v1_gameplay_support(void)
           "gameplay state identity includes the checkpoint course face");
 }
 
+static bool bind_overlay_course(NativeGame *game)
+{
+    NativeCourseDynamicInput input = {0};
+    overlay_course_asset.content_hash = 0;
+    overlay_course_asset.content_hash =
+        native_course_content_hash(&overlay_course_asset);
+    overlay_course_sidecar.asset_content_hash =
+        overlay_course_asset.content_hash;
+    overlay_course_sidecar.identity = 0;
+    overlay_course_sidecar.identity =
+        native_course_dynamic_sidecar_hash(&overlay_course_sidecar);
+    return native_course_dynamic_validate_sidecar(&overlay_course_sidecar) &&
+           native_course_dynamic_setup(
+               &game->course_dynamic, &overlay_course_asset,
+               &overlay_course_sidecar, input);
+}
+
+static void place_on_overlay_cell(NativeGame *game)
+{
+    game->marble_position = (Vec3){5.0f, 2.0f, 1.72f};
+    game->previous_marble_position = game->marble_position;
+    game->marble_velocity = (Vec3){0, 0, 0};
+    game->grounded = true;
+    game->fall_time = 0;
+}
+
+static void test_course_dynamic_overlay_consumers(void)
+{
+    NativeGame game;
+    NativeCourseDynamicRuntime runtime_before;
+    NativeGame coherent;
+    NativeGame unbound;
+    NativeGame immutable;
+    NativeGame token_mismatch;
+    NativeGame asset_mismatch;
+    NativeGame unbound_respawn;
+    NativeGame mismatch_respawn;
+    NativeGame barrier_dynamic;
+    NativeGame barrier_immutable;
+    NativeGame barrier_mismatch;
+    NativeCourseAsset mismatched_asset;
+    NativeLevel mismatched_level;
+    NativeFaceRef initial_checkpoint;
+
+    puts("course dynamic overlay gameplay consumers");
+    overlay_course_asset.content_hash = 0;
+    overlay_course_asset.content_hash =
+        native_course_content_hash(&overlay_course_asset);
+
+    native_game_init(&game, &overlay_course_level);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    initial_checkpoint = game.checkpoint_course_face;
+    CHECK(bind_overlay_course(&game),
+          "synthetic sidecar validates and binds to its exact asset");
+    game.course_dynamic.previous_words[0] = 0;
+    game.course_dynamic.words[0] = 1;
+    game.course_dynamic.previous_geometry_epoch = 0;
+    game.course_dynamic.geometry_epoch = 1;
+    place_on_overlay_cell(&game);
+    runtime_before = game.course_dynamic;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(game.grounded &&
+              game.current_course_face.patch_id == 30 &&
+              game.current_course_face.cell_index == 1 &&
+              fabsf(game.marble_position.z - 1.97f) < 0.001f,
+          "current overlay raises gameplay support to its resolved height (%.3f)",
+          game.marble_position.z);
+    CHECK(fabsf(game.marble_velocity.z - 30.0f) < 0.01f,
+          "matching previous/current faces yield exact 120 Hz deck velocity (%.3f)",
+          game.marble_velocity.z);
+    CHECK(memcmp(&runtime_before, &game.course_dynamic,
+                 sizeof(runtime_before)) == 0,
+          "gameplay consumers never mutate dynamic body/tick/generation state");
+    CHECK(game.checkpoint_course_face.patch_id == initial_checkpoint.patch_id &&
+              game.checkpoint_course_face.cell_index ==
+                  initial_checkpoint.cell_index &&
+              game.checkpoint.x < 4.0f,
+          "a bound dynamic cell never promotes a phase-dependent checkpoint");
+
+    game.course_dynamic.previous_words[0] = 2;
+    game.course_dynamic.words[0] = 2;
+    game.course_dynamic.previous_geometry_epoch = 2;
+    game.course_dynamic.geometry_epoch = 2;
+    game.checkpoint = (Vec3){5.0f, 2.0f, 1.97f};
+    game.checkpoint_course_face = game.current_course_face;
+    game.marble_position = (Vec3){5.0f, 2.0f, -20.0f};
+    game.previous_marble_position = game.marble_position;
+    game.marble_velocity = (Vec3){0, 0, 0};
+    game.grounded = false;
+    game.fall_time = 1.11f;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(game.falls == 1 &&
+              fabsf(game.checkpoint.z - 1.97f) < 0.001f &&
+              fabsf(game.marble_position.z - 2.22f) < 0.001f &&
+              game.current_course_face.cell_index == 1,
+          "respawn resamples current dynamic Z without rewriting the checkpoint (%.3f)",
+          game.marble_position.z);
+
+    native_game_init(&coherent, &overlay_course_level);
+    native_game_start(&coherent);
+    coherent.countdown_time = 0;
+    CHECK(bind_overlay_course(&coherent),
+          "coherent snapshot test binds its exact sidecar");
+    place_on_overlay_cell(&coherent);
+    initial_checkpoint = coherent.checkpoint_course_face;
+    native_game_update_controls(&coherent, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(fabsf(coherent.marble_position.z - 1.72f) < 0.001f &&
+              fabsf(coherent.marble_velocity.z) < 0.001f &&
+              coherent.checkpoint_course_face.cell_index ==
+                  initial_checkpoint.cell_index,
+          "coherent bound snapshots have zero velocity and still suppress checkpoints");
+
+    native_game_init(&unbound, &overlay_course_level);
+    native_game_start(&unbound);
+    unbound.countdown_time = 0;
+    CHECK(bind_overlay_course(&unbound),
+          "unbound-cell test binds the sidecar");
+    unbound.current_course_face =
+        (NativeFaceRef){30, 1, NATIVE_COURSE_FACE_TOP, 0};
+    unbound.checkpoint_course_face = unbound.current_course_face;
+    unbound.checkpoint = (Vec3){5.0f, 2.0f, 1.72f};
+    unbound.marble_position = (Vec3){1.0f, 2.0f, 0.72f};
+    unbound.previous_marble_position = unbound.marble_position;
+    unbound.marble_velocity = (Vec3){0, 0, 0};
+    unbound.grounded = true;
+    native_game_update_controls(&unbound, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(unbound.checkpoint_course_face.cell_index == 0 &&
+              unbound.checkpoint.x < 4.0f,
+          "an unbound safe cell retains ordinary checkpoint promotion");
+
+    native_game_init(&immutable, &overlay_course_level);
+    native_game_start(&immutable);
+    immutable.countdown_time = 0;
+    place_on_overlay_cell(&immutable);
+    native_game_update_controls(&immutable, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(fabsf(immutable.marble_position.z - 1.72f) < 0.001f &&
+              fabsf(immutable.marble_velocity.z) < 0.001f,
+          "a NULL/unset runtime uses immutable course geometry");
+
+    native_game_init(&token_mismatch, &overlay_course_level);
+    native_game_start(&token_mismatch);
+    token_mismatch.countdown_time = 0;
+    CHECK(bind_overlay_course(&token_mismatch),
+          "token-mismatch test begins with a valid runtime");
+    token_mismatch.course_dynamic.previous_words[0] = 0;
+    token_mismatch.course_dynamic.words[0] = 1;
+    token_mismatch.course_dynamic.sidecar_identity ^= UINT64_C(1);
+    place_on_overlay_cell(&token_mismatch);
+    native_game_update_controls(&token_mismatch, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(fabsf(token_mismatch.marble_position.z -
+                    immutable.marble_position.z) < 0.0001f &&
+              fabsf(token_mismatch.marble_velocity.z -
+                    immutable.marble_velocity.z) < 0.0001f,
+          "a runtime identity-token mismatch is immutable-identical");
+
+    native_game_init(&asset_mismatch, &overlay_course_level);
+    native_game_start(&asset_mismatch);
+    asset_mismatch.countdown_time = 0;
+    CHECK(bind_overlay_course(&asset_mismatch),
+          "asset-mismatch test begins with a valid runtime");
+    asset_mismatch.course_dynamic.previous_words[0] = 0;
+    asset_mismatch.course_dynamic.words[0] = 1;
+    mismatched_asset = overlay_course_asset;
+    mismatched_asset.content_hash ^= UINT64_C(1);
+    mismatched_level = overlay_course_level;
+    mismatched_level.course = &mismatched_asset;
+    asset_mismatch.level = &mismatched_level;
+    place_on_overlay_cell(&asset_mismatch);
+    native_game_update_controls(&asset_mismatch, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(fabsf(asset_mismatch.marble_position.z -
+                    immutable.marble_position.z) < 0.0001f &&
+              fabsf(asset_mismatch.marble_velocity.z -
+                    immutable.marble_velocity.z) < 0.0001f,
+          "a sidecar/asset hash mismatch is immutable-identical");
+
+    native_game_init(&unbound_respawn, &overlay_course_level);
+    native_game_start(&unbound_respawn);
+    unbound_respawn.countdown_time = 0;
+    CHECK(bind_overlay_course(&unbound_respawn),
+          "unbound respawn test binds the sidecar");
+    unbound_respawn.course_dynamic.previous_words[0] = 2;
+    unbound_respawn.course_dynamic.words[0] = 2;
+    unbound_respawn.marble_position = (Vec3){1.0f, 2.0f, -20.0f};
+    unbound_respawn.previous_marble_position =
+        unbound_respawn.marble_position;
+    unbound_respawn.grounded = false;
+    unbound_respawn.fall_time = 1.11f;
+    native_game_update_controls(&unbound_respawn, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(fabsf(unbound_respawn.checkpoint.z - 0.72f) < 0.001f &&
+              fabsf(unbound_respawn.marble_position.z - 0.72f) < 0.001f,
+          "an unbound checkpoint keeps legacy respawn Z behavior");
+
+    native_game_init(&mismatch_respawn, &overlay_course_level);
+    native_game_start(&mismatch_respawn);
+    mismatch_respawn.countdown_time = 0;
+    CHECK(bind_overlay_course(&mismatch_respawn),
+          "mismatch respawn test begins with a valid runtime");
+    mismatch_respawn.course_dynamic.previous_words[0] = 2;
+    mismatch_respawn.course_dynamic.words[0] = 2;
+    mismatch_respawn.checkpoint = (Vec3){5.0f, 2.0f, 1.72f};
+    mismatch_respawn.checkpoint_course_face =
+        (NativeFaceRef){30, 1, NATIVE_COURSE_FACE_TOP, 1};
+    mismatch_respawn.level = &mismatched_level;
+    mismatch_respawn.marble_position = (Vec3){5.0f, 2.0f, -20.0f};
+    mismatch_respawn.previous_marble_position =
+        mismatch_respawn.marble_position;
+    mismatch_respawn.grounded = false;
+    mismatch_respawn.fall_time = 1.11f;
+    native_game_update_controls(&mismatch_respawn, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(fabsf(mismatch_respawn.checkpoint.z - 1.72f) < 0.001f &&
+              fabsf(mismatch_respawn.marble_position.z - 1.72f) < 0.001f,
+          "a mismatched sidecar keeps legacy respawn Z behavior");
+
+    native_game_init(&barrier_dynamic, &overlay_course_level);
+    native_game_start(&barrier_dynamic);
+    barrier_dynamic.countdown_time = 0;
+    CHECK(bind_overlay_course(&barrier_dynamic),
+          "barrier test binds the exact synthetic sidecar");
+    barrier_dynamic.course_dynamic.previous_words[0] = 3;
+    barrier_dynamic.course_dynamic.words[0] = 3;
+    barrier_dynamic.marble_position = (Vec3){8.2f, 2.0f, 1.8f};
+    barrier_dynamic.previous_marble_position =
+        barrier_dynamic.marble_position;
+    barrier_dynamic.marble_velocity = (Vec3){-1.0f, 0, 0};
+    barrier_dynamic.grounded = false;
+    barrier_dynamic.fall_time = 0.1f;
+
+    native_game_init(&barrier_immutable, &overlay_course_level);
+    native_game_start(&barrier_immutable);
+    barrier_immutable.countdown_time = 0;
+    barrier_immutable.marble_position = barrier_dynamic.marble_position;
+    barrier_immutable.previous_marble_position =
+        barrier_immutable.marble_position;
+    barrier_immutable.marble_velocity = barrier_dynamic.marble_velocity;
+    barrier_immutable.grounded = false;
+    barrier_immutable.fall_time = 0.1f;
+
+    native_game_init(&barrier_mismatch, &overlay_course_level);
+    native_game_start(&barrier_mismatch);
+    barrier_mismatch.countdown_time = 0;
+    CHECK(bind_overlay_course(&barrier_mismatch),
+          "barrier mismatch test begins with a valid runtime");
+    barrier_mismatch.course_dynamic.previous_words[0] = 3;
+    barrier_mismatch.course_dynamic.words[0] = 3;
+    barrier_mismatch.level = &mismatched_level;
+    barrier_mismatch.marble_position = barrier_dynamic.marble_position;
+    barrier_mismatch.previous_marble_position =
+        barrier_mismatch.marble_position;
+    barrier_mismatch.marble_velocity = barrier_dynamic.marble_velocity;
+    barrier_mismatch.grounded = false;
+    barrier_mismatch.fall_time = 0.1f;
+
+    native_game_update_controls(&barrier_dynamic, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    native_game_update_controls(&barrier_immutable, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    native_game_update_controls(&barrier_mismatch, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(barrier_dynamic.marble_position.x > 8.65f &&
+              barrier_dynamic.marble_velocity.x > -0.2f &&
+              barrier_immutable.marble_position.x < 8.3f &&
+              barrier_immutable.marble_velocity.x < -0.9f,
+          "sphere barriers consume current overlay wall geometry (x %.3f/%.3f, vx %.3f/%.3f)",
+          barrier_dynamic.marble_position.x,
+          barrier_immutable.marble_position.x,
+          barrier_dynamic.marble_velocity.x,
+          barrier_immutable.marble_velocity.x);
+    CHECK(fabsf(barrier_mismatch.marble_position.x -
+                    barrier_immutable.marble_position.x) < 0.0001f &&
+              fabsf(barrier_mismatch.marble_velocity.x -
+                    barrier_immutable.marble_velocity.x) < 0.0001f,
+          "mismatched barrier geometry is immutable-identical");
+}
+
 int main(void)
 {
     test_landing_threshold();
@@ -2060,6 +2471,7 @@ int main(void)
     test_popup_bumper();
     test_wave_ramp();
     test_course_v1_gameplay_support();
+    test_course_dynamic_overlay_consumers();
     if (failures != 0) {
         fprintf(stderr, "%d native game test(s) failed\n", failures);
         return 1;
