@@ -713,6 +713,23 @@ static NativeCourseCornerOverlayResult snapshot_previous_lookup(
                           patch_id, cell_index, corner_index, delta_q);
 }
 
+static bool validate_snapshot_current_overlay(
+    const NativeCourseCornerOverlay *overlay,
+    const NativeCourseAsset *asset)
+{
+    const NativeCourseDynamicSnapshot *snapshot;
+    if (overlay == NULL || asset == NULL || overlay->context == NULL ||
+        overlay->lookup != snapshot_current_lookup) {
+        return false;
+    }
+    snapshot = overlay->context;
+    return native_course_dynamic_snapshot_valid(snapshot) &&
+           overlay->identity == snapshot->sidecar_identity &&
+           overlay->generation == snapshot->geometry_epoch &&
+           native_course_dynamic_sidecar_targets_course(snapshot->sidecar,
+                                                         asset);
+}
+
 NativeCourseCornerOverlay native_course_dynamic_snapshot_overlay_current(
     const NativeCourseDynamicSnapshot *snapshot)
 {
@@ -722,6 +739,7 @@ NativeCourseCornerOverlay native_course_dynamic_snapshot_overlay_current(
     overlay.lookup = snapshot_current_lookup;
     overlay.identity = snapshot->sidecar_identity;
     overlay.generation = snapshot->geometry_epoch;
+    overlay.validate_current = validate_snapshot_current_overlay;
     return overlay;
 }
 

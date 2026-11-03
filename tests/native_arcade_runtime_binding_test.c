@@ -374,12 +374,25 @@ static uint16_t unknown_word(
     return 0;
 }
 
+static const NativeCoursePatch *find_patch(const NativeCourseAsset *course,
+                                           uint32_t patch_id)
+{
+    size_t i;
+    for (i = 0; i < course->patch_count; ++i) {
+        if (course->patches[i].id == patch_id) return &course->patches[i];
+    }
+    return NULL;
+}
+
 static void test_dynamic_snapshot(void)
 {
     const NativeLevel *level = practice_level();
+    const NativeLevel *other_level = beginner_level();
     const NativeCourseDynamicSidecar *sidecar =
         level->arcade_runtime->dynamic;
     const NativeCourseDynamicCornerBinding *binding = &sidecar->bindings[0];
+    const NativeCoursePatch *patch = find_patch(level->course,
+                                                binding->patch_id);
     const NativeCourseDynamicCornerVariant *variant0 =
         &sidecar->variants[binding->variant_offset];
     const NativeCourseDynamicCornerVariant *variant1;
@@ -390,10 +403,25 @@ static void test_dynamic_snapshot(void)
     NativeCourseDynamicSnapshot refused_before;
     NativeCourseCornerOverlay current;
     NativeCourseCornerOverlay previous;
+    NativeCourseCornerOverlay live_current;
+    NativeCourseCornerOverlay stale;
+    uint32_t cell_x;
+    uint32_t cell_y;
+    int16_t x_word;
+    int16_t y_word;
+    int32_t live_floor = INT32_C(0x12345678);
+    int32_t snapshot_floor = INT32_C(0x12345678);
     int32_t delta = 0;
 
     input.stream_position_valid = true;
+    assert(patch != NULL && patch->columns != 0);
     assert(binding->variant_count >= 2);
+    cell_x = binding->cell_index % patch->columns;
+    cell_y = binding->cell_index / patch->columns;
+    assert(cell_x * UINT32_C(8) + UINT32_C(4) <= INT16_MAX);
+    assert(cell_y * UINT32_C(8) + UINT32_C(4) <= INT16_MAX);
+    x_word = (int16_t)(cell_x * UINT32_C(8) + UINT32_C(4));
+    y_word = (int16_t)(cell_y * UINT32_C(8) + UINT32_C(4));
     variant1 = &sidecar->variants[binding->variant_offset + 1];
     native_course_dynamic_power_on(&runtime);
     assert(native_course_dynamic_setup(&runtime, level->course, sidecar, input));
@@ -406,7 +434,27 @@ static void test_dynamic_snapshot(void)
     current = native_course_dynamic_snapshot_overlay_current(&snapshot);
     previous = native_course_dynamic_snapshot_overlay_previous(&snapshot);
     assert(current.context == &snapshot && previous.context == &snapshot);
+    assert(current.validate_current != NULL);
+    assert(previous.validate_current == NULL);
     assert(current.generation == 12 && previous.generation == 11);
+    live_current = native_course_dynamic_overlay_current(&runtime);
+    assert(native_course_arcade_floor_z(
+        level->course, &live_current, x_word, y_word, &live_floor));
+    assert(native_course_arcade_floor_z(
+        level->course, &current, x_word, y_word, &snapshot_floor));
+    assert(snapshot_floor == live_floor);
+    snapshot_floor = INT32_C(0x12345678);
+    assert(!native_course_arcade_floor_z(
+        level->course, &previous, x_word, y_word, &snapshot_floor));
+    assert(snapshot_floor == INT32_C(0x12345678));
+    stale = current;
+    ++stale.generation;
+    assert(!native_course_arcade_floor_z(
+        level->course, &stale, x_word, y_word, &snapshot_floor));
+    assert(snapshot_floor == INT32_C(0x12345678));
+    assert(!native_course_arcade_floor_z(
+        other_level->course, &current, x_word, y_word, &snapshot_floor));
+    assert(snapshot_floor == INT32_C(0x12345678));
     assert(current.lookup(current.context, binding->patch_id,
                           binding->cell_index, binding->corner_index,
                           &delta) == NATIVE_COURSE_CORNER_VALUE);
@@ -427,6 +475,9 @@ static void test_dynamic_snapshot(void)
     assert(current.lookup(current.context, binding->patch_id,
                           binding->cell_index, binding->corner_index,
                           &delta) == NATIVE_COURSE_CORNER_UNRESOLVED);
+    assert(!native_course_arcade_floor_z(
+        level->course, &current, x_word, y_word, &snapshot_floor));
+    assert(snapshot_floor == INT32_C(0x12345678));
 
     memset(&refused, 0xa5, sizeof(refused));
     memcpy(&refused_before, &refused, sizeof(refused));
