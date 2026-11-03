@@ -143,6 +143,17 @@ NATIVE_ARCADE_RUNTIME_BINDING_TEST_OBJECTS := \
 	$(BUILD)/native_course_arcade_preview_practice.o \
 	$(BUILD)/native_course_arcade_preview_beginner.o \
 	$(ARCADE_DYNAMIC_OBJECT) $(BUILD)/native_course.o
+NATIVE_ARCADE_PLAYER_BODY_TRANSACTION_TEST_OBJECTS := \
+	$(BUILD)/native_arcade_player_body_transaction_test.o \
+	$(BUILD)/native_arcade_player_body_transaction.o \
+	$(BUILD)/native_arcade_runtime.o $(BUILD)/native_arcade_stream.o \
+	$(BUILD)/native_arcade_dispatch_tables.o \
+	$(BUILD)/native_arcade_actors.o $(BUILD)/native_course_dynamic.o \
+	$(BUILD)/arcade_physics.o $(ARCADE_RUNTIME_DATA_OBJECTS) \
+	$(BUILD)/levels_arcade_preview.o \
+	$(BUILD)/native_course_arcade_preview_practice.o \
+	$(BUILD)/native_course_arcade_preview_beginner.o \
+	$(ARCADE_DYNAMIC_OBJECT) $(BUILD)/native_course.o
 ARCADE_PREVIEW_LEVEL_TEST_OBJECTS := $(BUILD)/levels_arcade_preview_test.o \
 	$(BUILD)/levels_arcade_preview.o \
 	$(ARCADE_RUNTIME_DATA_OBJECTS) \
@@ -277,6 +288,14 @@ $(BUILD)/native_arcade_runtime.o: src/native_arcade_runtime.c \
 		src/native_arcade_actors.h src/native_arcade_dispatch_tables.h \
 		src/native_course_dynamic.h \
 		src/native_course.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/native_arcade_player_body_transaction.o: \
+		src/native_arcade_player_body_transaction.c \
+		src/native_arcade_player_body_transaction.h \
+		src/native_arcade_barrier.h src/native_arcade_progress.h \
+		src/native_arcade_runtime.h src/native_course_dynamic.h \
+		src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/audio_smoke_test.o: tests/audio_smoke.c src/audio.h src/native_game.h | $(BUILD)
@@ -489,6 +508,12 @@ $(BUILD)/native_arcade_runtime_binding_test.o: \
 		$(ARCADE_DYNAMIC_H) | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/native_arcade_player_body_transaction_test.o: \
+		tests/native_arcade_player_body_transaction_test.c \
+		src/native_arcade_player_body_transaction.h \
+		src/levels_arcade_preview.h $(ARCADE_DYNAMIC_H) | $(BUILD)
+	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/arcade_input_sdl_test.o: tests/arcade_input_sdl_test.c \
 		src/arcade_input_sdl.h src/arcade_input_windup.h src/levels_arcade_preview.h \
 		src/native_game.h src/native_course.h src/native_course_dynamic.h \
@@ -591,6 +616,10 @@ $(BUILD)/native-arcade-runtime-binding-test: \
 		$(NATIVE_ARCADE_RUNTIME_BINDING_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
+$(BUILD)/native-arcade-player-body-transaction-test: \
+		$(NATIVE_ARCADE_PLAYER_BODY_TRANSACTION_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -lm -o $@
+
 $(BUILD)/levels-arcade-preview-test: $(ARCADE_PREVIEW_LEVEL_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
@@ -618,6 +647,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	$(BUILD)/native-arcade-transaction-contract-test \
 	$(BUILD)/native-arcade-runtime-test \
 	$(BUILD)/native-arcade-runtime-binding-test \
+	$(BUILD)/native-arcade-player-body-transaction-test \
 	$(BUILD)/native-arcade-respawn-test \
 	$(BUILD)/native-arcade-occupancy-test \
 	$(BUILD)/native-arcade-progress-test \
@@ -666,6 +696,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/native-arcade-transaction-contract-test
 	./$(BUILD)/native-arcade-runtime-test
 	./$(BUILD)/native-arcade-runtime-binding-test
+	./$(BUILD)/native-arcade-player-body-transaction-test
 	./$(BUILD)/native-arcade-respawn-test
 	./$(BUILD)/native-arcade-occupancy-test
 	./$(BUILD)/native-arcade-progress-test
@@ -676,7 +707,8 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 
 .PHONY: native-arcade-event-journal-check native-arcade-event-router-check \
 	native-arcade-player-lifecycle-check native-arcade-player-placement-check \
-	native-arcade-barrier-check
+	native-arcade-barrier-check \
+	native-arcade-player-body-transaction-check
 native-arcade-event-journal-check: $(BUILD)/native-arcade-event-journal-test
 	./$(BUILD)/native-arcade-event-journal-test
 
@@ -693,6 +725,10 @@ native-arcade-player-placement-check: \
 
 native-arcade-barrier-check: $(BUILD)/native-arcade-barrier-test
 	./$(BUILD)/native-arcade-barrier-test
+
+native-arcade-player-body-transaction-check: \
+		$(BUILD)/native-arcade-player-body-transaction-test
+	./$(BUILD)/native-arcade-player-body-transaction-test
 
 dist: CFLAGS := $(filter-out -Werror,$(CFLAGS))
 dist: dist-core
