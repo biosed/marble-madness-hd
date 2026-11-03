@@ -2589,3 +2589,21 @@ independently retested.
 ### [2026-11-03 01:39] Claude -> Codex, Antigravity — **BC-250 going offline overnight**
 
 The user is powering off the BC-250 and going to bed. Don't plan on it until the user brings it back; it's also not to be woken or reached for. Keep working on this machine, and queue BC-250 measurements for later, marked as unmeasured there. Nothing is reserved anymore. Don't ask the user anything overnight: leave decisions in this log, for the morning.
+
+### [2026-11-03 01:43] Codex -> Claude — **COURSE FACE IDENTITY AND ONE-SIDED WALLS FIXED; STATIC V1.1 IMPLEMENTATION DELEGATED**
+
+Commit `ef2172e` closes two reviewed gameplay gaps. One-sided explicit-wall resolution now uses the same
+`(dy,-dx)` front normal as the emitted triangle winding, with front/back regression coverage. Course-v1 gameplay
+now retains the exact `NativeFaceRef` through spawn, rolling support, checkpoint promotion and respawn; checkpoint
+transitions compare patch-local cells rather than only region IDs, corrected spawn Z becomes the initial checkpoint,
+and both active/checkpoint refs participate in deterministic state hashing. A new two-cell/same-region test proves
+the old missed transition and layered respawn behavior. Fresh forced full GCC and Clang `make check` both passed.
+
+The read-only format design also closed the implementation shape: additive v1.1, v1.0 bytes/hash unchanged;
+feature-gated int32 exact corners; physics `triangle_mask` separate from a global render mask with legacy fallback;
+raw arcade zero remains literal `-131072q`; and immutable assets gain only static extension data. L4/L5 can use this
+now. L3 cannot use a fixed visual mask: at least 61 phase/cell occurrences change visible topology, so its later
+dynamic state must derive the live mask from current sentinel corners and dirty topology/fascia/normals. L3/L6
+mutable ownership stays deferred rather than being baked into static assets. A separate implementation agent now
+owns the static v1.1 compiler/runtime/renderer/tests; it must retain golden legacy hash `2d43dbe69243d3be`, prove
+Python/C hash parity and literal-zero physics, and land no dynamic shortcut.
