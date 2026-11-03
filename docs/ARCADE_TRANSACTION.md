@@ -232,10 +232,14 @@ either full-setup row or resets the timeline.
    `NATIVE_ARCADE_EVENT_ROUTER.md`; production reservation sinks are still
    missing, and the current 32-entry presentation sink is not one.
 4. The stable swallowed-player/Slinky relation and checked per-slot event-time
-   seam are now explicit dormant actor APIs. Live capture remains HOLD on the
-   state-7 save/frozen player branch, synchronous mode-4 placement, exact
-   contact-interruption behavior and one enclosing gameplay/presentation
-   transaction. Presentation must not duplicate the Slinky target.
+   seam are now explicit dormant actor APIs. A later player or Steelie may
+   ordinarily hit the state-7 target without releasing it; a qualifying crush
+   publishes the exact state-2 SHATTER body/lifecycle while its canonical
+   state-5 owner remains. Owner completion then consumes mode-4 placement
+   synchronously and publishes target/owner state 4/3. Live capture remains
+   HOLD on the state-7 save/frozen player branch, that ordered contact and
+   placement composition, and one enclosing gameplay/presentation transaction.
+   Presentation must not duplicate the Slinky target.
 5. Practice bar sound, finish/Wand ownership and total-failure consequence must
    remain separate decisions.
 

@@ -10,6 +10,7 @@
  * arcade's, and a divergence in any field fails at the frame it happens.
  */
 #include "native_arcade_actors.h"
+#include "native_arcade_player_lifecycle.h"
 
 #include "arcade_physics.h"
 
@@ -3786,8 +3787,10 @@ static void test_swallow_stable_coherence(void)
 {
     NativeArcadeActors actors;
     NativeArcadeBody players[2];
+    NativeArcadePlayerLifecycle lifecycles[2];
     size_t slot;
 
+    memset(lifecycles, 0, sizeof(lifecycles));
     players[0] = marble_at(CELL(10), CELL(11), 3);
     players[1] = marble_at(CELL(20), CELL(21), 7);
     players[1].index = 1;
@@ -3795,10 +3798,12 @@ static void test_swallow_stable_coherence(void)
     CHECK(native_arcade_actors_init(&actors, NATIVE_ARCADE_RACE_PRACTICE,
                                     flat_ground, NULL),
           "swallow coherence: Practice init");
-    CHECK(native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(native_arcade_swallow_coherence_valid(&actors, players,
+                                                 lifecycles, 2),
           "swallow coherence: ordinary Practice players");
     players[0].state = NATIVE_ARCADE_MARBLE_SWALLOWED;
-    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players,
+                                                  lifecycles, 2),
           "swallow coherence: Practice rejects state 7");
     players[0].state = NATIVE_ARCADE_MARBLE_NORMAL;
 
@@ -3809,7 +3814,8 @@ static void test_swallow_stable_coherence(void)
               "swallow coherence: Beginner slot %zu init", slot);
         players[0].state = NATIVE_ARCADE_MARBLE_SWALLOWED;
         configure_swallow_owner(&actors, slot, 0);
-        CHECK(native_arcade_swallow_coherence_valid(&actors, players, 1),
+        CHECK(native_arcade_swallow_coherence_valid(&actors, players,
+                                                     lifecycles, 1),
               "swallow coherence: slot %zu owns P0", slot);
     }
 
@@ -3819,14 +3825,16 @@ static void test_swallow_stable_coherence(void)
     players[0].state = NATIVE_ARCADE_MARBLE_NORMAL;
     players[1].state = NATIVE_ARCADE_MARBLE_SWALLOWED;
     configure_swallow_owner(&actors, 3, 1);
-    CHECK(native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(native_arcade_swallow_coherence_valid(&actors, players,
+                                                 lifecycles, 2),
           "swallow coherence: P1 has an owner");
     players[1].x = INT32_MIN;
     players[1].y = INT32_MAX;
     players[1].z = INT32_MIN;
     players[1].layer = 0xFF;
     players[1].support = NATIVE_ARCADE_SUPPORT_AIRBORNE;
-    CHECK(native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(native_arcade_swallow_coherence_valid(&actors, players,
+                                                 lifecycles, 2),
           "swallow coherence: position/layer/support are not constrained");
 
     CHECK(native_arcade_actors_init(&actors, NATIVE_ARCADE_RACE_BEGINNER,
@@ -3839,50 +3847,61 @@ static void test_swallow_stable_coherence(void)
     players[1].state = NATIVE_ARCADE_MARBLE_SWALLOWED;
     configure_swallow_owner(&actors, 0, 0);
     configure_swallow_owner(&actors, 1, 1);
-    CHECK(native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(native_arcade_swallow_coherence_valid(&actors, players,
+                                                 lifecycles, 2),
           "swallow coherence: two bijective pairs");
 
     actors.slinkies[1].target = 0;
-    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players,
+                                                  lifecycles, 2),
           "swallow coherence: duplicate owner and orphan rejected");
     actors.slinkies[1].target = 1;
     actors.slinkies[0].active = 0;
-    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players,
+                                                  lifecycles, 2),
           "swallow coherence: orphan rejected");
     configure_swallow_owner(&actors, 0, 0);
 
     players[0].state = NATIVE_ARCADE_MARBLE_NORMAL;
-    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players,
+                                                  lifecycles, 2),
           "swallow coherence: owner cannot target a normal player");
     players[0].state = NATIVE_ARCADE_MARBLE_SWALLOWED;
     players[0].active = NATIVE_ARCADE_BODY_ABSENT;
-    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players,
+                                                  lifecycles, 2),
           "swallow coherence: state 7 must be live");
     players[0].active = NATIVE_ARCADE_BODY_LIVE;
 
     actors.slinkies[0].target = -1;
-    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players,
+                                                  lifecycles, 2),
           "swallow coherence: negative owner target rejected");
     actors.slinkies[0].target = 2;
-    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players,
+                                                  lifecycles, 2),
           "swallow coherence: out-of-range owner target rejected");
     actors.slinkies[0].target = 0;
 
     actors.slinkies[0].anim = NATIVE_ARCADE_SLINKY_ANIM_IDLE;
-    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players,
+                                                  lifecycles, 2),
           "swallow coherence: state 5 needs SWALLOW animation");
     actors.slinkies[0].anim = NATIVE_ARCADE_SLINKY_ANIM_SWALLOW;
     actors.slinkies[0].anim_rate = 2;
-    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players,
+                                                  lifecycles, 2),
           "swallow coherence: state 5 needs rate 1");
     actors.slinkies[0].anim_rate = 1;
     actors.slinkies[0].anim_direction = -1;
-    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players,
+                                                  lifecycles, 2),
           "swallow coherence: state 5 needs forward animation");
     actors.slinkies[0].anim_direction = 1;
 
     actors.slinkies[0].state = NATIVE_ARCADE_SLINKY_RETURN;
-    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players,
+                                                  lifecycles, 2),
           "swallow coherence: SWALLOW animation needs state 5");
     actors.slinkies[0].state = NATIVE_ARCADE_SLINKY_SWALLOW;
 
@@ -3894,7 +3913,8 @@ static void test_swallow_stable_coherence(void)
     actors.slinkies[2].anim_tick = 0;
     actors.slinkies[2].anim_rate = 1;
     actors.slinkies[2].anim_direction = 1;
-    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players,
+                                                  lifecycles, 2),
           "swallow coherence: competing lunge at state 7 rejected");
 
     actors.slinkies[2].state = NATIVE_ARCADE_SLINKY_RETURN;
@@ -3902,16 +3922,181 @@ static void test_swallow_stable_coherence(void)
     actors.slinkies[2].anim = NATIVE_ARCADE_SLINKY_ANIM_IDLE;
     actors.slinkies[2].anim_cursor = 0;
     actors.slinkies[2].anim_rate = 2;
-    CHECK(native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(native_arcade_swallow_coherence_valid(&actors, players,
+                                                 lifecycles, 2),
           "swallow coherence: stale target outside ownership is allowed");
 
-    CHECK(!native_arcade_swallow_coherence_valid(NULL, players, 2),
+    CHECK(!native_arcade_swallow_coherence_valid(NULL, players,
+                                                  lifecycles, 2),
           "swallow coherence: null actors rejected");
-    CHECK(!native_arcade_swallow_coherence_valid(&actors, NULL, 1),
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, NULL,
+                                                  lifecycles, 1),
           "swallow coherence: null players rejected");
     players[0].index = 1;
-    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players,
+                                                  lifecycles, 2),
           "swallow coherence: player index mismatch rejected");
+}
+
+static void configure_interrupted_swallow(
+    NativeArcadeActors *actors,
+    NativeArcadeBody players[NATIVE_ARCADE_PLAYER_SLOTS],
+    NativeArcadePlayerLifecycle lifecycles[NATIVE_ARCADE_PLAYER_SLOTS],
+    size_t player,
+    size_t slot)
+{
+    memset(lifecycles, 0,
+           sizeof(*lifecycles) * NATIVE_ARCADE_PLAYER_SLOTS);
+    native_arcade_actors_init(actors, NATIVE_ARCADE_RACE_BEGINNER,
+                              flat_ground, NULL);
+    players[0] = marble_at(CELL(10), CELL(11), 3);
+    players[1] = marble_at(CELL(20), CELL(21), 7);
+    players[1].index = 1;
+    players[player].state = NATIVE_ARCADE_MARBLE_SHATTERING;
+    players[player].velocity_x = 0;
+    players[player].velocity_y = 0;
+    players[player].counter_56 = 2;
+    lifecycles[player].animation =
+        NATIVE_ARCADE_PLAYER_ANIMATION_SHATTER;
+    lifecycles[player].animation_cursor = 17;
+    lifecycles[player].animation_tick = 1;
+    lifecycles[player].animation_rate = 2;
+    configure_swallow_owner(actors, slot, (int)player);
+}
+
+static void test_interrupted_swallow_coherence(void)
+{
+    NativeArcadeActors actors;
+    NativeArcadeBody players[NATIVE_ARCADE_PLAYER_SLOTS];
+    NativeArcadePlayerLifecycle lifecycles[NATIVE_ARCADE_PLAYER_SLOTS];
+    size_t player;
+    size_t slot;
+
+    for (player = 0; player < NATIVE_ARCADE_PLAYER_SLOTS; ++player) {
+        for (slot = 0; slot < NATIVE_ARCADE_SLINKY_SLOTS; ++slot) {
+            configure_interrupted_swallow(&actors, players, lifecycles,
+                                           player, slot);
+            CHECK(native_arcade_swallow_coherence_valid(
+                      &actors, players, lifecycles,
+                      NATIVE_ARCADE_PLAYER_SLOTS),
+                  "interrupted swallow: P%zu/S%zu exact pair", player,
+                  slot);
+        }
+    }
+
+    configure_interrupted_swallow(&actors, players, lifecycles, 0, 0);
+    CHECK(!native_arcade_swallow_coherence_valid(
+              &actors, players, NULL, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: lifecycle authority is mandatory");
+
+    actors.slinkies[0].active = 0;
+    CHECK(native_arcade_swallow_coherence_valid(
+              &actors, players, lifecycles, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: ordinary unowned state 2 remains valid");
+
+    configure_interrupted_swallow(&actors, players, lifecycles, 0, 0);
+    players[0].active = NATIVE_ARCADE_BODY_ABSENT;
+    CHECK(!native_arcade_swallow_coherence_valid(
+              &actors, players, lifecycles, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: owned state 2 must be live");
+    players[0].active = NATIVE_ARCADE_BODY_LIVE;
+    players[0].velocity_x = 1;
+    CHECK(!native_arcade_swallow_coherence_valid(
+              &actors, players, lifecycles, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: owned state 2 needs zero X velocity");
+    players[0].velocity_x = 0;
+    players[0].velocity_y = -1;
+    CHECK(!native_arcade_swallow_coherence_valid(
+              &actors, players, lifecycles, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: owned state 2 needs zero Y velocity");
+    players[0].velocity_y = 0;
+    players[0].counter_56 = 1;
+    CHECK(!native_arcade_swallow_coherence_valid(
+              &actors, players, lifecycles, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: owned state 2 needs counter 2");
+    players[0].counter_56 = 2;
+
+    lifecycles[0].animation = NATIVE_ARCADE_PLAYER_ANIMATION_NONE;
+    CHECK(!native_arcade_swallow_coherence_valid(
+              &actors, players, lifecycles, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: owned state 2 needs SHATTER animation");
+    lifecycles[0].animation = NATIVE_ARCADE_PLAYER_ANIMATION_SHATTER;
+    lifecycles[0].animation_cursor = 32;
+    CHECK(!native_arcade_swallow_coherence_valid(
+              &actors, players, lifecycles, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: SHATTER cursor is bounded");
+    lifecycles[0].animation_cursor = 17;
+    lifecycles[0].animation_tick = 2;
+    CHECK(!native_arcade_swallow_coherence_valid(
+              &actors, players, lifecycles, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: SHATTER tick is bounded");
+    lifecycles[0].animation_tick = 1;
+    lifecycles[0].animation_rate = 1;
+    CHECK(!native_arcade_swallow_coherence_valid(
+              &actors, players, lifecycles, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: SHATTER rate is exact");
+    lifecycles[0].animation_rate = 2;
+    lifecycles[0].recovery_active = true;
+    CHECK(!native_arcade_swallow_coherence_valid(
+              &actors, players, lifecycles, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: SHATTER cannot carry recovery");
+    lifecycles[0].recovery_active = false;
+    ((unsigned char *)&lifecycles[0].recovery_active)[0] = 0x96;
+    CHECK(!native_arcade_swallow_coherence_valid(
+              &actors, players, lifecycles, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: malformed recovery bool rejected");
+    lifecycles[0].recovery_active = false;
+
+    configure_swallow_owner(&actors, 1, 0);
+    CHECK(!native_arcade_swallow_coherence_valid(
+              &actors, players, lifecycles, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: duplicate owner rejected");
+    actors.slinkies[1].active = 0;
+
+    actors.slinkies[1].active = 1;
+    actors.slinkies[1].state = NATIVE_ARCADE_SLINKY_LUNGE;
+    actors.slinkies[1].target = 0;
+    actors.slinkies[1].anim = NATIVE_ARCADE_SLINKY_ANIM_LUNGE;
+    actors.slinkies[1].anim_cursor = 0;
+    actors.slinkies[1].anim_tick = 0;
+    actors.slinkies[1].anim_rate = 1;
+    actors.slinkies[1].anim_direction = 1;
+    CHECK(!native_arcade_swallow_coherence_valid(
+              &actors, players, lifecycles, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: competing LUNGE rejected");
+    actors.slinkies[1].active = 0;
+
+    actors.slinkies[0].target = 1;
+    CHECK(!native_arcade_swallow_coherence_valid(
+              &actors, players, lifecycles, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: cross-target owner rejected");
+    actors.slinkies[0].target = 0;
+    actors.slinkies[0].anim_rate = 2;
+    CHECK(!native_arcade_swallow_coherence_valid(
+              &actors, players, lifecycles, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: malformed owner rejected");
+
+    configure_interrupted_swallow(&actors, players, lifecycles, 0, 3);
+    players[0].state = NATIVE_ARCADE_MARBLE_RESPAWNING;
+    players[0].counter_56 = 0;
+    actors.slinkies[3].state = NATIVE_ARCADE_SLINKY_RETURN;
+    actors.slinkies[3].anim = NATIVE_ARCADE_SLINKY_ANIM_IDLE;
+    actors.slinkies[3].anim_cursor = 0;
+    actors.slinkies[3].anim_tick = 0;
+    actors.slinkies[3].anim_rate = 2;
+    lifecycles[0].animation = NATIVE_ARCADE_PLAYER_ANIMATION_NONE;
+    lifecycles[0].animation_cursor = 0;
+    lifecycles[0].animation_tick = 0;
+    lifecycles[0].animation_rate = 0;
+    CHECK(native_arcade_swallow_coherence_valid(
+              &actors, players, lifecycles, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: synchronous owner completion publishes 4/3");
+
+    configure_interrupted_swallow(&actors, players, lifecycles, 0, 3);
+    players[0].state = NATIVE_ARCADE_MARBLE_RESPAWNING;
+    CHECK(!native_arcade_swallow_coherence_valid(
+              &actors, players, lifecycles, NATIVE_ARCADE_PLAYER_SLOTS),
+          "interrupted swallow: state 4 with state-5 owner rejected");
 }
 
 static void configure_slot_boundary_witness(NativeArcadeActors *actors,
@@ -3959,14 +4144,17 @@ static void test_slinky_per_slot_boundary(void)
     NativeArcadeBody step_player;
     NativeArcadeBody whole_player;
     NativeArcadeBody player_before;
+    NativeArcadePlayerLifecycle step_lifecycle;
     size_t slot;
 
+    memset(&step_lifecycle, 0, sizeof(step_lifecycle));
     configure_slot_boundary_witness(&stepped, &step_player);
     whole = stepped;
     whole_player = step_player;
     reset_events(&step_events);
     reset_events(&whole_events);
-    CHECK(native_arcade_swallow_coherence_valid(&stepped, &step_player, 1),
+    CHECK(native_arcade_swallow_coherence_valid(
+              &stepped, &step_player, &step_lifecycle, 1),
           "slot boundary: initial stable pair");
     CHECK(native_arcade_slinky_body_slot(&stepped, 0, &step_player, 1,
                                          &step_events),
@@ -3982,7 +4170,8 @@ static void test_slinky_per_slot_boundary(void)
           "slot boundary: exact reset/reset/respawn marker");
     CHECK(((uint32_t)stepped.slinkies[1].x >> 16) == 23u,
           "slot boundary: later slot is still inside strict 0x180 radius");
-    CHECK(!native_arcade_swallow_coherence_valid(&stepped, &step_player, 1),
+    CHECK(!native_arcade_swallow_coherence_valid(
+              &stepped, &step_player, &step_lifecycle, 1),
           "slot boundary: release micro-order is not publishable");
 
     for (slot = 1; slot < NATIVE_ARCADE_SLINKY_SLOTS; ++slot) {
@@ -4463,6 +4652,7 @@ int main(void)
     test_box_table_golden();
     test_slinky_ties();
     test_swallow_stable_coherence();
+    test_interrupted_swallow_coherence();
     test_slinky_per_slot_boundary();
     test_slinky_slot_monolithic_equivalence();
     test_steelie_order_and_links();

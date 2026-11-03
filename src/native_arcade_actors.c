@@ -1,5 +1,7 @@
 #include "native_arcade_actors.h"
 
+#include "native_arcade_player_lifecycle.h"
+
 #include "arcade_physics.h"
 
 #include <limits.h>
@@ -359,6 +361,8 @@ enum {
     STEELIE_SLOW_METRIC = 0x40,
     STEELIE_HIT_TIMER = 150,
     STEELIE_HIT_COUNTER = 20,
+    MARBLE_SHATTER_FRAMES = 32,
+    MARBLE_SHATTER_RATE = 2,
     STEELIE_SHATTER_FRAMES = 32,
     STEELIE_SHATTER_SOUND_FRAME = 9,
     SOUND_STEELIE_CONTACT = 0x32,
@@ -608,6 +612,46 @@ static bool players_usable(const NativeArcadeBody *players, size_t player_count)
     return true;
 }
 
+static bool coherence_players_usable(
+    const NativeArcadeBody *players,
+    const NativeArcadePlayerLifecycle *lifecycles,
+    size_t player_count)
+{
+    return players_usable(players, player_count) &&
+           (player_count == 0 || lifecycles != NULL);
+}
+
+static bool bool_representation_valid(const bool *value)
+{
+    bool false_value = false;
+    bool true_value = true;
+    unsigned char bytes[sizeof(bool)];
+    unsigned char false_bytes[sizeof(bool)];
+    unsigned char true_bytes[sizeof(bool)];
+
+    memcpy(bytes, value, sizeof(bytes));
+    memcpy(false_bytes, &false_value, sizeof(false_bytes));
+    memcpy(true_bytes, &true_value, sizeof(true_bytes));
+    return memcmp(bytes, false_bytes, sizeof(bytes)) == 0 ||
+           memcmp(bytes, true_bytes, sizeof(bytes)) == 0;
+}
+
+static bool interrupted_swallow_shatter_valid(
+    const NativeArcadeBody *player,
+    const NativeArcadePlayerLifecycle *lifecycle)
+{
+    return player->active == NATIVE_ARCADE_BODY_LIVE &&
+           player->state == NATIVE_ARCADE_MARBLE_SHATTERING &&
+           player->velocity_x == 0 && player->velocity_y == 0 &&
+           player->counter_56 == 2 &&
+           lifecycle->animation == NATIVE_ARCADE_PLAYER_ANIMATION_SHATTER &&
+           lifecycle->animation_cursor < MARBLE_SHATTER_FRAMES &&
+           lifecycle->animation_tick < MARBLE_SHATTER_RATE &&
+           lifecycle->animation_rate == MARBLE_SHATTER_RATE &&
+           bool_representation_valid(&lifecycle->recovery_active) &&
+           !lifecycle->recovery_active;
+}
+
 static bool actor_events_usable(const NativeArcadeActorEvents *events)
 {
     return events == NULL ||
@@ -618,13 +662,16 @@ static bool actor_events_usable(const NativeArcadeActorEvents *events)
 bool native_arcade_swallow_coherence_valid(
     const NativeArcadeActors *actors,
     const NativeArcadeBody *players,
+    const NativeArcadePlayerLifecycle *lifecycles,
     size_t player_count)
 {
     bool owned[NATIVE_ARCADE_PLAYER_SLOTS] = {false, false};
+    bool lunged[NATIVE_ARCADE_PLAYER_SLOTS] = {false, false};
     size_t slot;
     size_t player;
 
-    if (!actors_usable(actors) || !players_usable(players, player_count)) {
+    if (!actors_usable(actors) ||
+        !coherence_players_usable(players, lifecycles, player_count)) {
         return false;
     }
     for (player = 0; player < player_count; ++player) {
@@ -660,22 +707,26 @@ bool native_arcade_swallow_coherence_valid(
             }
             target = (size_t)slinky->target;
             if (owned[target] ||
-                players[target].active != NATIVE_ARCADE_BODY_LIVE ||
-                players[target].state != NATIVE_ARCADE_MARBLE_SWALLOWED) {
+                (players[target].state != NATIVE_ARCADE_MARBLE_SWALLOWED &&
+                 !interrupted_swallow_shatter_valid(
+                     &players[target], &lifecycles[target])) ||
+                (players[target].state == NATIVE_ARCADE_MARBLE_SWALLOWED &&
+                 players[target].active != NATIVE_ARCADE_BODY_LIVE)) {
                 return false;
             }
             owned[target] = true;
         } else if (slinky->state == NATIVE_ARCADE_SLINKY_LUNGE &&
                    slinky->target >= 0 &&
-                   (size_t)slinky->target < player_count &&
-                   players[slinky->target].state ==
-                       NATIVE_ARCADE_MARBLE_SWALLOWED) {
-            return false;
+                   (size_t)slinky->target < player_count) {
+            lunged[slinky->target] = true;
         }
     }
     for (player = 0; player < player_count; ++player) {
-        if ((players[player].state == NATIVE_ARCADE_MARBLE_SWALLOWED) !=
-            owned[player]) {
+        bool swallowed =
+            players[player].state == NATIVE_ARCADE_MARBLE_SWALLOWED;
+
+        if ((swallowed && !owned[player]) ||
+            (owned[player] && lunged[player])) {
             return false;
         }
     }

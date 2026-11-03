@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct NativeArcadePlayerLifecycle;
+
 /*
  * Integer model of the two arcade actor pools on Practice and Beginner.
  *
@@ -254,15 +256,19 @@ bool native_arcade_actors_valid(const NativeArcadeActors *actors);
  * actor-only boundary cannot inspect players or Slinky targets.
  *
  * Practice permits no swallowed player.  On Beginner every live state-7
- * player has exactly one active state-5 owner and vice versa.  The owner must
- * carry the canonical SWALLOW animation, direction and rate.  Stale targets
- * outside LUNGE/SWALLOW remain opaque, as in the arcade.  The two short
- * capture/release micro-orders are intentionally invalid here: callers may
- * create them only inside an unpublished working transaction.
+ * player has exactly one active state-5 owner and vice versa.  A state-2
+ * player interrupted by a later player or Steelie may retain that same owner,
+ * but only with the exact shatter body and lifecycle written by FUN_25BAE.
+ * The owner must carry the canonical SWALLOW animation, direction and rate,
+ * and no LUNGE may compete for either kind of owned target.  Stale targets
+ * outside LUNGE/SWALLOW remain opaque, as in the arcade.  The short capture
+ * and release micro-orders are intentionally invalid here: callers may create
+ * them only inside an unpublished working transaction.
  */
 bool native_arcade_swallow_coherence_valid(
     const NativeArcadeActors *actors,
     const NativeArcadeBody *players,
+    const struct NativeArcadePlayerLifecycle *lifecycles,
     size_t player_count);
 
 /* True when the compiled tables refer only to their own entries. */

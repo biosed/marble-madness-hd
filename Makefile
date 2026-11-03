@@ -253,7 +253,8 @@ $(BUILD)/native_arcade_progress.o: src/native_arcade_progress.c \
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/native_arcade_actors.o: src/native_arcade_actors.c \
-		src/native_arcade_actors.h src/arcade_physics.h | $(BUILD)
+		src/native_arcade_actors.h src/native_arcade_player_lifecycle.h \
+		src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/native_arcade_presentation.o: src/native_arcade_presentation.c \
@@ -479,7 +480,8 @@ $(BUILD)/native_arcade_progress_test.o: tests/native_arcade_progress_test.c \
 	$(CC) $(CPPFLAGS) -Itests $(CFLAGS) -c $< -o $@
 
 $(BUILD)/native_arcade_actors_test.o: tests/native_arcade_actors_test.c \
-		src/native_arcade_actors.h src/arcade_physics.h | $(BUILD)
+		src/native_arcade_actors.h src/native_arcade_player_lifecycle.h \
+		src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/native_arcade_presentation_test.o: \
