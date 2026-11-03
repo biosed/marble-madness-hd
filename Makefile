@@ -67,6 +67,9 @@ NATIVE_ARCADE_PRESENTATION_TEST_OBJECTS := \
 	$(BUILD)/native_arcade_presentation_test.o \
 	$(BUILD)/native_arcade_presentation.o \
 	$(BUILD)/native_arcade_actors.o $(BUILD)/arcade_physics.o
+NATIVE_ARCADE_EVENT_JOURNAL_TEST_OBJECTS := \
+	$(BUILD)/native_arcade_event_journal_test.o \
+	$(BUILD)/native_arcade_event_journal.o
 NATIVE_ARCADE_DISPATCH_TEST_OBJECTS := $(BUILD)/native_arcade_dispatch_test.o \
 	$(BUILD)/native_arcade_dispatch.o $(BUILD)/native_arcade_actors.o \
 	$(BUILD)/arcade_physics.o
@@ -187,6 +190,13 @@ $(BUILD)/native_arcade_actors.o: src/native_arcade_actors.c \
 
 $(BUILD)/native_arcade_presentation.o: src/native_arcade_presentation.c \
 		src/native_arcade_presentation.h src/native_arcade_actors.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/native_arcade_event_journal.o: \
+		src/native_arcade_event_journal.c \
+		src/native_arcade_event_journal.h src/native_arcade_actors.h \
+		src/native_arcade_dispatch.h src/native_arcade_progress.h \
+		src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/native_arcade_dispatch.o: src/native_arcade_dispatch.c \
@@ -351,6 +361,13 @@ $(BUILD)/native_arcade_presentation_test.o: \
 		src/native_arcade_presentation.h src/native_arcade_actors.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/native_arcade_event_journal_test.o: \
+		tests/native_arcade_event_journal_test.c \
+		src/native_arcade_event_journal.h src/native_arcade_actors.h \
+		src/native_arcade_dispatch.h src/native_arcade_progress.h \
+		src/arcade_physics.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/native_arcade_dispatch_test.o: tests/native_arcade_dispatch_test.c \
 		src/native_arcade_dispatch.h src/native_arcade_actors.h \
 		src/arcade_physics.h | $(BUILD)
@@ -452,6 +469,10 @@ $(BUILD)/native-arcade-presentation-test: \
 		$(NATIVE_ARCADE_PRESENTATION_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
+$(BUILD)/native-arcade-event-journal-test: \
+		$(NATIVE_ARCADE_EVENT_JOURNAL_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -o $@
+
 $(BUILD)/native-arcade-dispatch-test: $(NATIVE_ARCADE_DISPATCH_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
@@ -487,6 +508,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	$(BUILD)/native-course-dynamic-test $(BUILD)/arcade-physics-test \
 	$(BUILD)/native-arcade-stream-test $(BUILD)/native-arcade-actors-test \
 	$(BUILD)/native-arcade-presentation-test \
+	$(BUILD)/native-arcade-event-journal-test \
 	$(BUILD)/native-arcade-dispatch-test \
 	$(BUILD)/native-arcade-dispatch-tables-test \
 	$(BUILD)/native-arcade-transaction-contract-test \
@@ -530,6 +552,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/native-arcade-stream-test
 	./$(BUILD)/native-arcade-actors-test
 	./$(BUILD)/native-arcade-presentation-test
+	./$(BUILD)/native-arcade-event-journal-test
 	./$(BUILD)/native-arcade-dispatch-test
 	./$(BUILD)/native-arcade-dispatch-tables-test
 	./$(BUILD)/native-arcade-transaction-contract-test
@@ -542,6 +565,10 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/beginner-step-rule-test
 	./$(BUILD)/arcade-input-windup-test
 	./$(BUILD)/arcade-input-sdl-test
+
+.PHONY: native-arcade-event-journal-check
+native-arcade-event-journal-check: $(BUILD)/native-arcade-event-journal-test
+	./$(BUILD)/native-arcade-event-journal-test
 
 dist: CFLAGS := $(filter-out -Werror,$(CFLAGS))
 dist: dist-core

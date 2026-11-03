@@ -217,8 +217,10 @@ either full-setup row or resets the timeline.
 2. The production owner must implement the specified sticky actor-floor fault
    context (or replace the callback with a boolean/out-parameter API); a dummy
    height without an immediately checked fault is forbidden.
-3. A single raw-event union, chronological capacity proof and all-or-nothing
-   router must be implemented. The current 32-entry presentation sink is not it.
+3. The dormant raw-event union and checked chronological 710-entry capacity are
+   specified in `NATIVE_ARCADE_EVENT_JOURNAL.md`. It remains outside production.
+   The all-or-nothing multi-sink reservation/router is still missing; the
+   current 32-entry presentation sink is not it.
 4. The landed actor/player presentation owner must receive one coherent
    post-Slinky candidate and be reset or published in the same atomic commit as
    gameplay. Swallowed-player/Slinky-target coherence remains HOLD at that
