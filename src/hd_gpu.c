@@ -141,6 +141,8 @@ typedef struct HdGpuState {
     const NativeLevel *cached_level;
     const NativeCourseAsset *cached_course;
     uint64_t cached_course_hash;
+    HdGpuCourseMeshKey cached_course_key;
+    bool cached_course_key_valid;
     FinishGatePose cached_finish_pose;
     Vec3 cached_finish_level_goal;
     float cached_finish_level_goal_radius;
@@ -1276,6 +1278,7 @@ static bool course_cell_has_cardinal_edge(const NativeCourseCell *cell,
 
 static bool course_patch_cell_corners(const NativeCourseAsset *asset,
                                       const NativeCoursePatch *patch,
+                                      const NativeCourseCornerOverlay *overlay,
                                       uint32_t col, uint32_t row,
                                       Vec3 base_corners[4],
                                       Vec3 top_corners[4],
@@ -1363,6 +1366,42 @@ static bool course_patch_cell_corners(const NativeCourseAsset *asset,
         top_corners[i] = base_corners[i];
         top_corners[i].z += wall_h;
     }
+    if (overlay != NULL) {
+        uint16_t subindex;
+        bool found = false;
+        for (subindex = 0; subindex < 2; ++subindex) {
+            NativeCourseFace face;
+            int indices[3];
+            if ((cell->triangle_mask & (uint8_t)(1u << subindex)) == 0) {
+                continue;
+            }
+            if (!native_course_face_from_ref_with_overlay(
+                    asset, overlay,
+                    (NativeFaceRef){patch->id, cell_idx,
+                                    NATIVE_COURSE_FACE_TOP, subindex},
+                    &face)) {
+                return false;
+            }
+            if (cell->diagonal == 0) {
+                if (subindex == 0) {
+                    indices[0] = 0; indices[1] = 1; indices[2] = 3;
+                } else {
+                    indices[0] = 0; indices[1] = 3; indices[2] = 2;
+                }
+            } else if (subindex == 0) {
+                indices[0] = 0; indices[1] = 1; indices[2] = 2;
+            } else {
+                indices[0] = 1; indices[1] = 3; indices[2] = 2;
+            }
+            for (i = 0; i < 3; ++i) {
+                float top_z = native_course_q_to_float(face.vertices_q[i].z);
+                top_corners[indices[i]].z = top_z;
+                base_corners[indices[i]].z = top_z - wall_h;
+            }
+            found = true;
+        }
+        if (!found) return false;
+    }
     return true;
 }
 
@@ -1373,6 +1412,7 @@ static bool course_patch_cell_corners(const NativeCourseAsset *asset,
  */
 static Vec3 course_smooth_vertex_normal(const NativeCourseAsset *asset,
                                         const NativeCoursePatch *patch,
+                                        const NativeCourseCornerOverlay *overlay,
                                         Vec3 v_pos, Vec3 face_n)
 {
     float pitch;
@@ -1405,12 +1445,13 @@ static Vec3 course_smooth_vertex_normal(const NativeCourseAsset *asset,
                 row < 0 || row >= (int)patch->rows) {
                 continue;
             }
-            if (!course_patch_cell_corners(asset, patch, (uint32_t)col, (uint32_t)row,
+            if (!course_patch_cell_corners(asset, patch, overlay,
+                                           (uint32_t)col, (uint32_t)row,
                                            bc, tc, NULL, NULL) ||
-                native_course_effective_render_mask(
+                native_course_effective_render_mask_with_overlay(
                     asset, patch,
                     (uint32_t)row * (uint32_t)patch->columns +
-                        (uint32_t)col) == 0) {
+                        (uint32_t)col, overlay) == 0) {
                 continue;
             }
             dz_dx = ((tc[1].z - tc[0].z) + (tc[3].z - tc[2].z)) / (2.0f * pitch);
@@ -1439,7 +1480,8 @@ static Vec3 course_smooth_vertex_normal(const NativeCourseAsset *asset,
 
 static void mb_build_native_course_asset(MeshBuilder *mb,
                                          const NativeLevel *level,
-                                         const NativeCourseAsset *asset)
+                                         const NativeCourseAsset *asset,
+                                         const NativeCourseCornerOverlay *overlay)
 {
     NativeCourseFaceIterator it;
     NativeCourseFace face;
@@ -1447,7 +1489,7 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
 
     /* 1. Emit canonical Top, Underside, and Explicit Wall faces from the shared iterator */
     native_course_face_iterator_init(&it);
-    while (native_course_face_next(asset, &it, &face)) {
+    while (native_course_face_next_with_overlay(asset, overlay, &it, &face)) {
         const NativeCoursePatch *patch = course_find_patch_by_id(asset, face.ref.patch_id);
         const NativeCourseType *type = course_find_type_by_id(asset, face.type_id);
         Vec3 p0 = {
@@ -1472,13 +1514,14 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
 
         if ((face.ref.face_kind == NATIVE_COURSE_FACE_TOP ||
              face.ref.face_kind == NATIVE_COURSE_FACE_UNDERSIDE) &&
-            !native_course_face_is_visible(asset, face.ref)) {
+            !native_course_face_is_visible_with_overlay(
+                asset, overlay, face.ref)) {
             continue;
         }
         if (face.ref.face_kind == NATIVE_COURSE_FACE_TOP) {
-            Vec3 n0 = course_smooth_vertex_normal(asset, patch, p0, n);
-            Vec3 n1 = course_smooth_vertex_normal(asset, patch, p1, n);
-            Vec3 n2 = course_smooth_vertex_normal(asset, patch, p2, n);
+            Vec3 n0 = course_smooth_vertex_normal(asset, patch, overlay, p0, n);
+            Vec3 n1 = course_smooth_vertex_normal(asset, patch, overlay, p1, n);
+            Vec3 n2 = course_smooth_vertex_normal(asset, patch, overlay, p2, n);
             mb_add_smooth_tri(mb, p0, p1, p2, n0, n1, n2,
                               p0.x, p0.y, p1.x, p1.y, p2.x, p2.y,
                               r, g, b, mat);
@@ -1554,12 +1597,13 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                 uint8_t render_mask;
                 int dir;
 
-                if (!course_patch_cell_corners(asset, patch, col, row,
+                if (!course_patch_cell_corners(asset, patch, overlay, col, row,
                                                base_c, top_c, &cell, &type)) {
                     continue;
                 }
-                render_mask = native_course_effective_render_mask(
-                    asset, patch, row * (uint32_t)patch->columns + col);
+                render_mask = native_course_effective_render_mask_with_overlay(
+                    asset, patch, row * (uint32_t)patch->columns + col,
+                    overlay);
                 if (render_mask == 0) continue;
                 course_style_linear_rgb(type, patch, cell->region_id, &r, &g, &b, &mat);
                 is_wall_col = (type->flags & NATIVE_COURSE_TYPE_WALL_COLUMN) != 0 &&
@@ -1601,14 +1645,15 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                     }
                     if (ncol >= 0 && ncol < (int)patch->columns &&
                         nrow >= 0 && nrow < (int)patch->rows &&
-                        course_patch_cell_corners(asset, patch, (uint32_t)ncol, (uint32_t)nrow,
+                        course_patch_cell_corners(asset, patch, overlay,
+                                                  (uint32_t)ncol, (uint32_t)nrow,
                                                   n_base, n_top, &n_cell, &n_type) &&
                         course_cell_has_cardinal_edge(
                             n_cell,
-                            native_course_effective_render_mask(
+                            native_course_effective_render_mask_with_overlay(
                                 asset, patch,
                                 (uint32_t)nrow * (uint32_t)patch->columns +
-                                    (uint32_t)ncol),
+                                    (uint32_t)ncol, overlay),
                             opp[dir])) {
                         neighbor_shared = true;
                     }
@@ -1718,8 +1763,10 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
             mb_add_bumper_mesh_at_z(mb, &b_proxy, native_course_q_to_float(anchor->z_q));
         }
     }
-    for (i = 0; i < level->bumper_count; ++i) {
-        mb_add_bumper_mesh(mb, level, &level->bumpers[i]);
+    if (level != NULL) {
+        for (i = 0; i < level->bumper_count; ++i) {
+            mb_add_bumper_mesh(mb, level, &level->bumpers[i]);
+        }
     }
 }
 
@@ -1885,7 +1932,8 @@ static const NativeCourseAsset *get_demo_course_asset(void)
 /* --- 3D WipEout / Tron Finish Gate Arch & Goal Target Bullseye --- */
 
 static FinishGatePose compute_finish_gate_pose(const NativeLevel *level,
-                                               const NativeCourseAsset *course)
+                                               const NativeCourseAsset *course,
+                                               const NativeCourseCornerOverlay *overlay)
 {
     float gx = (level != NULL) ? level->goal.x : 22.0f;
     float gy = (level != NULL) ? level->goal.y : 8.5f;
@@ -1941,7 +1989,8 @@ static FinishGatePose compute_finish_gate_pose(const NativeLevel *level,
                     Vec3 base_c[4], top_c[4];
                     const NativeCourseCell *cell = NULL;
                     const NativeCourseType *type = NULL;
-                    if (!course_patch_cell_corners(course, p, col, row,
+                    if (!course_patch_cell_corners(course, p, overlay,
+                                                   col, row,
                                                    base_c, top_c, &cell, &type)) {
                         continue;
                     }
@@ -2073,6 +2122,99 @@ static bool finish_pose_level_inputs_match(const HdGpuState *st,
                                         level->goal.z) &&
            finish_pose_float_bits_equal(st->cached_finish_level_goal_radius,
                                         level->goal_radius);
+}
+
+static uint64_t mesh_probe_hash_u32(uint64_t hash, uint32_t value)
+{
+    int i;
+    for (i = 0; i < 4; ++i) {
+        hash ^= (uint8_t)(value >> (unsigned)(i * 8));
+        hash *= UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
+static uint64_t mesh_probe_hash_float(uint64_t hash, float value)
+{
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return mesh_probe_hash_u32(hash, bits);
+}
+
+static void mb_add_finish_gate_arch(MeshBuilder *mb,
+                                    const FinishGatePose *pose);
+
+bool hd_gpu_probe_course_mesh(const RenderView *view,
+                              HdGpuCourseMeshProbe *probe)
+{
+    const NativeLevel *level;
+    const NativeCourseAsset *course;
+    const NativeCourseCornerOverlay *overlay;
+    MeshBuilder mb;
+    FinishGatePose finish_pose;
+    uint64_t hash = UINT64_C(14695981039346656037);
+    uint64_t topology_hash = UINT64_C(14695981039346656037);
+    uint32_t i;
+
+    if (probe == NULL) return false;
+    memset(probe, 0, sizeof(*probe));
+    if (view == NULL || view->level == NULL ||
+        view->level->course == NULL) {
+        return false;
+    }
+    level = view->level;
+    course = level->course;
+    overlay = render_view_course_overlay(view, course, false);
+    mb.verts = malloc(MAX_COURSE_VERTS * sizeof(CourseVertex));
+    mb.indices = malloc(MAX_COURSE_INDICES * sizeof(uint32_t));
+    mb.vcount = 0;
+    mb.icount = 0;
+    if (mb.verts == NULL || mb.indices == NULL) {
+        free(mb.verts);
+        free(mb.indices);
+        return false;
+    }
+    mb_build_native_course_asset(&mb, level, course, overlay);
+    probe->terrain_vertex_count = mb.vcount;
+    probe->terrain_index_count = mb.icount;
+    if (mb.vcount >= 3) {
+        probe->first_terrain_triangle_z[0] = mb.verts[0].z;
+        probe->first_terrain_triangle_z[1] = mb.verts[1].z;
+        probe->first_terrain_triangle_z[2] = mb.verts[2].z;
+    }
+    finish_pose = compute_finish_gate_pose(level, course, overlay);
+    mb_add_finish_gate_arch(&mb, &finish_pose);
+
+    hash = mesh_probe_hash_u32(hash, mb.vcount);
+    hash = mesh_probe_hash_u32(hash, mb.icount);
+    topology_hash = mesh_probe_hash_u32(topology_hash, mb.vcount);
+    topology_hash = mesh_probe_hash_u32(topology_hash, mb.icount);
+    for (i = 0; i < mb.vcount; ++i) {
+        const CourseVertex *vertex = &mb.verts[i];
+        hash = mesh_probe_hash_float(hash, vertex->x);
+        hash = mesh_probe_hash_float(hash, vertex->y);
+        hash = mesh_probe_hash_float(hash, vertex->z);
+        hash = mesh_probe_hash_float(hash, vertex->nx);
+        hash = mesh_probe_hash_float(hash, vertex->ny);
+        hash = mesh_probe_hash_float(hash, vertex->nz);
+        hash = mesh_probe_hash_float(hash, vertex->u);
+        hash = mesh_probe_hash_float(hash, vertex->v);
+        hash = mesh_probe_hash_float(hash, vertex->r);
+        hash = mesh_probe_hash_float(hash, vertex->g);
+        hash = mesh_probe_hash_float(hash, vertex->b);
+        hash = mesh_probe_hash_float(hash, vertex->mat);
+    }
+    for (i = 0; i < mb.icount; ++i) {
+        hash = mesh_probe_hash_u32(hash, mb.indices[i]);
+        topology_hash = mesh_probe_hash_u32(topology_hash, mb.indices[i]);
+    }
+    probe->content_hash = hash;
+    probe->topology_hash = topology_hash;
+    probe->vertex_count = mb.vcount;
+    probe->index_count = mb.icount;
+    free(mb.verts);
+    free(mb.indices);
+    return true;
 }
 
 static Vec3 finish_local_pt(Vec3 origin, float dir_x, float dir_y,
@@ -2395,38 +2537,44 @@ static void mb_add_finish_gate_arch(MeshBuilder *mb, const FinishGatePose *pose)
     }
 }
 
-static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
+static bool rebuild_course_mesh(HdGpuState *st, const RenderView *view)
 {
     MeshBuilder mb;
+    const NativeLevel *level = view != NULL ? view->level : NULL;
     const NativeCourseAsset *course = (level != NULL) ? level->course : NULL;
+    const NativeCourseCornerOverlay *overlay = NULL;
+    HdGpuCourseMeshKey key = hd_gpu_course_mesh_key(view);
     FinishGatePose finish_pose;
-    uint64_t course_hash;
+    SDL_GPUBuffer *new_vb;
+    SDL_GPUBuffer *new_ib;
+    uint32_t new_shadow_index_count;
     size_t i;
 
     if (course == NULL && SDL_getenv("MARBLE_COURSE_DEMO") != NULL) {
         course = get_demo_course_asset();
+        key.course = course;
+        key.course_hash = course->content_hash != 0
+                              ? course->content_hash
+                              : native_course_content_hash(course);
+        key.overlay_identity = 0;
+        key.geometry_epoch = 0;
     }
-    course_hash = (course != NULL)
-                      ? (course->content_hash != 0 ? course->content_hash
-                                                   : native_course_content_hash(course))
-                      : 0;
+    /*
+     * Rebuild from the authoritative current snapshot only. This full-course
+     * rebuild is correctness plumbing; splitting immutable/dynamic submeshes
+     * remains a separate target-performance optimization.
+     */
+    if (course != NULL && level != NULL && level->course == course) {
+        overlay = render_view_course_overlay(view, course, false);
+    }
 
-    if (st->cached_level == level &&
-        st->cached_course == course &&
-        st->cached_course_hash == course_hash &&
+    if (st->cached_course_key_valid &&
+        hd_gpu_course_mesh_key_equal(st->cached_course_key, key) &&
         st->vb_course != NULL && st->ib_course != NULL) {
         return true;
     }
-    if (st->vb_course != NULL) {
-        SDL_ReleaseGPUBuffer(st->device, st->vb_course);
-        st->vb_course = NULL;
-    }
-    if (st->ib_course != NULL) {
-        SDL_ReleaseGPUBuffer(st->device, st->ib_course);
-        st->ib_course = NULL;
-    }
 
-    finish_pose = compute_finish_gate_pose(level, course);
+    finish_pose = compute_finish_gate_pose(level, course, overlay);
 
     mb.verts = malloc(MAX_COURSE_VERTS * sizeof(CourseVertex));
     mb.indices = malloc(MAX_COURSE_INDICES * sizeof(uint32_t));
@@ -2439,8 +2587,8 @@ static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
     }
 
     if (course != NULL) {
-        mb_build_native_course_asset(&mb, level, course);
-    } else {
+        mb_build_native_course_asset(&mb, level, course, overlay);
+    } else if (level != NULL) {
         /* 1. Subdivided 1.0 x 1.0 Rainbow Road / Tron Grid Decks, WipEout Chevrons, Rails & Hulls */
         for (i = 0; i < level->surface_count; ++i) {
             const CourseSurface *s = &level->surfaces[i];
@@ -2493,17 +2641,39 @@ static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
                             (level != NULL || course != NULL) ? &finish_pose : NULL);
 
     /* Record shadow caster index count before appending the enclosing Space Skybox */
-    st->shadow_index_count = mb.icount;
+    new_shadow_index_count = mb.icount;
     mb_add_space_skybox(&mb);
 
-    st->vb_course = upload_gpu_buffer(st->device, SDL_GPU_BUFFERUSAGE_VERTEX,
-                                      mb.verts, mb.vcount * (uint32_t)sizeof(CourseVertex));
-    st->ib_course = upload_gpu_buffer(st->device, SDL_GPU_BUFFERUSAGE_INDEX,
-                                      mb.indices, mb.icount * (uint32_t)sizeof(uint32_t));
+    new_vb = upload_gpu_buffer(st->device, SDL_GPU_BUFFERUSAGE_VERTEX,
+                               mb.verts,
+                               mb.vcount * (uint32_t)sizeof(CourseVertex));
+    new_ib = new_vb != NULL
+                 ? upload_gpu_buffer(st->device, SDL_GPU_BUFFERUSAGE_INDEX,
+                                     mb.indices,
+                                     mb.icount * (uint32_t)sizeof(uint32_t))
+                 : NULL;
+    if (new_vb == NULL || new_ib == NULL) {
+        if (new_vb != NULL) SDL_ReleaseGPUBuffer(st->device, new_vb);
+        if (new_ib != NULL) SDL_ReleaseGPUBuffer(st->device, new_ib);
+        free(mb.verts);
+        free(mb.indices);
+        return false;
+    }
+    if (st->vb_course != NULL) {
+        SDL_ReleaseGPUBuffer(st->device, st->vb_course);
+    }
+    if (st->ib_course != NULL) {
+        SDL_ReleaseGPUBuffer(st->device, st->ib_course);
+    }
+    st->vb_course = new_vb;
+    st->ib_course = new_ib;
+    st->shadow_index_count = new_shadow_index_count;
     st->course_index_count = mb.icount;
     st->cached_level = level;
     st->cached_course = course;
-    st->cached_course_hash = course_hash;
+    st->cached_course_hash = key.course_hash;
+    st->cached_course_key = key;
+    st->cached_course_key_valid = true;
     st->cached_finish_pose = finish_pose;
     if (level != NULL) {
         st->cached_finish_level_goal = level->goal;
@@ -2512,7 +2682,7 @@ static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
 
     free(mb.verts);
     free(mb.indices);
-    return st->vb_course != NULL && st->ib_course != NULL;
+    return true;
 }
 
 static bool build_marble_meshes(HdGpuState *st)
@@ -3309,7 +3479,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
     SDL_GPUCommandBuffer *cmd;
     size_t i;
 
-    if (!rebuild_course_mesh(st, view->level)) {
+    if (!rebuild_course_mesh(st, view)) {
         if (window_cmd != NULL) SDL_SubmitGPUCommandBuffer(window_cmd);
         return false;
     }
@@ -3321,8 +3491,8 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
      */
     if (st->cached_course == NULL ||
         !finish_pose_level_inputs_match(st, view->level)) {
-        st->cached_finish_pose = compute_finish_gate_pose(view->level,
-                                                          st->cached_course);
+        st->cached_finish_pose = compute_finish_gate_pose(
+            view->level, st->cached_course, NULL);
         if (view->level != NULL) {
             st->cached_finish_level_goal = view->level->goal;
             st->cached_finish_level_goal_radius = view->level->goal_radius;

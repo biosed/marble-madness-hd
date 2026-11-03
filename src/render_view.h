@@ -9,8 +9,9 @@
  * Read-only boundary from the deterministic simulation to rendering. The
  * renderer interpolates previous/current transforms and never mutates game
  * state. Event, hazard, and wave storage remain owned by NativeGame and are
- * valid until the next simulation update; callers must not cache these
- * borrowed pointers across updates or level changes.
+ * valid until the next simulation update. Course overlay contexts are also
+ * borrowed from NativeGame. Callers must not cache any borrowed pointer or
+ * overlay view across updates or level changes.
  */
 typedef struct RenderView {
     const NativeLevel *level;
@@ -52,6 +53,23 @@ typedef struct RenderView {
     const NativeWaveRampState *wave_ramps;
     size_t wave_ramp_count;
 
+    /*
+     * Optional fail-closed views over mutable course geometry. Identity and
+     * generation are the semantic sidecar identity / change-only geometry
+     * epoch, never a pointer or owner-publication counter. The immutable asset
+     * tuple lets the renderer reject a stale view after a level transition.
+     * The current view is authoritative for mesh generation. Previous is
+     * published for timing/future work, not alpha-lerped: visibility and
+     * topology may change between snapshots.
+     */
+    NativeCourseCornerOverlay course_overlay_current;
+    NativeCourseCornerOverlay course_overlay_previous;
+    uint64_t course_overlay_asset_hash;
+    uint32_t course_overlay_course_id;
+    uint16_t course_overlay_version_major;
+    uint16_t course_overlay_version_minor;
+    bool course_overlays_valid;
+
     bool steelie_active;
     bool steelie_chasing;
     bool steelie_grounded;
@@ -72,9 +90,38 @@ typedef struct RenderView {
     size_t event_count;
 } RenderView;
 
+static inline const NativeCourseCornerOverlay *render_view_course_overlay(
+    const RenderView *view, const NativeCourseAsset *course,
+    bool previous)
+{
+    const NativeCourseCornerOverlay *current;
+    const NativeCourseCornerOverlay *prior;
+    if (view == NULL || view->level == NULL || course == NULL ||
+        view->level->course != course || !view->course_overlays_valid ||
+        view->course_overlay_asset_hash != course->content_hash ||
+        view->course_overlay_course_id != course->course_id ||
+        view->course_overlay_version_major != course->version_major ||
+        view->course_overlay_version_minor != course->version_minor) {
+        return NULL;
+    }
+    current = &view->course_overlay_current;
+    prior = &view->course_overlay_previous;
+    if (current->context == NULL || current->lookup == NULL ||
+        current->identity == 0 || prior->context == NULL ||
+        prior->context != current->context || prior->lookup == NULL ||
+        prior->identity != current->identity) {
+        return NULL;
+    }
+    return previous ? prior : current;
+}
+
 static inline RenderView native_game_render_view(const NativeGame *game,
                                                  float interpolation_alpha)
 {
+    const NativeCourseDynamicRuntime *runtime = &game->course_dynamic;
+    const NativeCourseDynamicSidecar *sidecar = runtime->sidecar;
+    const NativeCourseAsset *course =
+        game->level != NULL ? game->level->course : NULL;
     RenderView view = {
         .level = game->level,
         .mode = game->mode,
@@ -127,6 +174,26 @@ static inline RenderView native_game_render_view(const NativeGame *game,
         .events = game->events,
         .event_count = game->event_count,
     };
+    if (course != NULL && sidecar != NULL &&
+        runtime->sidecar_identity != 0 &&
+        runtime->sidecar_identity == sidecar->identity &&
+        sidecar->asset_content_hash == course->content_hash &&
+        sidecar->course_id == course->course_id &&
+        sidecar->asset_version_major == course->version_major &&
+        sidecar->asset_version_minor == course->version_minor &&
+        runtime->owner_count == sidecar->program_count) {
+        view.course_overlay_current =
+            native_course_dynamic_overlay_current(runtime);
+        view.course_overlay_previous =
+            native_course_dynamic_overlay_previous(runtime);
+        view.course_overlay_asset_hash = sidecar->asset_content_hash;
+        view.course_overlay_course_id = sidecar->course_id;
+        view.course_overlay_version_major = sidecar->asset_version_major;
+        view.course_overlay_version_minor = sidecar->asset_version_minor;
+        view.course_overlays_valid =
+            view.course_overlay_current.identity == sidecar->identity &&
+            view.course_overlay_previous.identity == sidecar->identity;
+    }
     if (view.interpolation_alpha < 0) view.interpolation_alpha = 0;
     if (view.interpolation_alpha > 1) view.interpolation_alpha = 1;
     return view;

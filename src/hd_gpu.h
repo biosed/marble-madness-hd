@@ -5,12 +5,91 @@
 
 #include <SDL3/SDL.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
 
 typedef enum HdPreset {
     HD_PRESET_LOW = 0,     /* Stock 24-CU BC-250 fallback (720p internal, 1024 shadow) */
     HD_PRESET_DEFAULT = 1, /* Unlocked BC-250 target (1080p internal, 2048 shadow, native HUD) */
     HD_PRESET_HIGH = 2,    /* Native resolution internal, 2048 shadow */
 } HdPreset;
+
+/*
+ * Scalar-only course mesh cache identity. Overlay contexts are borrowed and
+ * must never be cached; only their semantic identity/current geometry epoch
+ * survive beyond the synchronous rebuild call.
+ */
+typedef struct HdGpuCourseMeshKey {
+    const NativeLevel *level;
+    const NativeCourseAsset *course;
+    uint64_t course_hash;
+    uint64_t overlay_identity;
+    uint64_t geometry_epoch;
+    uint32_t goal_x_bits;
+    uint32_t goal_y_bits;
+    uint32_t goal_z_bits;
+    uint32_t goal_radius_bits;
+} HdGpuCourseMeshKey;
+
+typedef struct HdGpuCourseMeshProbe {
+    uint64_t content_hash;
+    uint64_t topology_hash;
+    uint32_t vertex_count;
+    uint32_t index_count;
+    uint32_t terrain_vertex_count;
+    uint32_t terrain_index_count;
+    float first_terrain_triangle_z[3];
+} HdGpuCourseMeshProbe;
+
+static inline uint32_t hd_gpu_float_bits(float value)
+{
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+static inline HdGpuCourseMeshKey hd_gpu_course_mesh_key(
+    const RenderView *view)
+{
+    HdGpuCourseMeshKey key = {0};
+    const NativeCourseCornerOverlay *overlay;
+    if (view == NULL) return key;
+    key.level = view->level;
+    if (view->level != NULL) {
+        key.course = view->level->course;
+        key.goal_x_bits = hd_gpu_float_bits(view->level->goal.x);
+        key.goal_y_bits = hd_gpu_float_bits(view->level->goal.y);
+        key.goal_z_bits = hd_gpu_float_bits(view->level->goal.z);
+        key.goal_radius_bits = hd_gpu_float_bits(view->level->goal_radius);
+    }
+    if (key.course == NULL) return key;
+    key.course_hash = key.course->content_hash != 0
+                          ? key.course->content_hash
+                          : native_course_content_hash(key.course);
+    overlay = render_view_course_overlay(view, key.course, false);
+    if (overlay != NULL) {
+        key.overlay_identity = overlay->identity;
+        key.geometry_epoch = overlay->generation;
+    }
+    return key;
+}
+
+static inline bool hd_gpu_course_mesh_key_equal(HdGpuCourseMeshKey left,
+                                                 HdGpuCourseMeshKey right)
+{
+    return left.level == right.level && left.course == right.course &&
+           left.course_hash == right.course_hash &&
+           left.overlay_identity == right.overlay_identity &&
+           left.geometry_epoch == right.geometry_epoch &&
+           left.goal_x_bits == right.goal_x_bits &&
+           left.goal_y_bits == right.goal_y_bits &&
+           left.goal_z_bits == right.goal_z_bits &&
+           left.goal_radius_bits == right.goal_radius_bits;
+}
+
+/* CPU-only deterministic diagnostic; performs no SDL/GPU operation. */
+bool hd_gpu_probe_course_mesh(const RenderView *view,
+                              HdGpuCourseMeshProbe *probe);
 
 /*
  * Configure HDR10 ST2084 (PQ + BT.2020) output parameters.

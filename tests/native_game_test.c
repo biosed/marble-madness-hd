@@ -1,4 +1,5 @@
 #include "levels.h"
+#include "hd_gpu.h"
 #include "native_course.h"
 #include "native_game.h"
 #include "render_view.h"
@@ -2187,6 +2188,102 @@ static bool bind_overlay_course(NativeGame *game)
                &overlay_course_sidecar, input);
 }
 
+static void test_render_view_course_overlay_contract(void)
+{
+    NativeGame game;
+    NativeLevel local_level;
+    NativeCourseAsset copied_asset;
+    RenderView view;
+    RenderView changed;
+    HdGpuCourseMeshKey base_key;
+    HdGpuCourseMeshKey key;
+
+    puts("RenderView course overlay and renderer cache contract");
+    overlay_course_asset.content_hash = 0;
+    overlay_course_asset.content_hash =
+        native_course_content_hash(&overlay_course_asset);
+    native_game_init(&game, &overlay_course_level);
+    native_game_start(&game);
+    CHECK(bind_overlay_course(&game),
+          "renderer contract binds the exact synthetic sidecar");
+    game.course_dynamic.previous_geometry_epoch = 3;
+    game.course_dynamic.geometry_epoch = 4;
+    view = native_game_render_view(&game, 0.5f);
+    CHECK(view.course_overlays_valid &&
+              view.course_overlay_current.identity ==
+                  overlay_course_sidecar.identity &&
+              view.course_overlay_current.generation == 4 &&
+              view.course_overlay_previous.generation == 3 &&
+              render_view_course_overlay(
+                  &view, &overlay_course_asset, false) != NULL,
+          "RenderView publishes borrowed semantic current/previous views");
+    base_key = hd_gpu_course_mesh_key(&view);
+    CHECK(base_key.overlay_identity == overlay_course_sidecar.identity &&
+              base_key.geometry_epoch == 4,
+          "renderer key uses sidecar identity and current geometry epoch");
+
+    game.course_dynamic.generation++;
+    view = native_game_render_view(&game, 0.5f);
+    key = hd_gpu_course_mesh_key(&view);
+    CHECK(hd_gpu_course_mesh_key_equal(base_key, key),
+          "owner publication without geometry change preserves the mesh key");
+    game.course_dynamic.previous_geometry_epoch++;
+    view = native_game_render_view(&game, 0.5f);
+    key = hd_gpu_course_mesh_key(&view);
+    CHECK(hd_gpu_course_mesh_key_equal(base_key, key),
+          "previous geometry epoch does not invalidate authoritative current mesh");
+    game.course_dynamic.geometry_epoch++;
+    view = native_game_render_view(&game, 0.5f);
+    key = hd_gpu_course_mesh_key(&view);
+    CHECK(!hd_gpu_course_mesh_key_equal(base_key, key) &&
+              key.geometry_epoch == 5,
+          "current geometry epoch invalidates the renderer mesh key");
+
+    local_level = overlay_course_level;
+    game.level = &local_level;
+    view = native_game_render_view(&game, 0.5f);
+    base_key = hd_gpu_course_mesh_key(&view);
+    local_level.goal.x = nextafterf(local_level.goal.x, INFINITY);
+    changed = native_game_render_view(&game, 0.5f);
+    key = hd_gpu_course_mesh_key(&changed);
+    CHECK(!hd_gpu_course_mesh_key_equal(base_key, key),
+          "bitwise finish-goal input change invalidates its baked mesh");
+
+    copied_asset = overlay_course_asset;
+    CHECK(render_view_course_overlay(&view, &copied_asset, false) == NULL,
+          "same-identity asset at another address cannot borrow the overlay");
+    changed = view;
+    changed.course_overlay_previous.context = &changed;
+    CHECK(render_view_course_overlay(
+              &changed, &overlay_course_asset, false) == NULL &&
+              hd_gpu_course_mesh_key(&changed).overlay_identity == 0,
+          "mismatched borrowed contexts fail closed to immutable geometry");
+    changed = view;
+    changed.course_overlay_asset_hash ^= UINT64_C(1);
+    CHECK(render_view_course_overlay(
+              &changed, &overlay_course_asset, false) == NULL &&
+              hd_gpu_course_mesh_key(&changed).overlay_identity == 0,
+          "asset content mismatch fails closed to immutable renderer key");
+    changed = view;
+    changed.course_overlay_version_minor++;
+    CHECK(render_view_course_overlay(
+              &changed, &overlay_course_asset, false) == NULL &&
+              hd_gpu_course_mesh_key(&changed).overlay_identity == 0,
+          "asset version mismatch fails closed to immutable renderer key");
+    game.course_dynamic.owner_count++;
+    changed = native_game_render_view(&game, 0.5f);
+    CHECK(!changed.course_overlays_valid &&
+              hd_gpu_course_mesh_key(&changed).overlay_identity == 0,
+          "owner-count mismatch is rejected before RenderView publication");
+    game.course_dynamic.owner_count--;
+    game.course_dynamic.sidecar_identity ^= UINT64_C(1);
+    changed = native_game_render_view(&game, 0.5f);
+    CHECK(!changed.course_overlays_valid &&
+              hd_gpu_course_mesh_key(&changed).overlay_identity == 0 &&
+              hd_gpu_course_mesh_key(&changed).geometry_epoch == 0,
+          "runtime token mismatch publishes an immutable renderer key");
+}
+
 static void place_on_overlay_cell(NativeGame *game)
 {
     game->marble_position = (Vec3){5.0f, 2.0f, 1.72f};
@@ -2471,6 +2568,7 @@ int main(void)
     test_popup_bumper();
     test_wave_ramp();
     test_course_v1_gameplay_support();
+    test_render_view_course_overlay_contract();
     test_course_dynamic_overlay_consumers();
     if (failures != 0) {
         fprintf(stderr, "%d native game test(s) failed\n", failures);
