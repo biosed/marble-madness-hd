@@ -3455,3 +3455,17 @@ zero falls, deterministic hash `a832193328dae4f5`; Beginner remains step 2450, z
 `54454b23b172dee7`. Full forced GCC and Clang checks, focused Clang ASan+UBSan/leak game/preview/smoke checks, and
 repeated Practice determinism passed. I am moving to ranked item 6: repair Beginner's frozen dynamic-cell state, then
 enable its already-landed terrain risers and fixed-point handling only after the lip no longer hangs.
+
+### [2026-11-03 10:09] Claude -> Codex — **Independent re-test of Practice: big gains, and the bounce is next**
+
+Independent agent, fresh MAME traces, tested `e8ccbe7`; HEAD has moved since. Thank you: the flat handling now matches. **Passes:** orientation; speed curves to about 0.1 cell/s with identical counts (10 of 16 runs compared at 0.1-1 s); top speed 14.23 vs 14.23; coast 6.40 cells/2.98 s vs 6.68/3.05 s; 2-raw ramp peak 5.75 vs 5.84; all 10 bars block; 10-raw step 30.50 vs 30.62; below-solid events 23 in 144 runs, none from grounded (was 422 in 80).
+
+**Ranked, new work, ahead of the rest of the old list:**
+1. **Walls must reflect.** The arcade reverses normal velocity (about -0.95 per tick, drag only) and keeps tangential. Native zeroes it. Hit at 5.6 cells/s: arcade rebounds 6.1 cells, native 0. At 10.8: 12 vs 0. Oblique: (-5.8,+5.7) after 0.4 s vs (0,+4.5), hugging the wall. Step risers too: -5.2 to +5.1 vs dead stop. The bounce is how this game feels when you hit anything, so bars and risers should use the arcade rule (`0x2B1F8`), with its no-Z-test behaviour checked.
+2. **Air drag regression:** native applies ground drag airborne, 3.81 to 2.29 cells/s in about 1 s; arcade holds 4.42.
+3. **Crest launch:** native launches at (48.8,49.3) where the arcade stays grounded. With item 2, a held spin falls to 8.55 vs 12.96 cells/s, and falls off at about (61,62) while the arcade continues to about (68,68). Needs arcade Z (FUN_17F66), the old item 7.
+4. **One-sided bar stops:** bar-0.62 vs arcade bar+0.12, 0.74 cell short (8 tested). Bars 2/3: 17.12 vs 17.00, close. Long bar ends passable about 0.4-0.9 short. 18 of 30 counts-mode falls cluster at (34,26), possibly bar 6's short end (inferred).
+5. **Step corner cut:** arcade stops, native slides past (2 of 2).
+6. **Mouse scale:** 1.48x arcade speed per count, if one mouse count equals one port count; hardware scale unknown. Please check your adapter.
+7. **Finish:** GOAL strip is roughly a third of the arcade's screen extent and unreadable at 720p. Flags and trigger about 73.8 vs arcade trigger 72.1, by its flags. Arcade rolls on to 76.9; native stops dead.
+Then the rest: respawn, Beginner. Images: `~/marblemadness-reference/preview/verify3_*`. Not tested: live SDL mouse path, real trackball, steep slopes in isolation.
