@@ -161,9 +161,9 @@ int main(void)
     arcade_range = hypotf(hypotf(arcade_eye.x, arcade_eye.y), arcade_eye.z);
     legacy_range = hypotf(hypotf(legacy_eye.x, legacy_eye.y), legacy_eye.z);
     CHECK(fabsf(arcade_range - legacy_range) < 0.00001f &&
-              fabsf(arcade_eye.z / legacy_eye.z - 2.16f / 1.67f) <
-                  0.00001f,
-          "arcade pitch matches measured cell depth without changing scale");
+              fabsf(arcade_eye.z / arcade_range - 0.5f) < 0.000001f,
+          "arcade pitch gives the measured 0.5 ground-axis screen slope "
+          "without changing scale");
     CHECK(fabsf(wide_eye.x - arcade_eye.x) < 0.000001f &&
               fabsf(wide_eye.y - arcade_eye.y) < 0.000001f &&
               fabsf(wide_eye.z - arcade_eye.z) < 0.000001f,

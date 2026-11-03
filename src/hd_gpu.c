@@ -4249,12 +4249,12 @@ Vec3 hd_gpu_camera_eye_offset(HdCameraProfile profile, float scale)
 {
     /*
      * Keep the 57.046-world-unit reference range (and therefore marble size)
-     * while raising arcade floor-depth projection from the measured native
-     * 1.67% per source cell to the arcade's 2.16%. Wide is the same direction
-     * with its distance scale; legacy preserves the historical look target.
+     * while matching the arcade projection sx=-8x+8y, sy=4x+4y-z: a ground
+     * axis therefore has screen slope 0.5 at a 30-degree eye elevation.
+     * Wide keeps this direction; legacy preserves its historical look target.
      */
     const Vec3 legacy = {31.0f, 31.0f, 36.5f};
-    const Vec3 arcade = {22.644044f, 22.644044f, 47.209581f};
+    const Vec3 arcade = {34.933419f, 34.933419f, 28.523017f};
     Vec3 offset;
     if (!isfinite(scale) || scale <= 0.0f) scale = 1.0f;
     if (profile < HD_CAMERA_ARCADE || profile > HD_CAMERA_LEGACY) {
