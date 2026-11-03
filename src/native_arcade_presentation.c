@@ -269,7 +269,9 @@ static bool body_entity_valid(
     NativeArcadePresentationMode expected;
     NativeArcadeBody body = {0};
     if (entity->present == 0) return entity_zero_except_identity(entity);
-    if (entity->active == 0 || entity->animation != 0 ||
+    if (entity->active == 0 ||
+        entity->support > NATIVE_ARCADE_SUPPORT_AIRBORNE ||
+        entity->animation != 0 ||
         entity->animation_frame != 0 || entity->frame_box.x != 0 ||
         entity->frame_box.y != 0 || entity->frame_box.width != 0 ||
         entity->frame_box.height != 0) {
@@ -288,7 +290,6 @@ static bool body_entity_valid(
     if (kind == NATIVE_ARCADE_PRESENTATION_PLAYER) {
         return entity->source == entity->render_identity.slot &&
                entity->active <= NATIVE_ARCADE_BODY_STATE_3 &&
-               entity->support <= NATIVE_ARCADE_SUPPORT_AIRBORNE &&
                entity->shatter_tick == 0 &&
                entity->shatter_frame == 0;
     }

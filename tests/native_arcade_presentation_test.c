@@ -403,6 +403,11 @@ static void test_identity_and_validation(void)
     CHECK(!native_arcade_presentation_snapshot_valid(&invalid),
           "bad Steelie source rejected");
     invalid = snapshot;
+    invalid.entities[STEELIE_1].support = UINT8_MAX;
+    reseal(&invalid);
+    CHECK(!native_arcade_presentation_snapshot_valid(&invalid),
+          "unknown caller-owned Steelie support value rejected");
+    invalid = snapshot;
     invalid.entities[PLAYER_0].active = 4;
     reseal(&invalid);
     CHECK(!native_arcade_presentation_snapshot_valid(&invalid),
@@ -485,6 +490,10 @@ static void test_capture_failures_are_atomic(void)
     CHECK(fixture(&actors, players, &timers), "reset atomic fixture");
     CHECK(native_arcade_actors_stream(&actors, -1, 0, NULL),
           "atomic Steelie spawn");
+    actors.steelies[1].body.support = UINT8_MAX;
+    CHECK_CAPTURE_FAIL(capture(players, 1, &actors, &timers, &output),
+                       "unknown Steelie support value");
+    actors.steelies[1].body.support = NATIVE_ARCADE_SUPPORT_GROUNDED;
     actors.steelies[1].body.state = UINT8_C(0x7f);
     CHECK_CAPTURE_FAIL(capture(players, 1, &actors, &timers, &output),
                        "invalid Steelie state");
