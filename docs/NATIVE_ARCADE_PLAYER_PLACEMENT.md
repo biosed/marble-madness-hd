@@ -3,75 +3,105 @@
 Status: dormant exact value owner. It is absent from `NATIVE_OBJECTS`; no live
 gameplay, renderer, sound sink or transaction calls it.
 
-`native_arcade_player_placement` composes the reviewed respawn selector,
-canonical occupancy snapshot, progress layer owner, current-overlay floor query
-and player lifecycle sidecar. Both public operations are copy-then-commit. A bad
-descriptor, stale overlay, unresolved ordinary target floor, malformed state or
-bad occupancy changes neither an input value nor the result object.
+`native_arcade_player_placement` composes the reviewed runtime binding,
+respawn selector, canonical occupancy snapshot, progress owner, current-overlay
+floor query and player lifecycle sidecar. There is deliberately no one-shot
+placement API: every placement crosses a checked prepare/finalize seam at the
+exact `FUN_13966` layer-side-effect position.
+
+## One bound race authority
+
+Preparation accepts a course and `NativeArcadeRuntime`, not an independently
+supplied respawn table. It calls `native_arcade_runtime_validate()` with required
+`DYNAMIC | RESPAWN`, derives the table only from
+`runtime->tables->respawn`, and requires a non-NULL current overlay whose
+identity is the runtime's dynamic identity and whose validator proves the same
+course. This proves the canonical course/runtime/dynamic/table pair and rejects
+Practice/Beginner cross-wires, mutated-and-resealed descriptors, malformed
+courses, previous/stale overlays and a NULL overlay on these dynamic runtimes.
+
+Normal selector results are checked against the bound table. Their record index
+must precede the sentinel and the record's cell-centre words, Q16 positions and
+layer must exactly equal the result. `NEAREST` and `FALLBACK` remain distinct
+selection sources. `TOTAL_FAILURE` is the one non-record result.
+
+The placement test also pins the verify12 `tp2` `uj_0_20` witness end to end.
+Its MAME pre-fall saved progress `(67,57,L3)` selects canonical Practice words
+`(532,460,L3)` and the current floor query produces biased Q16 Z
+`0x3fdc0000`, i.e. arcade `(66.5,57.5,-36)`. This proves the dormant
+runtime-bound plan reaches the authoritative target that the old live native
+path missed; it does not supply the enclosing transaction needed to hook that
+plan into live gameplay.
 
 ## Selector exhaustion is a value
 
-The respawn selector's total failure is not an infrastructure failure. The ROM
-preinitializes target X/Y to zero and layer to `0xFF`; after both searches are
+Total selection failure is not an infrastructure failure. The ROM
+preinitializes target X/Y to zero and layer to `0xFF`; after both scans are
 exhausted, mode 4 consumes those values normally. Its terrain-cache lookup at
 the origin takes the zero-fill path, so committed Z is zero independently of
-Practice/Beginner corners or dynamic words. The result retains source
+Practice/Beginner corners or dynamic words. The prepared target retains source
 `NATIVE_ARCADE_RESPAWN_TOTAL_FAILURE`, record `-1`, X/Y/Z zero and layer
-`0xFF`. It still emits the ordinary or special placement cue selected by raw
-counter `$57` and increments `$D2`.
+`0xFF`.
 
-This differs from a failed current-overlay floor query for an ordinary target.
-That is an infrastructure failure and rolls back. A non-NULL overlay must prove
-it is the asset-bound current snapshot even for the zero-fill result; `NULL` is
-only the intentionally immutable course path.
+The zero-fill consequence does not bypass infrastructure. Runtime, course and
+current-snapshot validation must succeed before the total-failure target is
+accepted, and finalization revalidates them before publication. This remains
+different from an unresolved ordinary target floor, which aborts preparation.
 
-## Exact mode-4 field order
+## Checked layer-side-effect seam
 
-The owner proves the following order and values:
+`native_arcade_player_place_mode4_prepare()` works entirely in a sealed pending
+plan. It leaves body, lifecycle, progress, placement state and any eventual
+result untouched while it performs the proved prefix:
 
-1. Select a target using the saved progress quartet and fresh fixed-slot
+1. Select and table-check the target from saved progress and fixed-slot
    occupancy.
-2. Prove its current floor before changing either live layer byte.
-3. Commit target X/Y/Z and then the selected live layer to both body and
-   progress.
-4. Clear all velocities, `$56`, support `$36`, surface tag `$58` and history
-   longs `$22/$26`.
-5. Reset `$CA`; write the decoded eight signed-word values at `$74` and `$84`;
-   clear all eight `$94` words.
-6. Refresh the packed projection at `$1E/$20` from placed X/Y/Z and the signed
-   scroll axis. Because history was just cleared, a changed nonzero projection
-   moves the prior current long to `$22` and leaves `$26` zero. Equality with
-   the prior current value leaves both history longs zero.
-7. Select raw cue `0x3C` for `$57 == 0x65` or `0x3D` otherwise, clear the
-   semantic `$5A` cursor and explicit recovery-active bit, enter state 4 and
-   increment `$D2` with word wrapping. `$5F/$60` are preserved because mode 4
-   does not write them.
-   The future live transaction must place the separately held layer-side-effect
-   boundary between step 6 and these final effects.
+2. Prove the current floor before changing either prepared live-layer byte.
+3. Place prepared X/Y/Z and live layer.
+4. Clear velocities, `$56`, support `$36`, surface tag `$58` and `$22/$26`.
+5. Reset `$CA`, write the eight decoded `$74/$84` words and clear `$94`.
+6. Refresh `$1E/$20`; a changed nonzero projection shifts cleared `$22` to
+   `$26`, prior current to `$22`, then installs the new current projection.
 
-The module returns the placement cue but deliberately does not implement the
-separately owned layer-side-effect routine. A future transaction must keep that
-call between projection refresh and the returned cue without translating or
-duplicating the already-applied placement fact.
+`native_arcade_player_placement_plan_view()` exposes read-only prepared body,
+lifecycle, progress and placement state for the separately owned side effect in
+the caller's transaction scratch. At this point the cue has not been selected,
+the semantic `$5A` cursor has not been cleared, state 4 has not been entered and
+`$D2` has not advanced.
+
+`native_arcade_player_placement_finalize()` requires a non-NULL side-effect
+callback for `PLACED` and `RETRIED`. It marks the plan busy against reentry,
+invokes the callback synchronously, restores/rejects callback mutation of the
+plan or placement inputs, and revalidates the seal, unchanged inputs and bound
+runtime/current snapshot. Only a successful callback permits the tail: select
+cue `0x3C` for `$57 == 0x65` or `0x3D` otherwise, clear semantic `$5A` and
+recovery activity, enter state 4, wrap-increment `$D2`, and publish all values
+plus the result together. `$5F/$60` remain preserved. Callback failure leaves
+the pending plan reusable and publishes no cue, field or result prefix.
+
+The callback's external changes must target caller-owned transaction scratch.
+If later publication fails, the enclosing transaction discards that scratch;
+this module neither guesses nor owns the contents of `FUN_13966`.
 
 ## State-4 hold
 
-Raw selector `$57 == 0x64` expands to 48 player bodies; `0x65` expands to 24.
-Each body decrements the raw countdown. At zero, the caller-supplied fresh
-occupancy snapshot tests the player's current X/Y with the exact strict
-`0x70` radius. A free location clears planar velocity and releases to state 0.
-An occupied location restores `$57 = 0x65` and synchronously reruns complete
-mode 4 using the unchanged saved progress quartet. It may therefore choose a
-different checkpoint; a saved layer `0xFF` repeats the decoded origin result.
+Raw `$57 == 0x64` expands to 48 player bodies; `0x65` expands to 24. Each
+`hold_prepare()` consumes the caller's fresh canonical occupancy snapshot while
+leaving public player values untouched. A nonzero countdown produces a sealed
+`HOLDING` plan; a free zero-body location produces `RELEASED`. These transitions
+reject a side-effect callback and publish only through finalization.
 
-The hold API owns the countdown and decision fields, not the sprite work done
-inside the ROM's presentation routine. No presentation approximation is made.
+An occupied zero-body location restores `$57 = 0x65` and prepares the complete
+mode-4 prefix using the same event-time occupancy snapshot and unchanged saved
+progress quartet. It returns a `RETRIED` plan which requires the layer-effect
+callback; no alternate API can publish its cue/state/counter tail. A later body
+must receive a newly captured occupancy snapshot, so a freed origin can release.
 
 ## Deliberate boundaries
 
-State 7 may enter mode 4 only after an enclosing transaction has validated the
-swallowed-player/Slinky pair. This does not make state 7 valid for the general
-player lifecycle owner. The module does not schedule Slinky slots, capture
-event-time occupancy, validate target bijection, journal or route raw events,
-map layer-side-effect sounds, or hook `NativeGame`. Those remain enclosing
-transaction responsibilities.
+State 7 may prepare mode 4 only after an enclosing transaction has validated
+the swallowed-player/Slinky pair. This does not make state 7 valid for the
+general lifecycle owner. The module does not schedule Slinky slots, capture
+event-time occupancy itself, validate target bijection, implement `FUN_13966`,
+journal or route raw events, map audio, or hook `NativeGame`. Those remain
+enclosing transaction responsibilities.

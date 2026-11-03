@@ -93,6 +93,10 @@ NATIVE_ARCADE_PLAYER_PLACEMENT_TEST_OBJECTS := \
 	$(BUILD)/native_arcade_player_placement.o \
 	$(BUILD)/native_arcade_player_lifecycle.o \
 	$(BUILD)/native_arcade_occupancy.o \
+	$(BUILD)/native_arcade_runtime.o \
+	$(BUILD)/native_arcade_stream.o \
+	$(BUILD)/native_arcade_dispatch_tables.o \
+	$(BUILD)/native_arcade_actors.o \
 	$(BUILD)/native_arcade_respawn.o \
 	$(BUILD)/native_arcade_progress.o \
 	$(BUILD)/native_course_dynamic.o \
@@ -250,7 +254,8 @@ $(BUILD)/native_arcade_player_placement.o: \
 		src/native_arcade_player_placement.h \
 		src/native_arcade_player_lifecycle.h \
 		src/native_arcade_occupancy.h src/native_arcade_progress.h \
-		src/native_arcade_respawn.h src/native_course.h | $(BUILD)
+		src/native_arcade_respawn.h src/native_arcade_runtime.h \
+		src/native_course.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/native_arcade_dispatch_tables.o: \

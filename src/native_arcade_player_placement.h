@@ -3,17 +3,17 @@
 
 #include "native_arcade_occupancy.h"
 #include "native_arcade_player_lifecycle.h"
-#include "native_arcade_progress.h"
-#include "native_course.h"
+#include "native_arcade_runtime.h"
 
 #include <stdbool.h>
 #include <stdint.h>
 
 /*
  * Dormant value owner for exact player placement mode 4 and its state-4
- * hold.  It reads no ROM and calls no game, renderer or audio code.  Both
- * entry points work on local copies and publish every value and result only
- * after the complete transition validates.
+ * hold. It reads no ROM and calls no game, renderer or audio code. Placement
+ * is split around FUN_13966: prepare owns every proved prefix field, and
+ * finalize invokes a separately owned layer-side-effect callback before it
+ * can publish the cue/$5A/state-4/$D2 tail.
  */
 enum {
     NATIVE_ARCADE_PLAYER_ORIENTATION_SAMPLES = 8,
@@ -24,7 +24,7 @@ enum {
 };
 
 /* Raw player fields reset by FUN_25B40, projection history at +$1E and the
- * wrapping placement counter at +$D2.  The low word of the current packed
+ * wrapping placement counter at +$D2. The low word of the current packed
  * projection remains NativeArcadePlayerLifecycle.fatal_selector_20. */
 typedef struct NativeArcadePlayerPlacementState {
     int16_t projection_cross_1e;
@@ -52,49 +52,125 @@ typedef struct NativeArcadePlayerPlacementResult {
     NativeArcadeRespawnTarget target;
 } NativeArcadePlayerPlacementResult;
 
+typedef struct NativeArcadePlayerPlacementPreparedView {
+    const NativeArcadeBody *body;
+    const NativeArcadePlayerLifecycle *lifecycle;
+    const NativeArcadeProgress *progress;
+    const NativeArcadePlayerPlacementState *state;
+    const NativeArcadeRespawnTarget *target;
+    uint8_t transition;
+    bool target_valid;
+    bool requires_layer_side_effect;
+} NativeArcadePlayerPlacementPreparedView;
+
+/*
+ * The callback runs synchronously on caller-owned transaction scratch. The
+ * prepared view is read-only placement state after projection refresh and
+ * before cue/$5A/state-4/$D2. Returning false vetoes publication. Any external
+ * scratch changes are the caller's transaction responsibility.
+ */
+typedef bool (*NativeArcadePlayerPlacementLayerSideEffect)(
+    void *context,
+    const NativeArcadePlayerPlacementPreparedView *prepared);
+
+/*
+ * Checked, sealed pending plan. Members are exposed for stack allocation and
+ * independent audit, but callers must treat every underscore member as
+ * private. Mutation invalidates the seal and makes view/finalize fail.
+ */
+typedef struct NativeArcadePlayerPlacementPlan {
+    uint64_t _seal;
+    uint32_t _schema;
+    uint8_t _operation;
+    uint8_t _transition;
+    bool _requires_layer_side_effect;
+    bool _target_valid;
+    bool _busy;
+    int16_t _scroll_axis;
+    const NativeCourseAsset *_course;
+    const NativeArcadeRuntime *_runtime;
+    const NativeArcadeRespawnTable *_respawn_table;
+    NativeCourseCornerOverlay _overlay;
+    NativeArcadeBody _before_body;
+    NativeArcadePlayerLifecycle _before_lifecycle;
+    NativeArcadeProgress _before_progress;
+    NativeArcadePlayerPlacementState _before_state;
+    NativeArcadeBody _prepared_body;
+    NativeArcadePlayerLifecycle _prepared_lifecycle;
+    NativeArcadeProgress _prepared_progress;
+    NativeArcadePlayerPlacementState _prepared_state;
+    NativeArcadeRespawnTarget _target;
+} NativeArcadePlayerPlacementPlan;
+
 void native_arcade_player_placement_state_init(
     NativeArcadePlayerPlacementState *state);
+void native_arcade_player_placement_plan_init(
+    NativeArcadePlayerPlacementPlan *plan);
 
+/* Placement/retry targets are rechecked against this bound table. */
 bool native_arcade_player_placement_result_valid(
+    const NativeArcadeRespawnTable *table,
     const NativeArcadePlayerPlacementResult *result);
 
-/*
- * FUN_25BAE mode 4 including FUN_2591A.  A selector TOTAL_FAILURE is a
- * successful decoded placement at (0,0,0), live layer FF.  A malformed
- * binding, occupancy or current floor is an infrastructure failure and leaves
- * body, lifecycle, progress, placement state and result byte-identical.
- *
- * The current overlay may be NULL only for an intentionally immutable course.
- * scroll_axis is the signed playfield/camera word consumed by FUN_1B9CC.
- */
-bool native_arcade_player_place_mode4(
-    NativeArcadeBody *body,
-    NativeArcadePlayerLifecycle *lifecycle,
-    NativeArcadeProgress *progress,
-    NativeArcadePlayerPlacementState *state,
-    const NativeCourseAsset *course,
-    const NativeCourseCornerOverlay *current_overlay,
-    const NativeArcadeRespawnTable *respawn_table,
-    const NativeArcadeOccupancySnapshot *occupancy,
-    int16_t scroll_axis,
-    NativeArcadePlayerPlacementResult *result);
+/* Exact table record identity, including bounds, word/position/layer fields. */
+bool native_arcade_player_placement_target_matches_table(
+    const NativeArcadeRespawnTable *table,
+    const NativeArcadeRespawnTarget *target);
+
+/* False for a malformed, consumed, busy or externally modified plan. */
+bool native_arcade_player_placement_plan_view(
+    const NativeArcadePlayerPlacementPlan *plan,
+    NativeArcadePlayerPlacementPreparedView *view);
 
 /*
- * One state-4 player body.  The raw 0x64/0x65 selector expands to the exact
- * 48/24-body hold.  At zero, a fresh occupancy snapshot tests the current
- * location with radius 0x70.  A free location releases to state 0; an occupied
- * one synchronously reruns mode 4 with the same saved progress quartet.
+ * FUN_25BAE mode-4 prefix through projection refresh. Runtime validation is
+ * mandatory for DYNAMIC|RESPAWN, the canonical respawn table is derived from
+ * runtime->tables, and a current dynamic snapshot is mandatory. Failure leaves
+ * every public input and plan byte-identical.
  */
-bool native_arcade_player_placement_hold_body(
+bool native_arcade_player_place_mode4_prepare(
+    const NativeArcadeBody *body,
+    const NativeArcadePlayerLifecycle *lifecycle,
+    const NativeArcadeProgress *progress,
+    const NativeArcadePlayerPlacementState *state,
+    const NativeCourseAsset *course,
+    const NativeArcadeRuntime *runtime,
+    const NativeCourseCornerOverlay *current_overlay,
+    const NativeArcadeOccupancySnapshot *occupancy,
+    int16_t scroll_axis,
+    NativeArcadePlayerPlacementPlan *plan);
+
+/*
+ * One state-4 player body. HOLDING/RELEASED plans need no callback. An occupied
+ * zero-body retry prepares mode 4 and requires the same callback boundary as
+ * initial placement; it cannot publish its tail through another API.
+ */
+bool native_arcade_player_placement_hold_prepare(
+    const NativeArcadeBody *body,
+    const NativeArcadePlayerLifecycle *lifecycle,
+    const NativeArcadeProgress *progress,
+    const NativeArcadePlayerPlacementState *state,
+    const NativeCourseAsset *course,
+    const NativeArcadeRuntime *runtime,
+    const NativeCourseCornerOverlay *current_overlay,
+    const NativeArcadeOccupancySnapshot *occupancy,
+    int16_t scroll_axis,
+    NativeArcadePlayerPlacementPlan *plan);
+
+/*
+ * Revalidates the sealed plan, unchanged public inputs and runtime/current
+ * snapshot. Placement/retry requires a non-NULL callback; hold/release rejects
+ * one. No body/progress/state/result value is published until the callback has
+ * returned true and the exact tail validates. Success consumes the plan.
+ */
+bool native_arcade_player_placement_finalize(
+    NativeArcadePlayerPlacementPlan *plan,
     NativeArcadeBody *body,
     NativeArcadePlayerLifecycle *lifecycle,
     NativeArcadeProgress *progress,
     NativeArcadePlayerPlacementState *state,
-    const NativeCourseAsset *course,
-    const NativeCourseCornerOverlay *current_overlay,
-    const NativeArcadeRespawnTable *respawn_table,
-    const NativeArcadeOccupancySnapshot *occupancy,
-    int16_t scroll_axis,
+    NativeArcadePlayerPlacementLayerSideEffect layer_side_effect,
+    void *layer_side_effect_context,
     NativeArcadePlayerPlacementResult *result);
 
 #endif
