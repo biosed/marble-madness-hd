@@ -16,16 +16,19 @@ NATIVE_OBJECTS := $(BUILD)/native_main.o $(BUILD)/native_game.o $(BUILD)/native_
 	$(BUILD)/audio.o $(BUILD)/audio_engine.o \
 	$(BUILD)/levels.o $(BUILD)/levels_beginner_intermediate.o \
 	$(BUILD)/levels_aerial_silly.o $(BUILD)/levels_ultimate.o \
-	$(BUILD)/native_course.o
+	$(BUILD)/native_course.o $(BUILD)/native_course_dynamic.o
 AUDIO_SMOKE_OBJECTS := $(BUILD)/audio_smoke_test.o $(BUILD)/audio.o \
-	$(BUILD)/audio_engine.o $(BUILD)/native_game.o $(BUILD)/native_course.o
+	$(BUILD)/audio_engine.o $(BUILD)/native_game.o $(BUILD)/native_course.o \
+	$(BUILD)/native_course_dynamic.o
 AUDIO_ENGINE_TEST_OBJECTS := $(BUILD)/audio_engine_test.o $(BUILD)/audio_engine.o
 NATIVE_GAME_TEST_OBJECTS := $(BUILD)/native_game_test.o $(BUILD)/native_game.o \
 	$(BUILD)/levels.o $(BUILD)/levels_beginner_intermediate.o \
 	$(BUILD)/levels_aerial_silly.o $(BUILD)/levels_ultimate.o \
-	$(BUILD)/native_course.o
+	$(BUILD)/native_course.o $(BUILD)/native_course_dynamic.o
 NATIVE_COURSE_TEST_OBJECTS := $(BUILD)/native_course_test.o \
 	$(BUILD)/native_course.o $(BUILD)/native_course_fixture.o
+NATIVE_COURSE_DYNAMIC_TEST_OBJECTS := $(BUILD)/native_course_dynamic_test.o \
+	$(BUILD)/native_course_dynamic.o $(BUILD)/native_course.o
 ARCADE_PHYSICS_TEST_OBJECTS := $(BUILD)/arcade_physics_test.o \
 	$(BUILD)/arcade_physics.o
 
@@ -36,10 +39,14 @@ all: $(BUILD)/marble-hd
 $(BUILD):
 	mkdir -p $@
 
-$(BUILD)/%.o: src/%.c src/native_game.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/native_game.h src/native_course_dynamic.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/native_course.o: src/native_course.c src/native_course.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/native_course_dynamic.o: src/native_course_dynamic.c \
+		src/native_course_dynamic.h src/native_course.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/arcade_physics.o: src/arcade_physics.c src/arcade_physics.h | $(BUILD)
@@ -73,6 +80,10 @@ $(BUILD)/native_course_test.o: tests/native_course_test.c src/native_course.h \
 		$(COURSE_FIXTURE_H) | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(COURSE_GENERATED_DIR) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/native_course_dynamic_test.o: tests/native_course_dynamic_test.c \
+		src/native_course_dynamic.h src/native_course.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/arcade_physics_test.o: tests/arcade_physics_test.c \
 		src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
@@ -92,22 +103,27 @@ $(BUILD)/native-game-test: $(NATIVE_GAME_TEST_OBJECTS)
 $(BUILD)/native-course-test: $(NATIVE_COURSE_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
+$(BUILD)/native-course-dynamic-test: $(NATIVE_COURSE_DYNAMIC_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -lm -o $@
+
 $(BUILD)/arcade-physics-test: $(ARCADE_PHYSICS_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
 check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	$(BUILD)/native-game-test $(BUILD)/native-course-test \
-	$(BUILD)/arcade-physics-test
+	$(BUILD)/native-course-dynamic-test $(BUILD)/arcade-physics-test
 	PYTHONDONTWRITEBYTECODE=1 python3 tools/compile_courses.py \
 		$(COURSE_FIXTURE_JSON) --out-dir $(COURSE_GENERATED_DIR) --check
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/course_compiler_test.py
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/course_extract_test.py
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/course_conversion_stage_test.py
+	PYTHONDONTWRITEBYTECODE=1 python3 tests/course_dynamic_data_test.py
 	sh tests/native_smoke.sh ./$(BUILD)/marble-hd
 	SDL_AUDIODRIVER=dummy ./$(BUILD)/audio-smoke
 	./$(BUILD)/audio-engine-test
 	./$(BUILD)/native-game-test
 	./$(BUILD)/native-course-test
+	./$(BUILD)/native-course-dynamic-test
 	./$(BUILD)/arcade-physics-test
 
 dist: CFLAGS := $(filter-out -Werror,$(CFLAGS))

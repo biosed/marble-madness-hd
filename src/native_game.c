@@ -916,6 +916,7 @@ void native_game_start(NativeGame *game)
 void native_game_init(NativeGame *game, const NativeLevel *level)
 {
     memset(game, 0, sizeof(*game));
+    native_course_dynamic_power_on(&game->course_dynamic);
     game->level = level;
     game->marble_radius = 0.72f;
     game->mode = GAME_TITLE;
@@ -936,9 +937,18 @@ void native_game_init(NativeGame *game, const NativeLevel *level)
 bool native_game_advance_level(NativeGame *game, const NativeLevel *next_level)
 {
     float carried_time;
+    uint16_t dynamic_words[NATIVE_COURSE_DYNAMIC_WORD_COUNT];
+    uint64_t dynamic_generation;
     if (game->mode != GAME_FINISHED || next_level == NULL) return false;
     carried_time = game->time_remaining;
+    memcpy(dynamic_words, game->course_dynamic.words, sizeof(dynamic_words));
+    dynamic_generation = game->course_dynamic.generation;
     native_game_init(game, next_level);
+    memcpy(game->course_dynamic.words, dynamic_words, sizeof(dynamic_words));
+    memcpy(game->course_dynamic.previous_words, dynamic_words,
+           sizeof(dynamic_words));
+    game->course_dynamic.generation = dynamic_generation;
+    game->course_dynamic.previous_generation = dynamic_generation;
     native_game_start_with_carry(game, carried_time);
     return true;
 }
@@ -2209,7 +2219,11 @@ uint64_t native_game_state_hash(const NativeGame *game)
     uint64_t course_hash = game->level->course != NULL
                                ? game->level->course->content_hash
                                : 0;
+    uint64_t dynamic_course_hash =
+        native_course_dynamic_state_hash(&game->course_dynamic);
     hash = hash_bytes(hash, &course_hash, sizeof(course_hash));
+    hash = hash_bytes(hash, &dynamic_course_hash,
+                      sizeof(dynamic_course_hash));
     hash = hash_bytes(hash, &game->mode, sizeof(game->mode));
     hash = hash_bytes(hash, &game->marble_position, sizeof(game->marble_position));
     hash = hash_bytes(hash, &game->marble_velocity, sizeof(game->marble_velocity));

@@ -372,6 +372,29 @@ typedef struct NativeCourseSupportQuery {
     uint32_t forbidden_type_flags;
 } NativeCourseSupportQuery;
 
+typedef enum NativeCourseCornerOverlayResult {
+    NATIVE_COURSE_CORNER_UNBOUND = 0,
+    NATIVE_COURSE_CORNER_VALUE = 1,
+    /* A binding exists, but the current raw word has no proved decode. */
+    NATIVE_COURSE_CORNER_UNRESOLVED = 2,
+} NativeCourseCornerOverlayResult;
+
+typedef NativeCourseCornerOverlayResult (*NativeCourseCornerOverlayLookup)(
+    const void *context, uint32_t patch_id, uint32_t cell_index,
+    uint8_t corner_index, int32_t *delta_q);
+
+/*
+ * A borrowed immutable view over mutable course corners.  The asset remains
+ * immutable; callers choose current or previous runtime state by selecting a
+ * different overlay view.  identity is semantic and never a pointer hash.
+ */
+typedef struct NativeCourseCornerOverlay {
+    const void *context;
+    NativeCourseCornerOverlayLookup lookup;
+    uint64_t identity;
+    uint64_t generation;
+} NativeCourseCornerOverlay;
+
 typedef enum NativeCourseValidationCode {
     NATIVE_COURSE_VALID = 0,
     NATIVE_COURSE_INVALID_NULL,
@@ -408,10 +431,16 @@ int native_course_face_ref_compare(NativeFaceRef a, NativeFaceRef b);
 uint8_t native_course_effective_render_mask(const NativeCourseAsset *asset,
                                             const NativeCoursePatch *patch,
                                             uint32_t cell_index);
+uint8_t native_course_effective_render_mask_with_overlay(
+    const NativeCourseAsset *asset, const NativeCoursePatch *patch,
+    uint32_t cell_index, const NativeCourseCornerOverlay *overlay);
 bool native_course_patch_requires_authored_fascia(
     const NativeCourseAsset *asset, const NativeCoursePatch *patch);
 bool native_course_face_is_visible(const NativeCourseAsset *asset,
                                    NativeFaceRef ref);
+bool native_course_face_is_visible_with_overlay(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    NativeFaceRef ref);
 
 /*
  * Standard semantic FNV-1a-64 (offset basis 14695981039346656037). Integers
@@ -428,9 +457,15 @@ void native_course_face_iterator_init(NativeCourseFaceIterator *iterator);
 bool native_course_face_next(const NativeCourseAsset *asset,
                              NativeCourseFaceIterator *iterator,
                              NativeCourseFace *face);
+bool native_course_face_next_with_overlay(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    NativeCourseFaceIterator *iterator, NativeCourseFace *face);
 bool native_course_face_from_ref(const NativeCourseAsset *asset,
                                  NativeFaceRef ref,
                                  NativeCourseFace *face);
+bool native_course_face_from_ref_with_overlay(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    NativeFaceRef ref, NativeCourseFace *face);
 
 /*
  * Builds one of the eight possible derived wall-column side triangles.
@@ -444,16 +479,26 @@ bool native_course_wall_column_face(const NativeCourseAsset *asset,
                                     uint32_t cell_index,
                                     uint16_t subindex,
                                     NativeCourseFace *face);
+bool native_course_wall_column_face_with_overlay(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    uint32_t patch_id, uint32_t cell_index, uint16_t subindex,
+    NativeCourseFace *face);
 
 /* Samples an enabled, upward-facing top triangle at world-space X/Y. */
 bool native_course_sample_top(const NativeCourseAsset *asset,
                               NativeFaceRef ref, double x, double y,
                               NativeCourseTopSample *sample);
+bool native_course_sample_top_with_overlay(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    NativeFaceRef ref, double x, double y, NativeCourseTopSample *sample);
 
 /* Z-aware top support lookup. Full swept-sphere collision is a later stage. */
 bool native_course_find_support(const NativeCourseAsset *asset,
                                 const NativeCourseSupportQuery *query,
                                 NativeCourseTopSample *sample);
+bool native_course_find_support_with_overlay(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    const NativeCourseSupportQuery *query, NativeCourseTopSample *sample);
 
 /* Resolve a moving sphere against authored explicit walls in stable ID order. */
 bool native_course_resolve_sphere_walls(const NativeCourseAsset *asset,
@@ -469,5 +514,8 @@ bool native_course_resolve_sphere_barriers(const NativeCourseAsset *asset,
                                            NativeCourseVec3 *position,
                                            NativeCourseVec3 *velocity,
                                            float radius);
+bool native_course_resolve_sphere_barriers_with_overlay(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    NativeCourseVec3 *position, NativeCourseVec3 *velocity, float radius);
 
 #endif

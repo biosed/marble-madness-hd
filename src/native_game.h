@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "native_course.h"
+#include "native_course_dynamic.h"
 
 typedef struct Vec3 {
     float x;
@@ -246,6 +247,8 @@ typedef struct NativeGame {
     size_t hazard_count;
     NativeWaveRampState wave_ramps[NATIVE_GAME_MAX_WAVE_RAMPS];
     size_t wave_ramp_count;
+    /* Global terrain words persist across race setup/advance within a game. */
+    NativeCourseDynamicRuntime course_dynamic;
     float hazard_capture_time;
     float hazard_capture_duration;
     Vec3 hazard_capture_start;

@@ -957,6 +957,8 @@ static void test_time_carry(void)
     puts("between-race time carry");
     native_game_init(&game, &test_level);
     native_game_start_with_carry(&game, 12.5f);
+    game.course_dynamic.words[11] = UINT16_C(0xF040);
+    game.course_dynamic.generation = 7;
     CHECK(game.time_carried == 12.5f && game.time_bonus == 60.0f &&
               game.time_remaining == 72.5f,
           "a race starts with carried seconds plus its fixed allowance (%.2f)",
@@ -986,6 +988,11 @@ static void test_time_carry(void)
           game.time_carried, game.time_bonus, game.time_remaining);
     CHECK(game.countdown_time == 3.0f && game.elapsed == 0 && game.falls == 0,
           "advancing starts a fresh countdown and race lifecycle");
+    CHECK(game.course_dynamic.words[11] == UINT16_C(0xF040) &&
+              game.course_dynamic.previous_words[11] == UINT16_C(0xF040) &&
+              game.course_dynamic.generation == 7 &&
+              game.course_dynamic.previous_generation == 7,
+          "global dynamic words and coherent snapshots survive level advance");
 
     game.time_remaining = 3.0f;
     native_game_update_controls(&game, 1.0f / 120.0f,
@@ -993,8 +1000,13 @@ static void test_time_carry(void)
     CHECK(game.time_remaining == finished_with + next_test_level.time_limit &&
               game.time_carried == finished_with,
           "restarting the current race preserves its original carried allocation");
+    CHECK(game.course_dynamic.words[11] == UINT16_C(0xF040),
+          "race restart does not clear global dynamic words");
 
     native_game_init(&game, &test_level);
+    CHECK(game.course_dynamic.words[11] == 0 &&
+              game.course_dynamic.generation == 0,
+          "power-on game init clears global dynamic words");
     native_game_start_with_carry(&game, -4.0f);
     CHECK(game.time_carried == 0 && game.time_remaining == test_level.time_limit,
           "invalid negative carry is safely clamped to zero");

@@ -1,0 +1,622 @@
+#include "native_course_dynamic.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#define COUNT(a) (sizeof(a) / sizeof((a)[0]))
+static int failures;
+#define CHECK(c, m) do { if (!(c)) {                                        \
+    fprintf(stderr, "FAIL: %s (%s:%d)\n", m, __FILE__, __LINE__);          \
+    ++failures;                                                             \
+} } while (0)
+
+static const NativeCourseType types[] = {
+    {0,0,0,0,0},
+    {1,0,0,0,NATIVE_COURSE_TYPE_RENDER_TOP |
+             NATIVE_COURSE_TYPE_TOP_COLLISION},
+    {2,0,0,64,NATIVE_COURSE_TYPE_RENDER_TOP |
+               NATIVE_COURSE_TYPE_TOP_COLLISION |
+               NATIVE_COURSE_TYPE_WALL_COLUMN |
+               NATIVE_COURSE_TYPE_WALL_COLLISION},
+};
+static const NativeCourseCell cells[] = {
+    {1,1,0,3,0}, {1,2,0,3,0},
+};
+static const NativeCoursePatch patches[] = {{
+    .id=7,.columns=2,.rows=1,.cell_size_q=64,.deck_thickness_q=32,
+    .flags=NATIVE_COURSE_PATCH_SOLID_UNDERSIDE |
+           NATIVE_COURSE_PATCH_CELL_CORNERS_I32,
+    .corner_height_count=8,.cell_count=2,
+}};
+static const int32_t static_corners[] =
+    {-100,-100,-100,-100,-100,-100,-100,-100};
+static const uint8_t render_masks[] = {3,3};
+static const NativeCoursePatchExtension patch_ext[] = {
+    {-100,NATIVE_COURSE_PATCH_EXT_ZERO_SENTINEL,0},
+};
+static const NativeCourseExtension extension = {
+    .byte_size=sizeof(NativeCourseExtension),
+    .cell_corner_deltas_q32=static_corners,
+    .cell_corner_delta_q32_count=COUNT(static_corners),
+    .render_triangle_masks=render_masks,.render_triangle_mask_count=2,
+    .patch_extensions=patch_ext,.patch_extension_count=1,
+};
+static NativeCourseAsset asset = {
+    .magic=NATIVE_COURSE_MAGIC,.version_major=NATIVE_COURSE_VERSION_MAJOR,
+    .version_minor=NATIVE_COURSE_VERSION_MINOR_EXTENDED,
+    .q_shift=NATIVE_COURSE_Q_SHIFT,.region_count=1,
+    .required_features=NATIVE_COURSE_FEATURE_CELL_CORNERS_I32 |
+        NATIVE_COURSE_FEATURE_RENDER_MASKS |
+        NATIVE_COURSE_FEATURE_ZERO_SENTINEL |
+        NATIVE_COURSE_FEATURE_SOLID_UNDERSIDE,
+    .course_id=NATIVE_COURSE_ID_PRACTICE,.name="DYNAMIC TEST",
+    .name_length=12,.bounds_min_z_q=-132,.bounds_max_x_q=128,
+    .bounds_max_y_q=64,.bounds_max_z_q=320,
+    .types=types,.type_count=COUNT(types),.patches=patches,.patch_count=1,
+    .cells=cells,.cell_count=2,.extension=&extension,
+};
+
+#define WORDS(name, ...) static const uint16_t name[] = {__VA_ARGS__};      \
+    static const NativeCourseDynamicWordSpan name##_span[] = {             \
+        {0,(uint16_t)COUNT(name),name}                                      \
+    }
+WORDS(p0,61504,61504,61504,61504,61504,61504,61504,61504,61504);
+WORDS(p1,8386,61504,61504,24770,61504,61504,16578,61504,61504);
+WORDS(p2,8773,61504,61504,25157,61504,61504,16965,61504,61504);
+WORDS(p3,9290,61504,61504,25674,61504,61504,17482,61504,61504);
+WORDS(p4,9550,12740,61504,25934,61508,61504,17742,49604,61504);
+WORDS(p5,9680,12998,12482,26064,61510,61506,17872,49862,49346);
+static const NativeCourseDynamicStatePatch practice_states[] = {
+    {p0_span,1},{p1_span,1},{p2_span,1},{p3_span,1},{p4_span,1},{p5_span,1},
+};
+static const NativeCourseDynamicStep practice_steps[] = {
+    {.op=NATIVE_COURSE_DYNAMIC_HOLD,.duration_bodies=150},
+    {.op=NATIVE_COURSE_DYNAMIC_TRIGGER_ONCE},
+    {.op=NATIVE_COURSE_DYNAMIC_ANIMATE,.first_state=0,.last_state=5,
+     .rate_bodies=2},
+    {.op=NATIVE_COURSE_DYNAMIC_HOLD,.duration_bodies=45},
+    {.op=NATIVE_COURSE_DYNAMIC_ANIMATE,
+     .flags=NATIVE_COURSE_DYNAMIC_REPEAT_START,
+     .first_state=5,.last_state=0,.rate_bodies=10},
+    {.op=NATIVE_COURSE_DYNAMIC_HOLD,.duration_bodies=5},
+    {.op=NATIVE_COURSE_DYNAMIC_DELETE},
+};
+static const NativeCourseDynamicProgram practice_programs[] = {{
+    .id=0x11,.activation=NATIVE_COURSE_DYNAMIC_SETUP_STREAMED_OWNER,
+    .stream_min=0,.stream_max=13,.trigger_x=16,.trigger_y=16,
+    .trigger_width=3,.trigger_height=3,
+    .states=practice_states,.state_count=COUNT(practice_states),
+    .steps=practice_steps,.step_count=COUNT(practice_steps),
+}};
+
+WORDS(b0,61384,61512,28616,61512,28616,61512,28616,39496,61512,39496,39496,39496);
+WORDS(b1,112,12619,28618,61514,28617,61513,28617,116,61513,52,56,56);
+WORDS(b2,44,12877,28620,61516,28618,61514,28617,48,61513,39628,52,56);
+WORDS(b3,120,13264,28622,61518,28620,61516,28618,124,61514,128,39628,52);
+WORDS(b4,60,13394,28624,61520,28621,61517,28619,64,61515,39760,68,72);
+WORDS(b5,132,136,28626,61522,28623,61519,28620,140,61516,144,148,39628);
+WORDS(b6,76,13784,28628,61524,28624,61520,28620,80,61516,39892,39760,39628);
+static const NativeCourseDynamicStatePatch beginner_states[] = {
+    {b0_span,1},{b1_span,1},{b2_span,1},{b3_span,1},
+    {b4_span,1},{b5_span,1},{b6_span,1},
+};
+static const NativeCourseDynamicStep beginner_steps[] = {
+    {.op=NATIVE_COURSE_DYNAMIC_ANIMATE,.first_state=0,.last_state=6,
+     .rate_bodies=2},
+    {.op=NATIVE_COURSE_DYNAMIC_HOLD,.duration_bodies=15},
+    {.op=NATIVE_COURSE_DYNAMIC_ANIMATE,
+     .flags=NATIVE_COURSE_DYNAMIC_REPEAT_START,
+     .first_state=6,.last_state=0,.rate_bodies=2},
+    {.op=NATIVE_COURSE_DYNAMIC_HOLD,.duration_bodies=30},
+    {.op=NATIVE_COURSE_DYNAMIC_ANIMATE,
+     .flags=NATIVE_COURSE_DYNAMIC_REPEAT_START,
+     .first_state=0,.last_state=6,.rate_bodies=2},
+    {.op=NATIVE_COURSE_DYNAMIC_JUMP,.target_step=1},
+};
+static const NativeCourseDynamicProgram beginner_programs[] = {{
+    .id=3,.activation=NATIVE_COURSE_DYNAMIC_STREAMED_OWNER,
+    .stream_min=13,.stream_max=40,
+    .states=beginner_states,.state_count=COUNT(beginner_states),
+    .steps=beginner_steps,.step_count=COUNT(beginner_steps),
+}};
+static NativeCourseDynamicSidecar practice_sidecar = {
+    .course_id=NATIVE_COURSE_ID_PRACTICE,
+    .asset_version_major=NATIVE_COURSE_VERSION_MAJOR,
+    .asset_version_minor=NATIVE_COURSE_VERSION_MINOR_EXTENDED,
+    .programs=practice_programs,.program_count=1,
+};
+static NativeCourseDynamicSidecar beginner_sidecar = {
+    .course_id=NATIVE_COURSE_ID_BEGINNER,
+    .asset_version_major=NATIVE_COURSE_VERSION_MAJOR,
+    .asset_version_minor=NATIVE_COURSE_VERSION_MINOR_EXTENDED,
+    .programs=beginner_programs,.program_count=1,
+};
+
+static void body(NativeCourseDynamicRuntime *runtime)
+{
+    for (int i=0;i<4;++i) CHECK(native_course_dynamic_tick_120hz(runtime)==(i==3),
+                                 "four 120 Hz ticks per object body");
+}
+static void finish_sidecar(NativeCourseDynamicSidecar *sidecar,
+                           const NativeCourseAsset *bound_asset)
+{
+    sidecar->asset_content_hash=bound_asset->content_hash;
+    sidecar->identity=native_course_dynamic_sidecar_hash(sidecar);
+    CHECK(native_course_dynamic_validate_sidecar(sidecar),"sidecar validates");
+}
+
+static void test_practice(void)
+{
+    NativeCourseDynamicRuntime runtime;
+    NativeCourseDynamicInput input={0};
+    uint64_t apex;
+    native_course_dynamic_power_on(&runtime);
+    finish_sidecar(&practice_sidecar,&asset);
+    CHECK(native_course_dynamic_setup(&runtime,&asset,&practice_sidecar,input),
+          "Practice setup");
+    CHECK(runtime.owners[0].applied_state==0 &&
+          memcmp(runtime.words,p0,sizeof(p0))==0,"setup drains P0");
+    CHECK(memcmp(runtime.previous_words,p0,sizeof(p0))==0 &&
+              runtime.previous_generation==runtime.generation,
+          "setup P0 starts with coherent motion snapshots");
+    input.player_position_valid[1]=true;
+    input.player_x[1]=17; input.player_y[1]=17;
+    native_course_dynamic_set_input(&runtime,input);
+    for(int i=0;i<150;++i) body(&runtime);
+    CHECK(runtime.owners[0].applied_state==0,"P0 hold 150");
+    body(&runtime); body(&runtime);
+    CHECK(runtime.owners[0].pending_valid && runtime.owners[0].pending_state==1,
+          "second player triggers rate-2 P1 queue");
+    body(&runtime);
+    CHECK(runtime.owners[0].applied_state==1,"prior patch drains P1");
+    while(runtime.owners[0].applied_state!=5) body(&runtime);
+    apex=runtime.body_count;
+    while(runtime.owners[0].applied_state!=4) body(&runtime);
+    CHECK(runtime.body_count-apex==65,"P5 to P4 interval is 65 bodies");
+    while(runtime.owners[0].applied_state!=0) body(&runtime);
+    for(int i=0;i<7 && runtime.owners[0].active;++i) body(&runtime);
+    CHECK(!runtime.owners[0].active && runtime.owners[0].applied_state==0,
+          "final P0 freezes after deletion");
+
+    native_course_dynamic_power_on(&runtime);
+    CHECK(native_course_dynamic_setup(&runtime,&asset,&practice_sidecar,
+                                      (NativeCourseDynamicInput){0}),
+          "Practice outside-trigger setup");
+    for(int i=0;i<150;++i) body(&runtime);
+    body(&runtime);
+    CHECK(!runtime.owners[0].active,"Practice proximity test is one-shot");
+}
+
+static void test_beginner(void)
+{
+    NativeCourseAsset beginner_asset=asset;
+    NativeCourseDynamicRuntime runtime;
+    NativeCourseDynamicInput input={0};
+    uint64_t apex;
+    bool left=false;
+    beginner_asset.course_id=NATIVE_COURSE_ID_BEGINNER;
+    beginner_asset.content_hash=0;
+    beginner_asset.content_hash=native_course_content_hash(&beginner_asset);
+    finish_sidecar(&beginner_sidecar,&beginner_asset);
+    native_course_dynamic_power_on(&runtime);
+    CHECK(native_course_dynamic_setup(&runtime,&beginner_asset,&beginner_sidecar,
+                                      input),"Beginner zero setup");
+    CHECK(!runtime.owners[0].active &&
+          memcmp(runtime.words,(uint16_t[12]){0},12*sizeof(uint16_t))==0,
+          "direct Beginner power-on stays zero before stream-in");
+    native_course_dynamic_power_on(&runtime);
+    memcpy(runtime.words,p0,sizeof(p0));
+    CHECK(native_course_dynamic_setup(&runtime,&beginner_asset,&beginner_sidecar,
+                                      input),"Beginner setup");
+    CHECK(!runtime.owners[0].active &&
+          memcmp(runtime.words,p0,sizeof(p0))==0 &&
+          runtime.words[9]==0 && runtime.words[10]==0 && runtime.words[11]==0,
+          "Beginner preactivation preserves stale Practice P0");
+    body(&runtime);
+    CHECK(memcmp(runtime.words,p0,sizeof(p0))==0 && runtime.words[9]==0,
+          "invalid stream input makes no change");
+    input.stream_position_valid=true; input.stream_position=13;
+    native_course_dynamic_set_input(&runtime,input);
+    body(&runtime);
+    CHECK(runtime.owners[0].active && runtime.owners[0].pending_state==0 &&
+          memcmp(runtime.words,p0,sizeof(p0))==0 && runtime.words[9]==0,
+          "stream-in queues B0 after drain");
+    body(&runtime);
+    CHECK(runtime.owners[0].applied_state==0 &&
+          memcmp(runtime.words,b0,sizeof(b0))==0,"next body applies B0");
+    {
+        uint64_t at_b0=runtime.body_count;
+        while(runtime.owners[0].applied_state!=1) body(&runtime);
+        CHECK(runtime.body_count-at_b0==2,"first B0 to B1 is two bodies");
+    }
+    while(runtime.owners[0].applied_state!=6) body(&runtime);
+    apex=runtime.body_count;
+    while(runtime.owners[0].applied_state!=5) body(&runtime);
+    CHECK(runtime.body_count-apex==19,"B6 to B5 interval is 19 bodies");
+    for(;;){
+        body(&runtime);
+        if(runtime.owners[0].applied_state!=6) left=true;
+        if(left && runtime.owners[0].applied_state==6) break;
+    }
+    CHECK(runtime.body_count-apex==73,"Beginner apex cycle is 73 bodies");
+
+    while(runtime.owners[0].applied_state!=3) body(&runtime);
+    while(!runtime.owners[0].pending_valid) body(&runtime);
+    CHECK(native_course_dynamic_stream_owner(&runtime,0,false),
+          "latch stream-out");
+    {
+        uint16_t queued=runtime.owners[0].pending_state;
+        body(&runtime);
+        CHECK(!runtime.owners[0].active &&
+              runtime.owners[0].applied_state==queued,
+              "prior pending drains before stream deletion");
+        CHECK(memcmp(runtime.words,beginner_states[queued].spans[0].words,
+                     sizeof(b0))==0,"stream-out freezes arbitrary B state");
+    }
+    input.stream_position_valid=false;
+    native_course_dynamic_set_input(&runtime,input);
+    CHECK(native_course_dynamic_stream_owner(&runtime,0,true),"latch re-entry");
+    body(&runtime);
+    CHECK(runtime.owners[0].pending_valid && runtime.owners[0].pending_state==0,
+          "residency edge respawns once at B0");
+    body(&runtime);
+    CHECK(runtime.owners[0].applied_state==0,"re-entry overwrites B0");
+
+    for(uint16_t frozen=0;frozen<7;++frozen){
+        native_course_dynamic_power_on(&runtime);
+        input=(NativeCourseDynamicInput){0};
+        CHECK(native_course_dynamic_setup(&runtime,&beginner_asset,
+                                          &beginner_sidecar,input),
+              "freeze-sweep setup");
+        input.stream_position_valid=true; input.stream_position=13;
+        native_course_dynamic_set_input(&runtime,input);
+        do { body(&runtime); } while(!runtime.owners[0].applied_valid ||
+                                    runtime.owners[0].applied_state!=frozen);
+        input.stream_position_valid=false;
+        native_course_dynamic_set_input(&runtime,input);
+        CHECK(native_course_dynamic_stream_owner(&runtime,0,false),
+              "freeze-sweep stream-out request");
+        body(&runtime);
+        CHECK(!runtime.owners[0].active &&
+              runtime.owners[0].applied_state==frozen &&
+              memcmp(runtime.words,beginner_states[frozen].spans[0].words,
+                     sizeof(b0))==0,
+              "stream-out freezes every B0..B6 state");
+    }
+}
+
+WORDS(o0,100); WORDS(o1,200);
+static const NativeCourseDynamicStatePatch overlay_states[] =
+    {{o0_span,1},{o1_span,1}};
+static const NativeCourseDynamicStep overlay_steps[] = {
+    {.op=NATIVE_COURSE_DYNAMIC_ANIMATE,.first_state=0,.last_state=1,
+     .rate_bodies=1},
+    {.op=NATIVE_COURSE_DYNAMIC_DELETE},
+};
+static const NativeCourseDynamicProgram overlay_programs[] = {{
+    .id=1,.activation=NATIVE_COURSE_DYNAMIC_SETUP_OWNER,
+    .states=overlay_states,.state_count=2,
+    .steps=overlay_steps,.step_count=2,
+}};
+static NativeCourseDynamicCornerVariant variants[24];
+static NativeCourseDynamicCornerBinding bindings[8];
+static NativeCourseDynamicSidecar overlay_sidecar = {
+    .course_id=NATIVE_COURSE_ID_PRACTICE,
+    .asset_version_major=NATIVE_COURSE_VERSION_MAJOR,
+    .asset_version_minor=NATIVE_COURSE_VERSION_MINOR_EXTENDED,
+    .programs=overlay_programs,.program_count=1,
+    .bindings=bindings,.binding_count=COUNT(bindings),
+    .variants=variants,.variant_count=COUNT(variants),
+};
+
+static void prepare_overlay(void)
+{
+    static const uint8_t lane[4]={1,0,2,3};
+    for(size_t i=0;i<COUNT(bindings);++i){
+        uint8_t corner=(uint8_t)(i&3u);
+        bindings[i]=(NativeCourseDynamicCornerBinding){
+            7,(uint32_t)(i/4),0,corner,lane[corner],(uint32_t)(i*3),3,0};
+        variants[i*3]=(NativeCourseDynamicCornerVariant){0,0,-100};
+        variants[i*3+1]=(NativeCourseDynamicCornerVariant){100,0,0};
+        variants[i*3+2]=(NativeCourseDynamicCornerVariant){200,0,64};
+    }
+    finish_sidecar(&overlay_sidecar,&asset);
+}
+
+static void test_overlay(void)
+{
+    NativeCourseDynamicRuntime runtime;
+    NativeCourseCornerOverlay current,previous;
+    NativeCourseTopSample sample;
+    NativeCourseFace face;
+    NativeCourseSupportQuery query={
+        .x=.125,.y=.125,.probe_z=0,.max_above=1,.max_below=1,
+        .preferred={NATIVE_COURSE_INVALID_ID,NATIVE_COURSE_INVALID_ID,
+                    UINT16_MAX,UINT16_MAX},
+    };
+    uint64_t immutable_hash=native_course_content_hash(&asset);
+    prepare_overlay();
+    native_course_dynamic_power_on(&runtime);
+    CHECK(native_course_dynamic_setup(&runtime,&asset,&overlay_sidecar,
+                                      (NativeCourseDynamicInput){0}),
+          "overlay setup");
+    current=native_course_dynamic_overlay_current(&runtime);
+    CHECK(native_course_effective_render_mask_with_overlay(
+              &asset,&patches[0],0,&current)==3,"live render mask visible");
+    runtime.words[0]=0;
+    CHECK(native_course_effective_render_mask_with_overlay(
+              &asset,&patches[0],0,&current)==0,"sentinel render mask hidden");
+    runtime.words[0]=100;
+    CHECK(native_course_find_support_with_overlay(&asset,&current,&query,&sample)
+          && fabs(sample.height)<.00001,"support uses overlay");
+    CHECK(native_course_face_from_ref_with_overlay(
+              &asset,&current,(NativeFaceRef){7,0,NATIVE_COURSE_FACE_UNDERSIDE,0},
+              &face) && face.vertices_q[0].z==-32,"underside uses overlay");
+    CHECK(native_course_wall_column_face_with_overlay(
+              &asset,&current,7,1,6,&face),"wall column uses overlay");
+    {
+        NativeCourseVec3 pos={.125f,.125f,-.15f},vel={0,0,1};
+        CHECK(native_course_resolve_sphere_barriers_with_overlay(
+                  &asset,&current,&pos,&vel,.08f),"barrier uses overlay");
+    }
+    body(&runtime);
+    CHECK(runtime.owners[0].pending_valid,"transition is queued");
+    body(&runtime);
+    current=native_course_dynamic_overlay_current(&runtime);
+    previous=native_course_dynamic_overlay_previous(&runtime);
+    CHECK(current.generation!=previous.generation,"overlay generation dirties cache");
+    CHECK(native_course_sample_top_with_overlay(
+              &asset,&previous,(NativeFaceRef){7,0,NATIVE_COURSE_FACE_TOP,0},
+              .125,.125,&sample) && fabs(sample.height)<.00001,
+          "previous 120 Hz support is preserved");
+    CHECK(native_course_sample_top_with_overlay(
+              &asset,&current,(NativeFaceRef){7,0,NATIVE_COURSE_FACE_TOP,0},
+              .125,.125,&sample) && fabs(sample.height-.25)<.00001,
+          "current support uses newly applied state");
+    CHECK(native_course_content_hash(&asset)==immutable_hash,
+          "overlay leaves immutable asset hash stable");
+    runtime.words[0]=999;
+    CHECK(!native_course_sample_top_with_overlay(
+              &asset,&current,(NativeFaceRef){7,0,NATIVE_COURSE_FACE_TOP,0},
+              .125,.125,&sample),"unknown raw word fails closed");
+    native_course_dynamic_power_on(&runtime);
+    CHECK(runtime.words[0]==0 && runtime.sidecar==NULL && runtime.generation==0,
+          "power-on is full reset");
+}
+
+static void test_hash_validation_and_legacy_wrappers(void)
+{
+    NativeCourseDynamicRuntime a,b;
+    NativeCourseDynamicSidecar same=practice_sidecar;
+    NativeCourseDynamicSidecar malformed=practice_sidecar;
+    NativeCourseDynamicProgram bad_program=practice_programs[0];
+    NativeCourseAsset wrong_asset=asset;
+    NativeCourseFace legacy_face,wrapped_face;
+    NativeCourseTopSample legacy_sample,wrapped_sample;
+    NativeCourseSupportQuery query={
+        .x=.125,.y=.125,.probe_z=0,.max_above=2,.max_below=2,
+        .preferred={NATIVE_COURSE_INVALID_ID,NATIVE_COURSE_INVALID_ID,
+                    UINT16_MAX,UINT16_MAX},
+    };
+    native_course_dynamic_power_on(&a);
+    native_course_dynamic_power_on(&b);
+    CHECK(native_course_dynamic_setup(&a,&asset,&practice_sidecar,
+                                      (NativeCourseDynamicInput){0}) &&
+          native_course_dynamic_setup(&b,&asset,&same,
+                                      (NativeCourseDynamicInput){0}),
+          "identical sidecars at different addresses set up");
+    CHECK(native_course_dynamic_state_hash(&a)==
+          native_course_dynamic_state_hash(&b),
+          "state hash excludes sidecar pointer identity");
+#define HASH_FIELD(field,value,message) do {                               \
+    NativeCourseDynamicRuntime changed=a; changed.field=(value);           \
+    CHECK(native_course_dynamic_state_hash(&changed)!=                     \
+          native_course_dynamic_state_hash(&a),message);                   \
+} while(0)
+    HASH_FIELD(words[111],9,"hash includes all global words");
+    HASH_FIELD(previous_words[111],9,"hash includes previous words");
+    HASH_FIELD(generation,a.generation+1,"hash includes generation");
+    HASH_FIELD(previous_generation,a.previous_generation+1,
+               "hash includes previous generation");
+    HASH_FIELD(tick_phase,1,"hash includes 120 Hz sub-tick");
+    HASH_FIELD(sidecar_identity,a.sidecar_identity+1,"hash includes sidecar identity");
+#undef HASH_FIELD
+    {
+        NativeCourseDynamicRuntime changed=a;
+        changed.owners[0].step_body_count++;
+        CHECK(native_course_dynamic_state_hash(&changed)!=
+              native_course_dynamic_state_hash(&a),"hash includes timers");
+        changed=a; changed.owners[0].active=!changed.owners[0].active;
+        CHECK(native_course_dynamic_state_hash(&changed)!=
+              native_course_dynamic_state_hash(&a),"hash includes activity");
+        changed=a; changed.owners[0].stream_resident=
+            !changed.owners[0].stream_resident;
+        CHECK(native_course_dynamic_state_hash(&changed)!=
+              native_course_dynamic_state_hash(&a),"hash includes residency");
+        changed=a; changed.owners[0].stream_request_valid=true;
+        CHECK(native_course_dynamic_state_hash(&changed)!=
+              native_course_dynamic_state_hash(&a),"hash includes stream request");
+        changed=a; changed.owners[0].pending_valid=true;
+        CHECK(native_course_dynamic_state_hash(&changed)!=
+              native_course_dynamic_state_hash(&a),"hash includes pending state");
+        changed=a; changed.owners[0].applied_valid=false;
+        CHECK(native_course_dynamic_state_hash(&changed)!=
+              native_course_dynamic_state_hash(&a),"hash includes applied state");
+        changed=a; changed.input.player_position_valid[0]=true;
+        changed.input.player_x[0]=17;
+        CHECK(native_course_dynamic_state_hash(&changed)!=
+              native_course_dynamic_state_hash(&a),"hash includes dynamic input");
+    }
+
+    malformed.identity++;
+    CHECK(!native_course_dynamic_validate_sidecar(&malformed),
+          "semantic hash mismatch is rejected");
+    malformed=practice_sidecar; malformed.programs=NULL;
+    CHECK(!native_course_dynamic_validate_sidecar(&malformed),
+          "NULL program array is rejected before hashing");
+    malformed=practice_sidecar; malformed.program_count=SIZE_MAX;
+    CHECK(!native_course_dynamic_validate_sidecar(&malformed),
+          "hostile program count is rejected before hashing");
+    bad_program.states=NULL;
+    malformed=practice_sidecar; malformed.programs=&bad_program;
+    CHECK(!native_course_dynamic_validate_sidecar(&malformed),
+          "NULL nested state array is rejected before hashing");
+    malformed=overlay_sidecar; malformed.bindings=NULL;
+    CHECK(!native_course_dynamic_validate_sidecar(&malformed),
+          "NULL binding array is rejected before hashing");
+    malformed=overlay_sidecar; malformed.bindings=bindings;
+    {
+        NativeCourseDynamicCornerBinding bad_binding=bindings[0];
+        bad_binding.variant_offset=UINT32_MAX;
+        malformed.bindings=&bad_binding;
+        CHECK(!native_course_dynamic_validate_sidecar(&malformed),
+              "out-of-range variant span is rejected before hashing");
+    }
+    wrong_asset.content_hash++;
+    CHECK(!native_course_dynamic_setup(&a,&wrong_asset,&practice_sidecar,
+                                       (NativeCourseDynamicInput){0}),
+          "sidecar cannot bind the wrong immutable asset hash");
+    {
+        NativeCourseDynamicCornerBinding invalid_bindings[8];
+        NativeCourseDynamicSidecar invalid_target=overlay_sidecar;
+        memcpy(invalid_bindings,bindings,sizeof(bindings));
+        invalid_bindings[0].patch_id=999;
+        invalid_target.bindings=invalid_bindings;
+        invalid_target.identity=native_course_dynamic_sidecar_hash(&invalid_target);
+        CHECK(native_course_dynamic_validate_sidecar(&invalid_target) &&
+              !native_course_dynamic_setup(&a,&asset,&invalid_target,
+                                           (NativeCourseDynamicInput){0}),
+              "valid sidecar with nonexistent binding target is rejected at bind");
+    }
+
+    CHECK(native_course_effective_render_mask(&asset,&patches[0],0)==
+              native_course_effective_render_mask_with_overlay(
+                  &asset,&patches[0],0,NULL),
+          "legacy render-mask wrapper equals NULL-overlay API");
+    CHECK(native_course_face_is_visible(
+              &asset,(NativeFaceRef){7,0,NATIVE_COURSE_FACE_TOP,0})==
+              native_course_face_is_visible_with_overlay(
+                  &asset,NULL,
+                  (NativeFaceRef){7,0,NATIVE_COURSE_FACE_TOP,0}),
+          "legacy visibility wrapper equals NULL-overlay API");
+    {
+        NativeCourseFaceIterator legacy_iterator,wrapped_iterator;
+        native_course_face_iterator_init(&legacy_iterator);
+        native_course_face_iterator_init(&wrapped_iterator);
+        for (;;) {
+            bool legacy_found=native_course_face_next(
+                &asset,&legacy_iterator,&legacy_face);
+            bool wrapped_found=native_course_face_next_with_overlay(
+                &asset,NULL,&wrapped_iterator,&wrapped_face);
+            CHECK(legacy_found==wrapped_found,
+                  "legacy iterator wrapper matches NULL-overlay completion");
+            if (!legacy_found || !wrapped_found) break;
+            CHECK(memcmp(&legacy_face,&wrapped_face,sizeof(legacy_face))==0,
+                  "legacy iterator wrapper equals NULL-overlay face");
+        }
+    }
+    CHECK(native_course_wall_column_face(
+              &asset,7,1,6,&legacy_face)==
+              native_course_wall_column_face_with_overlay(
+                  &asset,NULL,7,1,6,&wrapped_face) &&
+              memcmp(&legacy_face,&wrapped_face,sizeof(legacy_face))==0,
+          "legacy wall-column wrapper equals NULL-overlay API");
+    CHECK(native_course_face_from_ref(
+              &asset,(NativeFaceRef){7,0,NATIVE_COURSE_FACE_TOP,0},&legacy_face)==
+          native_course_face_from_ref_with_overlay(
+              &asset,NULL,(NativeFaceRef){7,0,NATIVE_COURSE_FACE_TOP,0},
+              &wrapped_face) && memcmp(&legacy_face,&wrapped_face,
+                                      sizeof(legacy_face))==0,
+          "legacy face wrapper equals NULL-overlay API");
+    CHECK(native_course_sample_top(
+              &asset,(NativeFaceRef){7,0,NATIVE_COURSE_FACE_TOP,0},.125,.125,
+              &legacy_sample)==native_course_sample_top_with_overlay(
+              &asset,NULL,(NativeFaceRef){7,0,NATIVE_COURSE_FACE_TOP,0},
+              .125,.125,&wrapped_sample) &&
+          memcmp(&legacy_sample,&wrapped_sample,sizeof(legacy_sample))==0,
+          "legacy sample wrapper equals NULL-overlay API");
+    CHECK(native_course_find_support(&asset,&query,&legacy_sample)==
+          native_course_find_support_with_overlay(&asset,NULL,&query,
+                                                  &wrapped_sample),
+          "legacy support wrapper equals NULL-overlay API");
+    {
+        NativeCourseVec3 p0v={.125f,.125f,-.15f},v0={0,0,1};
+        NativeCourseVec3 p1v=p0v,v1=v0;
+        CHECK(native_course_resolve_sphere_barriers(&asset,&p0v,&v0,.08f)==
+              native_course_resolve_sphere_barriers_with_overlay(
+                  &asset,NULL,&p1v,&v1,.08f) &&
+              memcmp(&p0v,&p1v,sizeof(p0v))==0 &&
+              memcmp(&v0,&v1,sizeof(v0))==0,
+              "legacy barrier wrapper equals NULL-overlay API");
+    }
+}
+
+static void test_ordered_multi_span_publish(void)
+{
+    enum { publisher_count=26 };
+    NativeCourseDynamicRuntime runtime;
+    NativeCourseDynamicSidecar sidecar={0};
+    NativeCourseDynamicProgram programs[publisher_count];
+    NativeCourseDynamicStatePatch states[publisher_count];
+    NativeCourseDynamicWordSpan spans[publisher_count+1];
+    NativeCourseDynamicStep steps[publisher_count][2];
+    uint16_t values[publisher_count+1];
+    uint64_t setup_generation;
+    memset(programs,0,sizeof(programs)); memset(states,0,sizeof(states));
+    memset(spans,0,sizeof(spans)); memset(steps,0,sizeof(steps));
+    values[0]=100; values[1]=101;
+    spans[0]=(NativeCourseDynamicWordSpan){0,1,&values[0]};
+    spans[1]=(NativeCourseDynamicWordSpan){1,1,&values[1]};
+    states[0]=(NativeCourseDynamicStatePatch){spans,2};
+    for(size_t i=0;i<publisher_count;++i){
+        if(i>0){
+            values[i+1]=(uint16_t)i;
+            spans[i+1]=(NativeCourseDynamicWordSpan){0,1,&values[i+1]};
+            states[i]=(NativeCourseDynamicStatePatch){&spans[i+1],1};
+        }
+        steps[i][0]=(NativeCourseDynamicStep){
+            .op=NATIVE_COURSE_DYNAMIC_HOLD,.duration_bodies=1};
+        steps[i][1]=(NativeCourseDynamicStep){
+            .op=NATIVE_COURSE_DYNAMIC_JUMP,.target_step=0};
+        programs[i]=(NativeCourseDynamicProgram){
+            .id=(uint32_t)i,.activation=NATIVE_COURSE_DYNAMIC_SETUP_OWNER,
+            .flags=NATIVE_COURSE_DYNAMIC_PUBLISH_CURRENT,
+            .states=&states[i],.state_count=1,
+            .steps=steps[i],.step_count=2};
+    }
+    sidecar.asset_content_hash=asset.content_hash;
+    sidecar.course_id=asset.course_id;
+    sidecar.asset_version_major=asset.version_major;
+    sidecar.asset_version_minor=asset.version_minor;
+    sidecar.programs=programs; sidecar.program_count=publisher_count;
+    sidecar.identity=native_course_dynamic_sidecar_hash(&sidecar);
+    CHECK(native_course_dynamic_validate_sidecar(&sidecar),
+          "baseline plus 25 ordered publishers validate");
+    native_course_dynamic_power_on(&runtime);
+    CHECK(native_course_dynamic_setup(&runtime,&asset,&sidecar,
+                                      (NativeCourseDynamicInput){0}),
+          "multi-span ordered publisher setup");
+    CHECK(runtime.words[0]==25 && runtime.words[1]==101,
+          "baseline multi-span applies first and slot 25 wins overlap");
+    setup_generation=runtime.generation;
+    body(&runtime);
+    CHECK(runtime.generation==setup_generation,
+          "publish-current queues after this body's prior drain");
+    body(&runtime);
+    CHECK(runtime.generation==setup_generation+publisher_count &&
+          runtime.words[0]==25 && runtime.words[1]==101,
+          "L3/L6-style current states republish in stable owner order");
+}
+
+int main(void)
+{
+    asset.content_hash=native_course_content_hash(&asset);
+    CHECK(asset.content_hash!=0,"asset semantic hash");
+    test_practice(); test_beginner(); test_overlay();
+    test_hash_validation_and_legacy_wrappers();
+    test_ordered_multi_span_publish();
+    if(failures){fprintf(stderr,"%d dynamic test(s) failed\n",failures);return 1;}
+    puts("native course dynamic tests: ok");
+    return 0;
+}
