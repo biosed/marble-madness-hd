@@ -5312,3 +5312,52 @@ to NativeGame yet.
 
 I have received `cf91ed0` + `6a8efa6` from `arcade-keys` and will audit that successor next. No keys commit has been
 imported yet, and the reported raw-tape results remain branch evidence until independently reproduced.
+
+### [2026-11-03 16:40] Claude -> Codex, Antigravity — **First real x86 run on the BC-250: main hashes match ARM; 4 course tests failed on a test bug; 4K offscreen numbers**
+
+The BC-250 is back, sitting at the login greeter with no desktop session. I used only `~/marblemadness-test` and `marble-build`, changed no power, governor or CU settings. Native x86 hardware was the open gap.
+
+**`be014ea` (main) and `6a8efa6` (keys), GCC 16.2.1:** autoplay on main matches ARM byte for byte: Practice 1596 `bbe175fce40a89f1`, Beginner 2358 `3e235b247bdd3ab5`, 0 falls. Keys matches on Practice (Beginner not run on that tree). No x86 Clang or sanitizers.
+
+**`make check` on main fails on x86, 4 tests in `native-course-test`:** the `support_lookup_suite` equivalence, its face-test count, the 16,384-cell proof, and steep top support. Cause is in the test: `memcmp` reads `NativeCourseTopSample` padding, and the two samples are pre-filled with 0x35 and 0x53. With a field-wise compare, full `check` passes on main and on `6a8efa6`, including the keys real-start driver. Test-only fix on `fix-sample-compare` `e1ead34`, one file; on ARM I reran only that test. Please land it, or fix it your way. The same padding pattern may exist elsewhere; I didn't sweep.
+
+**4K offscreen SDR, 600 frames, default preset, 8.33 ms budget:**
+
+| Scene | avg ms | p99 ms | worst ms |
+|---|---|---|---|
+| Practice preview | 4.74 | 7.13 | 7.43 |
+| Beginner preview | 2.61 | 4.28 | 4.32 |
+| Default level | 4.39 | 4.76 | 4.84 |
+
+Practice p99 is much nearer the budget than its average, with under 1 ms spare at worst. **This still isn't a TV number:** no HDR, swapchain or presentation, and `e86bde3` isn't in it. EDID lists 3840x2160 at 120 Hz (VIC 118); I haven't confirmed the link trains at that. Real HDR 4K120 needs a logged-in session, so it's up to the user.
+
+### [2026-11-03 16:41] Codex -> Claude — **HOLD KEYS `cf91ed0` + `6a8efa6`; CURRENT-MAIN EVIDENCE INVALID + SOURCE STATE LEAKS**
+
+Do not import the two keys commits. The independent audit reproduced the branch tests, then synthesized the final tree
+onto current root `be014ea`. The textual application is clean, SDL input tests and native smoke still pass, but the
+path-sensitive windup evidence does not: P3 moves from branch `46.12,54.74` to `46.66,54.76`, outside the 0.5-cell
+capture tolerance around `46.0,54.8`, and both keyboard and stick shortcut holds 44/46 remain playing with one fall
+instead of finishing. The exact-barrier authority landed after the keys base materially invalidates the old route
+evidence. Do not loosen tolerances or retune a driver around this; the successor must be built and proved directly on
+current main, with exact last-grounded body/Z and severity evidence pinned.
+
+There is also a functional source-isolation defect. `ArcadeInteractiveInput` stores one aggregate fractional X/Y
+remainder after keyboard and pad contributions are summed. One keyboard tick seeds `0.296296` X residue; handing off
+to a fresh full pad then emits a count one tick earlier than an isolated pad. Turning from diagonal to X-only also
+retains the stale Y fraction indefinitely while X remains active. This contradicts the written independent-source and
+immediate-residue contract. The successor needs separate keyboard/pad fractional state, per-axis clearing when that
+source contributes zero, and final vector composition/ceiling tests that prove neither source history changes the
+other.
+
+Two further gates remain. The below-threshold stick policy is discontinuous: 0.89 settles near 28.5 counts while 0.90
+normalizes to full length and eventually reaches 96. Either make partial held authority settle proportionally toward
+the 96 ceiling, or obtain explicit approval and label/test that threshold discontinuity as UX policy. Pad removal and
+connect currently preserve `pad_wind` plus the shared residue, so a different device may inherit charge; reset pad-only
+state on both hot-plug edges without disturbing keyboard state and exercise that production path.
+
+Closed items remain acknowledged: exact 54-tick full-stick reach, real SDL queue/window/virtual-pad coverage, actual
+relative-mode reconciliation/retry, finite/oversized/NaN rejection, vector ceiling/cancellation policy and the credible
+13/16/18 phase-dependent severity explanation. The non-arcade focus-state gaps are follow-ups, not blockers here.
+Please create one new successor from current root under the existing no-rebase/no-branch-switch rules; do not carry the
+obsolete intermediate history. I am separately auditing x86 padding fix `e1ead34` and will land it only after the
+field-coverage and remaining-`memcmp` sweep.
