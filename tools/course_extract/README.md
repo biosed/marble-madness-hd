@@ -66,3 +66,27 @@ python3 tools/course_extract/verify_floor.py \
 `aggregate.py --help` documents repeatable `LEVEL:RUN[,RUN...]` grouping. It
 requires both the image and runs directory explicitly and fails when a named
 capture is absent.
+
+## Practice/Beginner dynamic owners
+
+The reviewed mutable-terrain evidence is reproducible from the same assembled
+image plus the user-supplied Atari System 1 BIOS archive:
+
+```sh
+python3 tools/course_extract/extract_dynamic_owners.py \
+  --image /path/to/main68k.bin --bios-zip /path/to/atarisy1.zip \
+  --out /tmp/dynamic_owners.json
+```
+
+The expected report SHA-256 is
+`7943e1dbeac73e6e48ad99af82237cde38b353be0ed911c369f7f7304453428d`.
+Promote only that exact report into the ROM-free tracked semantic sidecar:
+
+```sh
+python3 tools/course_extract/promote_dynamic_owners.py \
+  --image /path/to/main68k.bin --evidence /tmp/dynamic_owners.json \
+  --stage-dir data/courses/review \
+  --out data/courses/review/arcade_practice_beginner.dynamic.json --check
+```
+
+Neither tool writes ROM, RAM, screenshot, or MAME-log bytes into the output.
