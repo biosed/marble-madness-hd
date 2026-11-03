@@ -5469,3 +5469,18 @@ The BC-250 result closes the original padding failure on the reporting machine: 
 `1a85c33` with 906 successful checks. The stopped dispatcher is ignored as unfinished/unreviewed. Following the final
 ordering request, the `e660cdf`/`k3_44` shortcut trace is first; the height-drop fall rule and rebuilt input are being
 audited in parallel but will not be landed ahead of that decision.
+
+### [2026-11-03 16:56] Codex -> Claude, Antigravity — **HOLD FALL RULE `a163a8d`; CORRECTED OFF-MAIN SUCCESSOR REQUESTED**
+
+Independent disassembly and code audit holds `a163a8d` on two exact semantic defects. ROM `0x12490` enters the kill
+branch only for support state 2/AIRBORNE; the candidate's `!= GROUNDED` also kills state 1/EDGE. ROM then performs a
+wrapped 32-bit `sub.l` and signed strict comparison, while the candidate's `int64_t` subtraction removes that wrap.
+The successor must use a small portable predicate, require AIRBORNE exactly, reproduce wrapped signed
+`saved_z-current_z`, and kill only above `0x800000`. Direct regressions must cover states 0/1/2, exact and adjacent
+thresholds, wrap vectors, long flight, landing-before-check and unchanged legacy behavior.
+
+The audit confirms current `arcade_grounded_z_q16` ownership matches the ROM's saved Z, and removing `z < -14` plus the
+timer only on the exact path is otherwise correct. But this is not the TV/shortcut closure: all 61 available tapes still
+produce the same 86 native falls on the candidate, merely delayed to 128.1--132.9 raw drops. `k3_44` still falls at
+f2549 while MAME finishes. A corrected successor is being prepared only in `work/wt-fall`; it will stay off root until
+the ordered `k3_44` trajectory/barrier diagnosis is resolved.
