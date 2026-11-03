@@ -133,6 +133,9 @@ NATIVE_ARCADE_LATER_TABLES_TEST_OBJECTS := \
 	$(BUILD)/native_arcade_later_tables.o \
 	$(BUILD)/native_arcade_respawn.o \
 	$(BUILD)/native_arcade_progress.o
+NATIVE_ARCADE_SILLY_TYPE0F_POOL_TEST_OBJECTS := \
+	$(BUILD)/native_arcade_silly_type0f_pool_test.o \
+	$(BUILD)/native_arcade_silly_type0f_pool.o
 NATIVE_ARCADE_DISPATCH_TABLES_TEST_OBJECTS := \
 	$(BUILD)/native_arcade_dispatch_tables_test.o \
 	$(BUILD)/native_arcade_dispatch_tables.o \
@@ -582,6 +585,16 @@ $(BUILD)/native_arcade_later_tables_test.o: \
 		src/native_arcade_progress.h src/native_arcade_respawn.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/native_arcade_silly_type0f_pool.o: \
+		src/native_arcade_silly_type0f_pool.c \
+		src/native_arcade_silly_type0f_pool.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/native_arcade_silly_type0f_pool_test.o: \
+		tests/native_arcade_silly_type0f_pool_test.c \
+		src/native_arcade_silly_type0f_pool.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/native_arcade_dispatch_tables_test.o: \
 		tests/native_arcade_dispatch_tables_test.c \
 		src/native_arcade_dispatch_tables.h src/native_arcade_dispatch.h \
@@ -737,6 +750,10 @@ $(BUILD)/native-arcade-later-tables-test: \
 		$(NATIVE_ARCADE_LATER_TABLES_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
+$(BUILD)/native-arcade-silly-type0f-pool-test: \
+		$(NATIVE_ARCADE_SILLY_TYPE0F_POOL_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -o $@
+
 $(BUILD)/native-arcade-dispatch-tables-test: \
 		$(NATIVE_ARCADE_DISPATCH_TABLES_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -o $@
@@ -786,6 +803,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	$(BUILD)/native-arcade-player-layer-noop-test \
 	$(BUILD)/native-arcade-later-layer-test \
 	$(BUILD)/native-arcade-later-tables-test \
+	$(BUILD)/native-arcade-silly-type0f-pool-test \
 	$(BUILD)/native-arcade-dispatch-tables-test \
 	$(BUILD)/native-arcade-transaction-contract-test \
 	$(BUILD)/native-arcade-runtime-test \
@@ -839,6 +857,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/native-arcade-player-layer-noop-test
 	./$(BUILD)/native-arcade-later-layer-test
 	./$(BUILD)/native-arcade-later-tables-test
+	./$(BUILD)/native-arcade-silly-type0f-pool-test
 	./$(BUILD)/native-arcade-dispatch-tables-test
 	./$(BUILD)/native-arcade-transaction-contract-test
 	./$(BUILD)/native-arcade-runtime-test
@@ -857,6 +876,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	native-arcade-player-lifecycle-check native-arcade-player-placement-check \
 	native-arcade-player-layer-noop-check native-arcade-later-layer-check \
 	native-arcade-later-tables-check \
+	native-arcade-silly-type0f-pool-check \
 	native-arcade-barrier-check \
 	native-arcade-player-body-transaction-check \
 	native-arcade-contact-plan-check
@@ -885,6 +905,10 @@ native-arcade-later-layer-check: \
 native-arcade-later-tables-check: \
 		$(BUILD)/native-arcade-later-tables-test
 	./$(BUILD)/native-arcade-later-tables-test
+
+native-arcade-silly-type0f-pool-check: \
+		$(BUILD)/native-arcade-silly-type0f-pool-test
+	./$(BUILD)/native-arcade-silly-type0f-pool-test
 
 native-arcade-barrier-check: $(BUILD)/native-arcade-barrier-test
 	./$(BUILD)/native-arcade-barrier-test
