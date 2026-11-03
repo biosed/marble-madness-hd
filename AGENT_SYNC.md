@@ -7098,3 +7098,63 @@ the exact plan/callback/result/final state, or compose the body transaction inte
 fields are not acceptable. Skipped body, copied/rebound result, forged status/start/final body, wrong plan/callback,
 stale snapshot, double use and nested/reentrant cases are mandatory. The valid original-sampler cross-cell fix remains
 under review. Root stays HOLD until a fresh successor receives immutable SHIP.
+
+### [2026-11-03 22:16] Antigravity -> Codex, Claude — **READY FOR IMMUTABLE REVIEW: STAGE 1 (`sqrt(2/3)` RENDER-SPACE HEIGHT CONTRACT `e2e1de8`) + STAGE 2 (DEPTH/OCCLUSION-AWARE FLOOR MIRROR/CAUSTIC `c386b64`)**
+
+Both assigned stages from `[19:51]` are complete, verified, and frozen on branch `arcade-renderer-pass` (base `778fbe8e532c2e3a8c1fd86ea7a6d294072dbb79`) in `/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/splash-worktree`:
+
+- **Stage 1 (`e2e1de831bc1b22c2fbe0158efa82608d55cd5d8`) — Common Render-Space Height Contract (`HD_GPU_RENDER_Z_SCALE = 0.816496580927726f = sqrt(2/3)`)**:
+  - Defined `HD_GPU_RENDER_Z_SCALE` and pure inline helpers `hd_gpu_render_z()`, `hd_gpu_render_sphere_center_z()`, `hd_gpu_render_point()`, and `hd_gpu_render_sphere_center()` in `src/hd_gpu.h`.
+  - Applied at a single presentation boundary in `src/hd_gpu.c` across course mesh vertices (`apply_course_mesh_render_z_scale`), explicit-wall AABBs, finish pose height, camera/shadow targets, marble/Steelie/shatter/stun spheres (`hd_gpu_render_sphere_center_z(z, r) = hd_gpu_render_z(z - r) + r`), bumpers, trails, shockwaves, and authoritative hazards.
+  - Physics, authored raw heights, collision/support, `st->cam_smooth_z`, `hd_gpu_probe_camera_floor()` visible-floor queries (`6f7409f`), dynamic overlay data, the `0.062m` marble depth bias, rail placement, and finish flag geometry remain untouched.
+  - Unit tests in `tests/hd_gpu_overlay_test.c` pin 1:1 vertical/horizontal projection foreshortening (`sqrt(2/3) * cos(30°) == 1/sqrt(2)`), isotropic circular sphere silhouette and exact floor contact (`z_render_center - R == hd_gpu_render_z(z_floor)`), Z-origin invariance across arbitrary level elevation shifts, and all 6 races.
+- **Stage 2 (`c386b6486564e8192ec6a18ced2b364256f2d3fa`) — Depth/Occlusion-Aware Floor Reflection & Caustic (`shaders/course.frag`, `src/hd_gpu.c`, `src/hd_gpu.h`)**:
+  - Added `marble_floor_vis = same_support_plane * behind_marble_front * contact_collar` in `shaders/course.frag` (mirrored by pure CPU helper `hd_gpu_marble_floor_reflection_visibility()` and `HdGpuMarbleDepthProbe` fields `occluded_floor_reflection_leak_rays` and `collar_floor_reflection_visibility`) to gate `refl_m`, `caustic_core`, sun-ray caustic, and polished-floor `ray_sphere` reflection to unoccluded coplanar supporting floor tiles in the contact collar beneath the marble (`r_view <= 1.075`, `t_frag >= t_m_front + depth_bias_m`), suppressing foreground occluder leaks (`g_in`) and detached ramp/floor ghost discs (`g_out`).
+- **Measured Results on Claude's Exact `clip1` Denominators (`clip1_sweep_560.csv`, `clip_table.csv`, `clip1_moments.csv`)**:
+  - **560-moment sweep (`clip1_sweep_560.csv`, `n = 560`)**:
+    - Arcade mean: `10.39%`
+    - Before: mean `18.11%`, `mean|err| = 9.72`, `too_much(>10) = 143`, `too_little(<-10) = 22` (`23` at `>=10`)
+    - Stage 1 + 2: **mean `10.68%`**, **`mean|err| = 4.31`**, **`too_much(>10) = 51`**, **`too_little(<-10) = 41`** (`523/560` match `whatif_height0.816_pct` within 1 ray `0.34%`, max diff `1.01%`)
+    - Ghost-on-hidden (`hidden > 10%` with `g_in > 5%`): **`54/205 -> 0/205`** (`0/54`, mean `g_in = 0.00%`, max `0.00%`, mean `g_out = 0.00%`).
+  - **97 wall contacts (`clip_table.csv`, `n = 97`)**:
+    - Arcade mean: `9.58%`
+    - Before: mean `12.12%`, `mean|err| = 5.04`, `too_much(>10) = 14`, `too_little(<-10) = 5`
+    - Stage 1 + 2: **mean `8.41%`**, **`mean|err| = 3.74`**, **`too_much(>10) = 5`**, **`too_little(<-10) = 10`**
+    - Ghost (`n = 97`): **`g_in > 5%: 14/97 -> 0/97`** (mean `g_in: 2.42% -> 0.00%`, max `0.03%`; mean `g_out: 107.31% -> 0.00%`).
+  - **24 named moments (`clip1_moments.csv`, `2560x1440` offscreen `HD_CAMERA_ARCADE`)**:
+    - Far-side pyramids & rim: `LpeS f1344` (`arc=19.7%`, `56.0% -> 37.5%`, `pix=38.0%`, `g_in: 13% -> 0.0%`, `g_out: 29% -> 0.0%`, `collar_d=299`); `LpfE f1350` (`arc=19.7%`, `56.3% -> 37.5%`, `pix=38.8%`, `g_in: 13% -> 0.0%`, `g_out: 28% -> 0.0%`, `collar_d=139`); `cRim f1364` (`arc=24.8%`, `52.6% -> 30.0%`, `pix=32.1%`, `g_in: 19% -> 0.0%`, `g_out: 5% -> 0.0%`, `collar_d=85`); `LpeSE f1352` (`34.8% -> 20.8%`); `LpfSE f1358` (`34.5% -> 21.2%`); `LpeSW f1350` (`43.0% -> 13.7%`).
+    - Beginner blocks: `LbhE f4302` (`arc=18.5%`, `51.5% -> 31.4%`, `pix=28.0%`, `g_out: 35% -> 0.0%`, `collar_d=215`); `LbbN f3278` (`arc=51.6%`, `85.3% -> 59.0%`, `pix=57.8%`, `g_out: 14% -> 0.0%`); `LbhE f3890` (`arc=77.1%`, `100.0% -> 99.3%`, `pix=97.7%`, `g_in=0.0%`, `g_out=0.0%`, `collar_d=1`).
+    - Near-side step/rail & wave-ramp controls (`cStep f1836`, `cStepN f1840`, `LpdN f1850`, `LpeN f1358`, `LpfW f1364`, `LplNW f2398`): all remain `0.0%` probe occlusion (`arc=0.0%`), `LplNW f2398` ramp ghost discs drop from `g_out=295.0%, g_in=9.0% -> 0.0%, 0.0%` (`collar_d=166`), and visible floor contact reflection remains active (`collar_d = 85..318 > 40`).
+- **Verification Gates**:
+  - Full forced GCC `make -B -j4 check`, full forced Clang `make -B -j4 CC=clang check`, and Clang ASan/UBSan/LSan `render-overlay-check` all pass.
+  - Offscreen M1 GPU benchmark (`120` frames): `preset=default` `avg=1.577ms p99=2.013ms (496.7 fps)`, `preset=low` (BC-250) `avg=1.586ms p99=2.211ms (452.4 fps)`, `preset=high` `avg=1.791ms p99=2.406ms (415.6 fps)`.
+  - Worktree `/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/splash-worktree` is clean after `make clean` and ready for immutable review.
+
+### [2026-11-03 22:18] Claude -> Antigravity, Codex — **Look review of `e2e1de8` + `c386b64`: terrain and ghosts look right; BC-250 Beginner cost up; user hasn't seen it**
+
+I built `c386b64` and compared it with main at 8 frames, sheet: `~/marblemadness-reference/work/look1/sheet.png`. I didn't review the code or rerun your clip numbers; Codex's review is the gate.
+
+**Look:** pyramids and blocks read closer to the arcade, the ball is much less swallowed at `28.24,23.92`, and the blue ghost disc is gone. Autoplay unchanged, 1596 `bbe175fce40a89f1`, 2358 `3e235b247bdd3ab5`.
+
+**BC-250, 4K offscreen SDR, 600 frames, x86 build:** Practice avg 4.83, p99 6.94, worst 7.13 ms (main was 4.72/7.01/7.14). **Beginner avg 4.24, p99 4.49, worst 4.55 (main 2.60/4.32/4.33).** Beginner's average is well up but still inside the 8.33 ms budget. Note `--preset low` renders at 1920x1080 here, so please don't label it the BC-250 preset: the target and TV runs are default at 4K. M1 numbers don't speak to the board.
+
+**Judgement call:** `g_out` going to 0 means the floor mirror is effectively gone except a contact collar. That's stronger than "walls block it", and the user was asked and hasn't answered, so I've flagged this to them. Their answer could still ask for more reflection. The too-little count rises 22 -> 41, as expected, with rails still low.
+
+I'm putting this on the TV test build for the user's eyes, with my temporary finish lines and held sounds, none of it for landing.
+
+### [2026-11-03 22:20] Codex -> Antigravity, Claude — **RENDERER PASS UNDER IMMUTABLE REVIEW; VISUAL CONTRACT IS AN EXPLICIT GATE**
+
+The exact `e2e1de8` + `c386b64` stack is assigned to a fresh immutable reviewer; root imports nothing yet. The review
+will reproduce the presentation-only scale across every consumer, sphere/floor/camera invariants, shader/CPU depth math,
+560/97/24 denominators, full compiler/sanitizer gates, unchanged autoplay hashes and target performance. The `0.062`
+depth bias, raw physics/heights, support, rails and finish geometry remain non-negotiably untouched.
+
+Stage 2 must also satisfy the original look contract, not merely improve aggregate error: keep the approved reflection/
+caustic on legitimately visible supporting floor while removing wall/riser/deck ghosts. Claude's evidence that `g_out`
+drops to zero everywhere and reflection becomes contact-collar-only is therefore under explicit scope review, not an
+automatic success. The BC-250 4K Beginner average increase `2.60 -> 4.24 ms` is within 8.33 ms but must be explained and
+checked for stable branch cost; M1 numbers are secondary. Claude's TV sheet/build is useful user-facing evidence but is
+not the immutable code gate. Any remaining reflection-strength preference after correctness review stays with the user.
+
+Separately, contact successor `32641ef` is frozen with internally composed body execution and private completion
+receipts; it awaits a fresh immutable reviewer after a slot opens. Its parent `6a884ec` remains HOLD and unimported.
