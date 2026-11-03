@@ -195,23 +195,31 @@ static void test_terrain_push_exhaustive(void)
         INT32_C(0x3000), INT32_C(0x2c00),
         INT32_C(0x2800), INT32_C(0x2400),
     };
+    static const int16_t heights[] = {
+        INT16_MIN, -1, 0, 1, 4, INT16_MAX,
+    };
 
     puts("exact FUN_1706C terrain-push boundaries");
     for (unsigned side = 0; side < 4; ++side) {
         for (unsigned eighth = 0; eighth < 8; ++eighth) {
-            for (unsigned flag = 0; flag <= 4; ++flag) {
-                for (int height = -1; height <= 1; ++height) {
+            for (unsigned flag = 0; flag <= UINT8_MAX; ++flag) {
+                for (size_t h = 0;
+                     h < sizeof(heights) / sizeof(heights[0]); ++h) {
                     ArcadeSupportTerrain terrain = {0};
                     ArcadePlanarBody body = {
                         INT32_C(0x12345678), -INT32_C(0x1234567), 0, 0,
                     };
                     int32_t expected_x = 0;
                     int32_t expected_y = 0;
-                    const bool flag_qualifies = flag == 1 || flag == 2;
+                    const int signed_flag = flag < 0x80u
+                                                ? (int)flag
+                                                : (int)flag - 0x100;
+                    const bool flag_qualifies =
+                        signed_flag != 0 && signed_flag < 3;
 
                     terrain.edge_flag[side] = (uint8_t)flag;
-                    terrain.edge_height[side] = (int16_t)height;
-                    if (flag_qualifies && height > 0) {
+                    terrain.edge_height[side] = heights[h];
+                    if (flag_qualifies && heights[h] > 0) {
                         switch (side) {
                         case 0:
                             if (eighth < 4) expected_x = push[eighth];
@@ -237,7 +245,7 @@ static void test_terrain_push_exhaustive(void)
                               body.velocity_y == expected_y,
                           "edge %u eighth %u flag %u height %d gives "
                           "(%" PRId32 ",%" PRId32 ")",
-                          side, eighth, flag, height,
+                          side, eighth, flag, (int)heights[h],
                           expected_x, expected_y);
                 }
             }
@@ -255,7 +263,9 @@ static void test_terrain_push_exhaustive(void)
                     bool matches = false;
 
                     terrain.corner_bits = (uint8_t)(UINT8_C(1) << corner);
-                    terrain.corner_height[corner] = (int16_t)height;
+                    terrain.edge_height[corner] = (int16_t)height;
+                    terrain.corner_height[corner] =
+                        height > 0 ? INT16_MIN : INT16_MAX;
                     switch (corner) {
                     case 0: matches = fa < 4 && fb >= 4; break;
                     case 1: matches = fa >= 4 && fb >= 4; break;
@@ -306,7 +316,7 @@ static void test_terrain_push_exhaustive(void)
             .edge_flag = {1, 2, 0, 0},
             .edge_height = {1, 1, 0, 0},
             .corner_bits = UINT8_C(1) << 0,
-            .corner_height = {1, 0, 0, 0},
+            .corner_height = {INT16_MIN, 0, 0, 0},
         };
         ArcadePlanarBody body = {
             17, -23, INT32_MAX - INT32_C(0x1000),

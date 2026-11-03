@@ -184,7 +184,9 @@ uint8_t arcade_physics_support_edge_mask(
 /*
  * Apply ROM FUN_1706C after support resolution and before grounded drag and
  * slope.  The push is independent of support state: qualifying positive
- * terrain edges/corners add their planar impulses with 32-bit wrapping.
+ * terrain edges/corners add their planar impulses with 32-bit wrapping.  The
+ * ROM compares edge flags as signed bytes, and each corner tests its
+ * same-index edge height rather than corner_height.
  */
 void arcade_physics_apply_terrain_push(
     ArcadePlanarBody *body, const ArcadeSupportTerrain *terrain,

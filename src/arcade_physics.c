@@ -548,6 +548,14 @@ uint8_t arcade_physics_support_edge_mask(
     return mask;
 }
 
+static bool terrain_push_edge_flag_qualifies(uint8_t flag)
+{
+    const int value = flag < UINT8_C(0x80)
+                          ? (int)flag
+                          : (int)flag - INT32_C(0x100);
+    return value != 0 && value < 3;
+}
+
 void arcade_physics_apply_terrain_push(
     ArcadePlanarBody *body, const ArcadeSupportTerrain *terrain,
     int16_t x_word, int16_t y_word)
@@ -564,50 +572,50 @@ void arcade_physics_apply_terrain_push(
     }
 
     /* ROM order: west, north, east, south, NW, NE, SE, SW. */
-    if (terrain->edge_flag[0] >= 1 && terrain->edge_flag[0] < 3 &&
+    if (terrain_push_edge_flag_qualifies(terrain->edge_flag[0]) &&
         terrain->edge_height[0] > 0 && fa < 4) {
         body->velocity_x = wrap_add_i32(
             body->velocity_x, push_table[fa]);
     }
-    if (terrain->edge_flag[1] >= 1 && terrain->edge_flag[1] < 3 &&
+    if (terrain_push_edge_flag_qualifies(terrain->edge_flag[1]) &&
         terrain->edge_height[1] > 0 && fb >= 4) {
         body->velocity_y = wrap_sub_i32(
             body->velocity_y, push_table[7 - fb]);
     }
-    if (terrain->edge_flag[2] >= 1 && terrain->edge_flag[2] < 3 &&
+    if (terrain_push_edge_flag_qualifies(terrain->edge_flag[2]) &&
         terrain->edge_height[2] > 0 && fa >= 4) {
         body->velocity_x = wrap_sub_i32(
             body->velocity_x, push_table[7 - fa]);
     }
-    if (terrain->edge_flag[3] >= 1 && terrain->edge_flag[3] < 3 &&
+    if (terrain_push_edge_flag_qualifies(terrain->edge_flag[3]) &&
         terrain->edge_height[3] > 0 && fb < 4) {
         body->velocity_y = wrap_add_i32(
             body->velocity_y, push_table[fb]);
     }
 
     if ((terrain->corner_bits & (UINT8_C(1) << 0)) != 0 &&
-        terrain->corner_height[0] > 0 && fa < 4 && fb >= 4) {
+        terrain->edge_height[0] > 0 && fa < 4 && fb >= 4) {
         body->velocity_x = wrap_add_i32(
             body->velocity_x, push_table[fa]);
         body->velocity_y = wrap_sub_i32(
             body->velocity_y, push_table[7 - fb]);
     }
     if ((terrain->corner_bits & (UINT8_C(1) << 1)) != 0 &&
-        terrain->corner_height[1] > 0 && fa >= 4 && fb >= 4) {
+        terrain->edge_height[1] > 0 && fa >= 4 && fb >= 4) {
         body->velocity_x = wrap_sub_i32(
             body->velocity_x, push_table[7 - fa]);
         body->velocity_y = wrap_sub_i32(
             body->velocity_y, push_table[7 - fb]);
     }
     if ((terrain->corner_bits & (UINT8_C(1) << 2)) != 0 &&
-        terrain->corner_height[2] > 0 && fa >= 4 && fb < 4) {
+        terrain->edge_height[2] > 0 && fa >= 4 && fb < 4) {
         body->velocity_x = wrap_sub_i32(
             body->velocity_x, push_table[7 - fa]);
         body->velocity_y = wrap_add_i32(
             body->velocity_y, push_table[fb]);
     }
     if ((terrain->corner_bits & (UINT8_C(1) << 3)) != 0 &&
-        terrain->corner_height[3] > 0 && fa < 4 && fb < 4) {
+        terrain->edge_height[3] > 0 && fa < 4 && fb < 4) {
         body->velocity_x = wrap_add_i32(
             body->velocity_x, push_table[fa]);
         body->velocity_y = wrap_add_i32(
