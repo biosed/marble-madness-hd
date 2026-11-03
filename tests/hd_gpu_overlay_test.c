@@ -131,6 +131,11 @@ int main(void)
     HdGpuCourseMeshProbe unresolved_probe;
     HdGpuCourseMeshKey key;
     HdGpuCourseMeshKey repeated_key;
+    Vec3 arcade_eye;
+    Vec3 wide_eye;
+    Vec3 legacy_eye;
+    float arcade_range;
+    float legacy_range;
 
     puts("HD GPU overlay-aware CPU mesh probe");
     CHECK(fabsf(hd_gpu_camera_distance_scale(
@@ -150,6 +155,22 @@ int main(void)
                     HD_CAMERA_ARCADE, 0.155f, 100.0f) -
                 (0.155f / 0.535f) * 1.06f) < 0.000001f,
           "speed pull-back remains capped and composes with arcade framing");
+    arcade_eye = hd_gpu_camera_eye_offset(HD_CAMERA_ARCADE, 1.0f);
+    wide_eye = hd_gpu_camera_eye_offset(HD_CAMERA_WIDE, 1.0f);
+    legacy_eye = hd_gpu_camera_eye_offset(HD_CAMERA_LEGACY, 1.0f);
+    arcade_range = hypotf(hypotf(arcade_eye.x, arcade_eye.y), arcade_eye.z);
+    legacy_range = hypotf(hypotf(legacy_eye.x, legacy_eye.y), legacy_eye.z);
+    CHECK(fabsf(arcade_range - legacy_range) < 0.00001f &&
+              fabsf(arcade_eye.z / legacy_eye.z - 2.16f / 1.67f) <
+                  0.00001f,
+          "arcade pitch matches measured cell depth without changing scale");
+    CHECK(fabsf(wide_eye.x - arcade_eye.x) < 0.000001f &&
+              fabsf(wide_eye.y - arcade_eye.y) < 0.000001f &&
+              fabsf(wide_eye.z - arcade_eye.z) < 0.000001f,
+          "wide framing keeps the measured arcade view direction");
+    CHECK(hd_gpu_camera_eye_offset(HD_CAMERA_LEGACY, 1.0f).x == 31.0f &&
+              hd_gpu_camera_eye_offset(HD_CAMERA_LEGACY, 1.0f).z == 36.5f,
+          "legacy framing retains its historical camera pitch");
     {
         float one_tenth = hd_gpu_camera_follow_alpha(0.1f, 8.0f);
         float one_twentieth = hd_gpu_camera_follow_alpha(0.05f, 8.0f);

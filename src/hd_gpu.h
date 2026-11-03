@@ -119,6 +119,7 @@ const char *hd_gpu_get_swapchain_composition_name(void);
 void hd_gpu_set_camera_profile(HdCameraProfile profile);
 float hd_gpu_camera_distance_scale(HdCameraProfile profile,
                                    float marble_radius, float speed);
+Vec3 hd_gpu_camera_eye_offset(HdCameraProfile profile, float scale);
 float hd_gpu_camera_follow_alpha(float frame_seconds, float response);
 
 /*

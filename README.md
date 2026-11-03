@@ -58,8 +58,9 @@ races and carry an in-game **NOT EXACT** label:
 ```
 
 The default `--camera arcade` profile matches the arcade marble's measured
-on-screen scale. Use `--camera wide` for the user-requested 30% pull-back or
-`--camera legacy` to reproduce the previous fixed-distance framing.
+on-screen scale and floor-depth pitch. Use `--camera wide` for the
+user-requested 30% pull-back at the same pitch or `--camera legacy` to
+reproduce the previous fixed-distance framing.
 
 ## Architecture
 

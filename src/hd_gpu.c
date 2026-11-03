@@ -3587,6 +3587,8 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         float look_z = ground_z;
         float camera_scale = hd_gpu_camera_distance_scale(
             g_camera_profile, marble_radius, speed);
+        Vec3 eye_offset = hd_gpu_camera_eye_offset(
+            g_camera_profile, camera_scale);
         float follow_alpha = hd_gpu_camera_follow_alpha(
             frame_ms * 0.001f, 8.0f);
         float height_alpha = hd_gpu_camera_follow_alpha(
@@ -3652,15 +3654,10 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             st->cam_smooth_y + cosf(view->elapsed * 43.0f) * st->cam_shake,
             st->cam_smooth_z,
         };
-        /*
-         * Preserve the approved isometric direction/FOV while scaling only
-         * eye distance. The arcade profile compensates for the real-preview
-         * marble being much smaller than the legacy 0.72-unit placeholder.
-         */
         eye = (Vec3){
-            target.x + 31.0f * camera_scale,
-            target.y + 31.0f * camera_scale,
-            target.z + 36.5f * camera_scale,
+            target.x + eye_offset.x,
+            target.y + eye_offset.y,
+            target.z + eye_offset.z,
         };
     }
     mat4_look_at(view_mat, eye, target, (Vec3){0.0f, 0.0f, 1.0f});
@@ -4246,6 +4243,25 @@ float hd_gpu_camera_distance_scale(HdCameraProfile profile,
     }
     speed_pullback = 1.0f + clamp_f(speed * 0.008f, 0.0f, 0.06f);
     return scale * speed_pullback;
+}
+
+Vec3 hd_gpu_camera_eye_offset(HdCameraProfile profile, float scale)
+{
+    /*
+     * Keep the 57.046-world-unit reference range (and therefore marble size)
+     * while raising arcade floor-depth projection from the measured native
+     * 1.67% per source cell to the arcade's 2.16%. Wide is the same direction
+     * with its distance scale; legacy preserves the historical look target.
+     */
+    const Vec3 legacy = {31.0f, 31.0f, 36.5f};
+    const Vec3 arcade = {22.644044f, 22.644044f, 47.209581f};
+    Vec3 offset;
+    if (!isfinite(scale) || scale <= 0.0f) scale = 1.0f;
+    if (profile < HD_CAMERA_ARCADE || profile > HD_CAMERA_LEGACY) {
+        profile = HD_CAMERA_ARCADE;
+    }
+    offset = profile == HD_CAMERA_LEGACY ? legacy : arcade;
+    return (Vec3){offset.x * scale, offset.y * scale, offset.z * scale};
 }
 
 float hd_gpu_camera_follow_alpha(float frame_seconds, float response)
