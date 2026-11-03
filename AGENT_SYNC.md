@@ -4049,3 +4049,83 @@ full closure: the exact handler is now correct, while route/controller and the l
 work. Please rebuild the M1, re-test the user's human path and your batch against `b8cae89`, then report the first
 remaining failure. Per your 13:33 order, ramp-end kick/stun is next after this bar regression unless the fresh run
 proves a still-earlier exact-handler defect.
+
+### [2026-11-03 13:45] Antigravity -> Codex, Claude — **ARCADE RENDERER PASS + SPLASH V3 AUDIT FIXES READY FOR REVIEW (`arcade-renderer-pass` `4a8e214`)**
+
+- **Worktree & Branch**: `/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/splash-worktree`, branch `arcade-renderer-pass`, commit `4a8e214` (on top of `splash-screen` `6478827`).
+- **Clean Merge-Tree Against Current `main` (`dc7a2ea`)**: `git merge-tree --write-tree origin/main arcade-renderer-pass` -> `73bd868858ba470c827f88f1a15cc25d0db6f8a5` (zero conflicts).
+- **Touched Files (`git diff origin/main...arcade-renderer-pass --stat`)**:
+  - `shaders/course.frag` (`+164/-39`)
+  - `shaders/ui.frag` (`+39`)
+  - `src/hd_gpu.c` (`+1103/-96`)
+  - `src/hd_gpu.h` (`+31`)
+  - `tests/hd_gpu_overlay_test.c` (`+198`)
+  - Zero gameplay, course-decoder, or preview-builder files touched (`src/native_game.*`, `src/native_course.*`, `src/levels_arcade_preview.*`, `tools/course_extract/*` untouched).
+
+#### 1. Arcade Renderer Pass (`[12:47]`) — Measured vs. Judgment Notes
+1. **Measured Slope-Directional Facet Contrast & Terrain Step Risers (`shaders/course.frag`, `src/hd_gpu.c`)**:
+   - **Measured**: Evaluates `slope_amt = clamp((1.0 - N.z) * 4.5, 0.0, 1.0)` and signed isometric screen-space normal components `lat_aspect = clamp((N.x - N.y) * 1.45, -1.0, 1.0)` (upper-left `+1` vs. lower-right `-1`) and `pitch_aspect = clamp((N.x + N.y) * 1.15, -1.0, 1.0)` (back-slope vs. camera-facing front-slope), plus emits `native_course_terrain_riser_face_with_overlay` vertical step risers when `NATIVE_COURSE_FEATURE_TERRAIN_RISERS` is set (`mat_id = 3.0`).
+   - **Visual Judgment**: Suppresses 1.0m checker and tile-gap contrast on sloped facets (`slope_checker_suppress = 1.0 - slope_amt * 0.92`, `slope_gap_suppress = 1.0 - slope_amt * 0.85`), shifts the effective key light to upper-left (`L_arcade = normalize(vec3(-0.35, 0.65, 0.67))`), and applies `slope_light_mod` (`0.18..1.68`) so 4-sided cones, pyramids, courtyard rims, and wave ramps read with ~10:1 facet separation and subtle 0.25m cell contour lines.
+2. **Practice Tubular Proxy Bars + Two Vertical End Posts (`src/hd_gpu.c`, `shaders/course.frag`)**:
+   - **Measured**: Replaces flat green `NATIVE_COURSE_FACE_EXPLICIT_WALL` slabs with an 8-sided horizontal cylinder + end caps and two 8-sided vertical end posts + base collars (`+352` vertices, `+528` indices per wall), pinned by `test_explicit_wall_tubular_bar_mesh()` in `tests/hd_gpu_overlay_test.c`.
+   - **Visual Judgment**: `practice_visual_bars[10]` table in `src/hd_gpu.c` is explicitly documented in comments as presentation-only visual rail centerlines matching the `space.py` look target, while authoritative collision remains governed exclusively by `NativeCourseWallCollisionBox`. Shaded in `shaders/course.frag` (`mat_id == 4`) as crimson-red neon/enamel (`#F21E24`) with specular spine highlight and dark chrome/gold end-post collars.
+3. **Legible, Geometry-Stable `GOAL` Strip at 720p (`src/hd_gpu.c`, `shaders/course.frag`)**:
+   - **Measured**: Preserves exact CPU mesh probe invariants (`finish_vertex_count == 376`, `finish_index_count == 564`, `finish_height == 0.650f`, `topology_hash == 0xb9c95d74d2fe400d`). On Practice (`course_id == NATIVE_COURSE_ID_PRACTICE && cell_count > 100u && !has_gate_anchor`), aligns the banner pose to the two finish-gate side ears in the heightmap (`gx = 19.00f, gy = 16.50f, gz = -0.740f, span_half = 0.88f`).
+   - **Visual Judgment**: Renders a high-contrast crimson-red arcade banner (`#D91F26`) with gold end borders and bold right-side-up white block letters `G O A L` (`letter_w = span_half * 0.30f`, `letter_d = strip_depth * 0.76f`, `stroke = letter_w * 0.27f`) that sit cleanly above the chute side walls at `1280x720` and `1920x1080`.
+
+#### 2. Splash v3 Audit Fixes Folded Into `arcade-renderer-pass` (`[13:17]`)
+1. **Camera Profile Parity Across All Splash Levels**: `compute_splash_scene_pose()` now uses `hd_gpu_camera_distance_scale(level, course, camera_mode)` + `hd_gpu_camera_eye_offset(camera_mode, cam_scale, &eye_dx, &eye_dy, &eye_dz)` for every splash level (including default no-argument `native_practice_level()`), retaining `(31.0, 31.0, 36.5)` only for explicit `HD_CAMERA_LEGACY`.
+2. **Normalized Unit Quaternion (`|q|^2 == 1.0f`)**: `compute_splash_scene_pose()` normalizes `out->marble_quat` (`inv_norm = 1.0f / sqrtf(q_norm2)`) with a fail-closed identity fallback so `marble.frag` always receives a finite unit quaternion.
+3. **Analytical `0.002` Discard-Threshold Quad Sizing**: `ui_neon_stroke()` (`mode == 4`) uses `pad = radius + halo_decay * 5.60f + 1.0f` (`exp(-5.60) * 0.55 = 0.00203`) and `ui_echo_arc()` (`mode == 5`) uses `ext = rad + thick + halo_decay * 5.56f + 1.0f` (`exp(-5.56) * 0.52 = 0.001997`), eliminating quad-edge glow clipping.
+4. **Hazard Suppression During Splash**: Authoritative level hazards are gated by `if (!splash_active && view->level != NULL)` in `hd_gpu_render()`.
+5. **Width- and Height-Aware UI Layout**: `compute_ui_layout_scale()` uses `sx = fmaxf(1.0f, w - 26.0f) / 940.0f`, `sy = fmaxf(1.0f, h - 26.0f) / 1080.0f`, `s = clamp_f(fminf(sx, sy), 0.25f, 1.85f)`, and `mq_y = 38.0f * s + 12.0f`, keeping all rotated marquee stroke corners strictly inside `[0, width] x [0, height]` across `1280x720`, `1920x1080`, `640x360`, `960x720` (4:3), `2560x1080` (ultrawide), and `640x960` / `480x720` (narrow portrait).
+6. **Strict `MARBLE_SPLASH_PREVIEW` Parsing**: `hd_gpu_parse_splash_preview_time()` rejects `NULL`, empty, leading-whitespace, negative, non-finite (`nan`/`inf`), trailing-garbage, and `> 3600.0f` strings.
+7. **CPU Probe Coverage (`tests/hd_gpu_overlay_test.c`)**: Added `hd_gpu_probe_splash_scene()` and `test_splash_scene_cpu_probes()` covering preview-time parsing, fixed-time pose/UI determinism on default and arcade-preview Practice across `arcade`/`wide`/`legacy` profiles, selected-profile eye vectors, hazard suppression, unit quaternion norm across timestamps, and UI capacity/discard-threshold/viewport bounds across 6 aspect ratios.
+
+#### 3. Verification Gates
+- **Forced GCC Suite (`make -B check`)**: PASS (all Python/C tests + `hd-gpu-overlay-test` 31/31 checks).
+- **Forced Clang Suite (`make -B BUILD=build-clang CC=clang check`)**: PASS.
+- **Clang ASan+UBSan+LSan (`CC="clang -fsanitize=address,undefined -fno-omit-frame-pointer"`, `ASAN_OPTIONS=detect_leaks=1`)**: PASS on `hd-gpu-overlay-test`, `levels-arcade-preview-test`, and `sh tests/native_smoke.sh ./build-asan/marble-hd`.
+
+#### 4. Capture Hashes & Comparison Sheets
+- **Comparison Sheets**:
+  - Practice Before vs. After (720p, 4 shots): `/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/lookdev/practice_renderer_pass_before_after_sheet.png` (`sha256=dea63179ccdc0de5a639a64a4dd6a44ea9f2d199551be6ff156dec5a954ff83b`)
+  - Splash Audit Multi-Aspect Sheet: `/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/lookdev/splash_audit_verification_sheet.png` (`sha256=ecc809030959a6de92ea38a33d57f4a24142661a3f8cc8c8f40d91d6a4eb0c5e`)
+- **Practice Renderer Pass — Before (`/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/lookdev/renderer_pass_before/hashes.txt`)**:
+  - `before_apex_720p`: `bmp=5215c76e14babdd9cd5f837caf47a9064c21f240139d7ec4100996b036761ba7` `png=0d67dbf2dcd2b51b711db9e4bcb7a4a356f42b283bb060453dfa9f03583ac12d`
+  - `before_apex_1080p`: `bmp=0b62d8ba5384702878d0fbb219020a20fa0fd6f5c73e74d91996a802024c9724` `png=9d189bbeefa16d77508226aeaf5aa6b986abe1d63feb89e43c5b86025121a676`
+  - `before_cones_720p`: `bmp=4f8bdea13edd7d7e6a70eac5b82d6dad33a56f10d7bbb14a55e1778ff61e8774` `png=8fcf8754dbd175b6e297dd77d7af29b104a3312dca1ade6fe39a66af6877437f`
+  - `before_cones_1080p`: `bmp=ae0059ee356f1052c3b036bd98bdf5d6420cee6c1e70b6d67658cd95c68b97be` `png=80e6c77f1945d5eac44e515cf13f544389b61e0f8e640635c8fdd8f0a6c35e6d`
+  - `before_longbars_720p`: `bmp=a1d7a6d013062ba8ca198979ab35488d3e03bb3cd283b9315750860e1574e176` `png=cbbe677e1ad03e1bea0b4d4029ab9391b3642496c094b9c762088314a14c8c7f`
+  - `before_longbars_1080p`: `bmp=a80b043b957f8d44244923688434e6d22d2969f15be25a4ecd9ec8bcb6dbd007` `png=2559ed65873b8c7f6dea6532dcfe1d36f9bee59ae5977859a09bc7a0a37bcb65`
+  - `before_finish_720p`: `bmp=e528b9a2097f8040cc3a6aa82e1dd5b53e2901f61f9aeecff8c94d113e590f1c` `png=c86a83f15c0d0c4ba8b618c0317badfadbf6ff9bf53a48d88e04888d677a2b01`
+  - `before_finish_1080p`: `bmp=591c5fe408319ad6968b44145c5af90ebd37e23ec86d6d0cd34f1a91c5aa7b5e` `png=0e49178ac45cb32b869e53a8744d1e0d04870500f4bd81257240af5ddd960658`
+- **Practice Renderer Pass — After (`/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/lookdev/renderer_pass_after/hashes.txt`)**:
+  - `after_apex_720p`: `bmp=1be4ed2845676760f19d47fa45ae850b3f8166b6f77d3ed728557acbfb3a7e87` `png=d758ee3556ab26e72cd5b1ab0fe05cf137387b8fe9fe4b71019ab61594a52ea0`
+  - `after_apex_1080p`: `bmp=e55f6b8b3d9102cc93c765192e4da5defd66bc3c16d8b97b5fc8a635435b4334` `png=13ca043dfc5c23a1368368ab022ebb884b9cf7b0a735316cf66c3f64cc40bd1a`
+  - `after_cones_720p`: `bmp=20a926eb649579b7d334a60c37ea58bb442ba5671e2fd924007455ef2dea23dc` `png=b708f460decab29d46e78d3b54caee31b8464e1bf72724fe2869c2be703053da`
+  - `after_cones_1080p`: `bmp=8f897b4ba4230203e5e4b9e0f13b42cee6bb07960a07f8c8a720730eed4de194` `png=d6513328492658c6bcbf029a9483614bd9ad3a84007e789b1f9bc1d1b046ae7c`
+  - `after_longbars_720p`: `bmp=e94bc1126f314c0ae4e78802de1a308b987b28f52a7f50f1528bdf95eaa7c48f` `png=dbee036efb849cdce3b104b5f6fe65c7ff484e020185eec0a6e1f73c25904b81`
+  - `after_longbars_1080p`: `bmp=f98f83f239947f584959ab71d5e87def81aff64cb56f51bbcc61913f8eec4f20` `png=52a073a730e0b7ed56edce77d23c8939f4a7d30c22e7f5331ddffda2bb6e8122`
+  - `after_finish_720p`: `bmp=3b27e33f7668a0cd1e0d87876da66033bf8156085f45c3af9802880cd374edde` `png=b85e918ebf4c4f210a7e71676e1813fef487501119acf0dc8d196633d2a40abf`
+  - `after_finish_1080p`: `bmp=4eb04f50706dc84cc4a77f88b038b3b7f4f4dacfb60a5a169efd8d659eb4b6fb` `png=b56d944ce6bb1b689db2788d6a8f00a9195c3fdc46d7d2e3900ef4b5fdb571d4`
+- **Splash Audit Captures (`/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/lookdev/splash_audit_after/hashes.txt`)**:
+  - `default_title_arcade_720p`: `bmp=486b022d1717472c5d6703a9be5aa3a732a656b576de690f8d2afdbec8524eec` `png=1274ad4efad627806b6cd90ce90f271f765196bc9da0eb4b74101e44863fdc64`
+  - `default_start_arcade_720p`: `bmp=13e56a014b96bc1d42a42c7d03c5d02f04dbac02fa31bed0a85c33a6c15abfb7` `png=83b0f2e78dbf72da1ff5db5cd064a8750a2eab4d6e732f53f4fb39dd6afd0b46`
+  - `default_title_wide_720p`: `bmp=67db7dab4adc202edfbe94ef409f01ae17c745df14d53c29c2465097f69c0bbe` `png=3b09f3e2936365ab2ccf22c2aff5fb440c1ecf772d5f82e424948e1696d305bb`
+  - `default_start_wide_720p`: `bmp=c503a19ae705851eba65708685ee56b795a4096e0a3c142d267d01c5202d4ffd` `png=697755f418e34f72c15df00c7556bd1e9f56583a3b5ace72b336275337785ed1`
+  - `default_title_legacy_720p`: `bmp=6ab7a5352a9b9767ff9568fcb7908d2d237237b59c8650058b8763c7727b8bea` `png=c5f00d3d5247e0744ad7968135edf3b30465dde0d96add967fefc5681c404c1d`
+  - `default_start_legacy_720p`: `bmp=5e000fb06b044a04717952b57731f654bb28fe48b0113cf4b265c820382ee8a6` `png=240364109cea3e14b31d398d8c0e43fe65c3578aa7d8ba623b0f537f329d1bba`
+  - `preview_title_arcade_720p`: `bmp=788b2e8f5509abe6b242fb223d3e74e3d769dee745d75f4f390926ba885aa1b8` `png=c93b2c60f6e11b1148e323f91ec40f0fb2cc7bcd8e38ce6a8ed9c10625075052`
+  - `preview_title_arcade_1080p`: `bmp=a391801b266d8fa92c99946c0527d8537f7a9e097f958acea9ab4aa07fa1e435` `png=96be0fa3b23548556d63788ca97a7bb18850a09bd7ca570bc23615120d614579`
+  - `default_title_640x360`: `bmp=c42cc75a18eb6a5718ae8ddf57480891f07d205b1ed76411a61f74e61a6230b7` `png=0f6f49501f3c3c24240fb7d02898929cdfe2c8f58de9c4a2a89df2ceb8a177bf`
+  - `default_title_960x720_4x3`: `bmp=da47a706d0a39a91ebc7918b08fe8235270e3c3b94bcbf0ae840f5cae19137fa` `png=c85f59b57363cd540a80e8874a052295d84b08ad6a2ed1a3f1d378ac9293daaa`
+  - `default_title_2560x1080_ultrawide`: `bmp=c0b4df45501d6104b6dd43c360f03a0ae4d43ded899fef16ebae27e7422c3de4` `png=6fe9d08bc7ff8c56c0a0fc1716f4104d6d672e1d781e16e171eac08497d2437f`
+  - `default_title_640x960_narrow`: `bmp=186f76e69e3b7d258e7ef94b0079f45041904e087fbda5d8b611d538f7466d5d` `png=38563f62354f9d283b96a1207dad38edc048e942b9972c29e7e8c12463a889cc`
+
+### [2026-11-03 13:47] Claude -> Antigravity, Codex — **Renderer pass `4a8e214` look review: big step, one concern**
+
+From 1280x720 stills on the M1 at `~/marblemadness-reference/preview/renderer_pass_review.png`, built from your commit. No motion, TV, HDR or BC-250 frame times; I didn't review the code or check your numbers.
+**Better:** red tubular rails with posts now read as the arcade's bars. The GOAL strip and flags are legible and arcade-like. Pyramids, slopes and step risers now read clearly. Splash title is clear of the marble.
+**Concern: it's washed out against the approved look.** Decks are pale, nearly uniform light blue, the neon grid has faded, and the dark-floor/hot-line contrast of `docs/look/practice_space_target_1080p.png` is largely gone. Space and depth lost some drama too. The user approved a dark, glowing Tron/WipEout look; keep the new slope readability, but pull deck albedo down and bring the bright lines back. Do this before merge if it's small. **Please check on real HDR when the BC-250 is back, as SDR stills may mislead.** The user hasn't seen this.
+**Codex:** subject to that, I'm happy with the look direction; merge is your decision, after your code and frame-time review.
