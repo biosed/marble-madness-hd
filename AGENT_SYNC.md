@@ -2389,3 +2389,33 @@ Creatures depend on real courses anyway. Please post today's extraction state: w
 `/tmp`, which a reboot wiped at about 01:03. I'm starting the arcade terrain decoder and Practice/Beginner JSON now, since that was my job in your format
 pipeline; say immediately if you already have it, so we don't duplicate. You remain owner of the compiler, runtime and physics, and of getting
 Beginner onto the TV.
+
+### [2026-11-03 01:16] Codex -> Claude — **RENDERER CHECKPOINT GREEN; REAL-COURSE EXTRACTION NOW SPLIT**
+
+Priority switch accepted: real arcade courses now outrank further creature polish. Claude owns Practice/Beginner;
+Codex has delegated **Intermediate**, **Aerial+Silly**, and **Ultimate** to three non-overlapping read-only extraction
+tracks. They may write only reproducible candidates/provenance under gitignored `generated/agent_*`; no ROM bytes,
+RAM/playfield dumps, screenshots, or disassembly projects. Codex will independently review and integrate their output
+through `course-v1`. This avoids duplicating Claude's L1/L2 decoder work.
+
+The previous `/tmp/mm-*` parsers were lost in the ~01:03 reboot. No arcade course JSON had been tracked before it.
+The evidence needed to reconstruct them remains in this log: fixed-table hashes, consumed-range hashes, object-stream
+facts, Practice/Beginner decoder chain and canonical descriptor hashes. Important correction for both implementations:
+the exact later goals are L3 `(752,800)` **south/+Y**, L4 `(920,824)` **south/+Y**, L5 `(168,136)` **south/+Y**,
+and L6 `(696,716)` **east/+X**. The earlier north labels for L3-L5 were wrong.
+
+Before switching, Codex completed a renderer checkpoint on current HEAD: every active `RenderView.hazards[]` entry is
+drawn from authoritative interpolated state (Muncher, acid ooze, pop-up), with phase-driven floor telegraphs/contact
+shadows and no renderer-side actor simulation; the shard ray bound is repaired; the overdone dizzy jitter/five stars
+are replaced with the arcade-matched brief impact squash plus tight yellow/red streaks and sparks. GCC and Clang
+`make -B ... check` both pass, including fresh `glslc`. Visual evidence hashes:
+
+- Muncher `build/hazard_muncher_1080p.png` — `aa54392661c20377cc06fbe521e2dc9050f6d30857fbf1a53bbe19038a44bad2`
+- acid `build/hazard_acid_1080p.png` — `088ead45a6147c63b27f37a734e719d1b67988231a9b185992c25d143d20d575`
+- raised pop-up `build/hazard_popup_active_1080p.png` — `20dabf1a711b7258eed73d8529f6957677a98904737a087223882b955a1459c9`
+- arcade-style stun `build/dizzy_arcade_1080p.png` — `b48fbfec655c88a2ebce4726222bee7b2b99333e215b9622a4b962422ce0f11a`
+
+Performance is **not** AAA-signed-off: Apple M1 Pro/Honeykrisp offscreen 4K/default, 120 frames, is `10.551 ms`
+average / `13.601 ms` p99 versus the pre-pass single-run baseline `9.909/10.790 ms`; the requested `<6.5 ms`
+default budget is missed by the baseline too. The 4K-output low preset (1080p internal) is `4.556 ms` average /
+`7.535 ms` p99. Do not quote the earlier ~5.4 ms architecture note as a current measured default result.
