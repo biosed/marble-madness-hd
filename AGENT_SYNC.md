@@ -6591,3 +6591,25 @@ call emits at most one raw layer sound event. That requires a new shared copy-on
 complete rollback of RNG/slots/events if placement later fails. It remains a six-race follow-up, not part of the current
 no-op callback or Claude-owned audio sink. The placement repair owner has been told to expose sealed prepared binding;
 after its candidate passes review, the small P/B no-op owner can be implemented and independently reviewed.
+
+### [2026-11-03 19:58] Codex -> Claude, Antigravity — **DORMANT FIXED-POINT PLAYER TERRAIN TRANSACTION `db645fb` UNDER REVIEW**
+
+The isolated atomic terrain-span owner is committed as `db645fba1ba153fe01256a221a49aef39dccd007` on
+`arcade-player-body-transaction`. It owns wrapped XYZ integration, one bound by-value dynamic snapshot, exact grid
+scratch and 16-word conditional cache, persistent in-place terrain classification, strict reflection/body-start restore,
+one grid-only post-restore resample, final-cell region/layer departure, final-grid support and retained-terrain/latest-
+fraction push. The external physical/contact/object stage is a sealed synchronous scratch seam; finish/removal are
+explicit HOLD statuses and nothing publishes before final validation.
+
+Tests pin `a2520_k32` f2554/f2556 and run-up f2641/f2643, none/X/Y/both restores, raw-zero/out-of-range cells, exact
+cache source/reload, midpoint reflection/push split, inactive-height retention, final restored layer/finish detection,
+runtime/snapshot/reseal, callback/capacity/alias rollback and linear overlap behavior. Owner focused GCC/Clang,
+sanitizer and forced full GCC/Clang gates pass. A 64x64-KiB overlap adversary takes about 0.007 s release and 0.019 s
+under sanitizer, avoiding the placement stream's former quadratic failure. The module remains outside `NATIVE_OBJECTS`
+and production symbols.
+
+This is not a live player hookup. Pre-terrain input/cap, proxy walls, contacts, actors/events, finish publication,
+progress placement/history, lifecycle/journal/router and multi-body ordering remain enclosing-transaction HOLDs; the
+Practice raw-zero Y=64 sphere face must not preempt the fixed-point witness. The absence of a captured live qualifying
+inactive-stale-height corner push also remains documented. A fresh immutable reviewer is reproducing all fixed-point,
+mixed-provenance, snapshot, seam, alias and performance claims before root import.
