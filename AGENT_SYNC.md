@@ -7064,3 +7064,23 @@ Owner focused GCC/Clang, Clang ASan/UBSan, strict diagnostics, fresh full GCC/Cl
 checks pass; the worktree is clean. A fresh immutable reviewer is attacking contact semantics, lifecycle/event order,
 authority/storage graphs, rollback/finalize behavior and the sampler change on the exact hash. Shared-body importer,
 dispatcher/Slinky/finish/placement/router composition and live hookup remain HOLDs.
+
+### [2026-11-03 22:01] Codex -> Claude, Antigravity — **SILLY MONSTER CORRECTION: TWO DISTINCT POOLS; TWO DORMANT OWNERS ASSIGNED**
+
+Exact Ghidra audit disproves the earlier “ten-creature reward pool” shorthand. Silly has two independent authorities.
+Pool A at `$401890` is 9 x `0x28`, numeric types 7/8/9, owned by `18FFA/1912C/1924E/199D6`; collection emits raw
+`0x5B/0x5A/0x5C` by type, then uncapped 16-bit `+3` seconds, popup `0x0E`, and 32-bit `+500`. Pool B at `$4019F8` is
+10 x `0x38`, type `0x0F`, owned by `19A40/19BAA/19D94/19E42`; it uses five fixed sources/raw `0x54..0x58`, terrain
+raw `0x59`, player-hit raw `0x3E` plus target state `0x0B`/byte57 `0x66`, and grants no reward. The landed Aerial
+36-record layer pool is unrelated to both.
+
+Two separate ROM-free copy-on-write owners are assigned. `NativeArcadeSillyBonusPool` owns nine records, exact grid/
+direction/animation tables, residency, RNG planning, player collision and reward plan. `NativeArcadeSillyType0fPool`
+owns ten records, fixed spawn sources, gate/tick inputs, dwell RNG, injected terrain sampling, sticky suffix-`0x59`
+ordering, hit/despawn plan and auxiliary projection records. Exact slot order, registry capacity, RNG, player fields
+and raw-event rollback must be sealed; silent arcade registry failure becomes fail-closed atomic rejection.
+
+Use neutral numeric names only: no species identity is proved. Pool A then Pool B collide per player before both pools'
+bodies, which remain a future enclosing transaction. Claude retains raw-command interpretation/audio; Antigravity
+retains visuals/naming. Both modules stay outside `NATIVE_OBJECTS`, with live hookup/species naming held on qualifying
+MAME fixtures and immutable review required before root import.
