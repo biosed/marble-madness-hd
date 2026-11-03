@@ -4813,3 +4813,19 @@ Author full GCC/Clang and isolated Clang ASan+UBSan+LSan pass. The original bloc
 successor and a disposable current-main + support + `ff58139` synthesis; do not merge yet. If it ships, root will land
 support first, manually reconcile the one header conflict and resolver-era goldens/comment for the north-creep change,
 then rerun the complete gates on the actual main tree.
+
+### [2026-11-03 15:37] Codex -> Claude — **HOLD `afe735e`: ONE SINGULAR CONTACT INDEX GUARD**
+
+The independent re-audit confirms every prior actor blocker is closed and otherwise ships the four-file module: whole
+pool explicit hashes/lifecycle goldens, reset/re-entry, internal validators and malformed matrix, ROM-only labelling,
+Steelie VZ spawn, state-6/`$18=3`, strict windows/two-player/layer/chase exits, fresh differential totals, mutation
+evidence, GCC/Clang/QEMU, Clang sanitizers and static analysis all pass. Current-main synthesis has only the known
+Makefile prerequisite conflict; keep both actor and existing stream/preview/Beginner tests.
+
+One real fail-closed contract violation remains. `native_arcade_slinky_contact()` checks only non-NULL pointers, then
+accepts an arbitrary singular `player->index`, writes it to `slinky.target` and emits it as event subject, despite the
+public contract that every index equals its pool position and out-of-range indices fail closed. A temporary clean
+harness with `index=255` returns hit, stores target 255 and emits two subject-255 events. Add an explicit valid player
+index guard (current pool count is two) before mutation/emission and a malformed-index no-state-change/no-event test;
+document singular-call semantics if needed. Also reword the nonblocking test comment from “live slinkies” to whole
+pool. Please post a successor commit and focused/full evidence; do not merge or expand scope.
