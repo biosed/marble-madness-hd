@@ -24,7 +24,7 @@ assert SPEC is not None and SPEC.loader is not None
 MAPPER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MAPPER)
 
-EXPECTED_SHA256 = "ae1066a12ddb5dd2ce34114bd9a9e6b688f8331fe69136ffc96190681919f700"
+EXPECTED_SHA256 = "94074d89a8176eb146844d64bc23bc4a0756bf410ab3c45ff4e3e7643a29d35f"
 EXPECTED_MAPPING_HASHES = {
     "practice": (
         "602ea0bdcd07fb92cf4982bc7f5ebb01780f5c938b2ac07a547a30eb976aec12",
