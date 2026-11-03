@@ -55,12 +55,20 @@ typedef struct HdGpuCourseMeshProbe {
     float first_terrain_triangle_z[3];
     bool all_vertices_finite;
     bool indices_in_bounds;
-    uint32_t explicit_wall_count;
     uint32_t terrain_step_riser_count;
+    uint32_t explicit_wall_count;
     float explicit_wall_endpoints[10][6];
     float explicit_wall_aabb_min[10][3];
     float explicit_wall_aabb_max[10][3];
 } HdGpuCourseMeshProbe;
+
+typedef struct HdGpuMarbleDepthProbe {
+    uint32_t sample_ray_count;
+    uint32_t unbiased_occluded_rays;
+    uint32_t biased_occluded_rays;
+    float max_occlusion_depth_meters;
+    float depth_bias_meters;
+} HdGpuMarbleDepthProbe;
 
 static inline uint32_t hd_gpu_float_bits(float value)
 {
@@ -136,6 +144,22 @@ typedef struct HdGpuSplashProbe {
 } HdGpuSplashProbe;
 
 bool hd_gpu_parse_splash_preview_time(const char *text, float *out_seconds);
+bool hd_gpu_parse_pose_preview(const char *text,
+                               float *out_x_cells,
+                               float *out_y_cells,
+                               float *out_z_world,
+                               bool *out_has_z);
+/*
+ * Pure CPU ray-sphere vs course-triangle depth occlusion oracle for the
+ * speed-zero marble-centered pose-preview camera (MARBLE_POSE_PREVIEW),
+ * independent of gameplay camera lag or dead-zone state.
+ */
+float hd_gpu_marble_depth_bias_meters(float marble_radius);
+bool hd_gpu_probe_marble_depth_occlusion(const RenderView *view,
+                                         HdCameraProfile profile,
+                                         Vec3 marble_center,
+                                         float marble_radius,
+                                         HdGpuMarbleDepthProbe *probe);
 bool hd_gpu_probe_splash_scene(const RenderView *view,
                                HdCameraProfile profile,
                                float splash_time,

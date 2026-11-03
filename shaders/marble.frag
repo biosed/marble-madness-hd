@@ -354,7 +354,19 @@ void main() {
     vec3 V = -rd;
     vec3 L = normalize(u_light_dir_speed.xyz);
 
-    vec4 clip = u_view_proj * vec4(hit_pos, 1.0);
+    /*
+     * Narrowly bounded arcade sprite-over-terrain depth presentation bias:
+     * Shift depth testing of the hero marble / Steelie slightly toward the
+     * camera along the view ray by min(0.40 * radius, 0.062m) (0.062m for
+     * both R=0.155m and legacy/Steelie R=0.72m) so 0.00-0.15-cell step/rim
+     * grazing contacts (cstep max 0.0554m, ccorn 0.0000m) clear cleanly while
+     * far-side rails, low lips, pyramids, and bridges continue to occlude.
+     */
+    float depth_bias = (raw_w > 0.0 || is_steelie)
+                           ? min(radius * 0.40, 0.062)
+                           : 0.0;
+    vec3 depth_pos = hit_pos - rd * min(depth_bias, t_near * 0.5);
+    vec4 clip = u_view_proj * vec4(depth_pos, 1.0);
     gl_FragDepth = clip.z / clip.w;
 
     float floor_z = center.z - sphere_radii.z;

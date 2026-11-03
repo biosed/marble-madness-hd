@@ -2727,6 +2727,58 @@ static void mb_add_finish_goal_marker(MeshBuilder *mb,
     }
 }
 
+static void mb_build_legacy_level_surfaces(MeshBuilder *mb,
+                                           const NativeLevel *level)
+{
+    size_t i;
+    if (mb == NULL || level == NULL) return;
+    /* 1. Subdivided 1.0 x 1.0 Rainbow Road / Tron Grid Decks, WipEout Chevrons, Rails & Hulls */
+    for (i = 0; i < level->surface_count; ++i) {
+        const CourseSurface *s = &level->surfaces[i];
+        Vec3 n = surface_norm(s);
+        float r, g, b;
+        float mat = (float)s->material;
+        float x, y;
+
+        srgb_to_linear_rgb(s->color, &r, &g, &b);
+
+        for (y = s->y0; y < s->y1 - 0.001f; y += 1.0f) {
+            float y1 = fminf(s->y1, y + 1.0f);
+            for (x = s->x0; x < s->x1 - 0.001f; x += 1.0f) {
+                float x1 = fminf(s->x1, x + 1.0f);
+                Vec3 p00 = {x,  y,  surface_z(s, x,  y)};
+                Vec3 p10 = {x1, y,  surface_z(s, x1, y)};
+                Vec3 p11 = {x1, y1, surface_z(s, x1, y1)};
+                Vec3 p01 = {x,  y1, surface_z(s, x,  y1)};
+                mb_add_quad(mb, p00, p10, p11, p01, n, x, y, x1, y1, r, g, b, mat);
+            }
+        }
+
+        /* Sheer Dark Metallic Hull Walls + 5 Protruding Horizontal Glowing Tron Bands */
+        mb_add_hull_wall_and_bands(mb, level, i, s, s->x1, s->y0, s->x1, s->y1,  1.0f,  0.0f, r, g, b);
+        mb_add_hull_wall_and_bands(mb, level, i, s, s->x0, s->y1, s->x1, s->y1,  0.0f,  1.0f, r, g, b);
+        mb_add_hull_wall_and_bands(mb, level, i, s, s->x0, s->y0, s->x0, s->y1, -1.0f,  0.0f, r, g, b);
+        mb_add_hull_wall_and_bands(mb, level, i, s, s->x0, s->y0, s->x1, s->y0,  0.0f, -1.0f, r, g, b);
+
+        /* Bright Neon Perimeter Rails on Open Edges */
+        mb_add_tron_edge_rail(mb, level, i, s, s->x0, s->y0, s->x1, s->y0,  0.0f, -1.0f, r, g, b);
+        mb_add_tron_edge_rail(mb, level, i, s, s->x0, s->y1, s->x1, s->y1,  0.0f,  1.0f, r, g, b);
+        mb_add_tron_edge_rail(mb, level, i, s, s->x0, s->y0, s->x0, s->y1, -1.0f,  0.0f, r, g, b);
+        mb_add_tron_edge_rail(mb, level, i, s, s->x1, s->y0, s->x1, s->y1,  1.0f,  0.0f, r, g, b);
+
+        /* WipEout V-Shaped Amber Speed-Pad Chevrons on Ramps */
+        mb_add_wipeout_chevrons(mb, level, i);
+
+        /* Tapered Floating WipEout Underside Hull + Thruster Core */
+        mb_add_tapered_hull(mb, s, r, g, b);
+    }
+
+    for (i = 0; i < level->bumper_count; ++i) {
+        mb_add_bumper_mesh(mb, level, &level->bumpers[i]);
+    }
+    mb_add_tron_trail_ribbon(mb, level);
+}
+
 static bool rebuild_course_mesh(HdGpuState *st, const RenderView *view)
 {
     MeshBuilder mb;
@@ -2738,7 +2790,6 @@ static bool rebuild_course_mesh(HdGpuState *st, const RenderView *view)
     SDL_GPUBuffer *new_vb;
     SDL_GPUBuffer *new_ib;
     uint32_t new_shadow_index_count;
-    size_t i;
     bool level_changed = st->cached_level != level;
 
     if (course == NULL && SDL_getenv("MARBLE_COURSE_DEMO") != NULL) {
@@ -2781,51 +2832,7 @@ static bool rebuild_course_mesh(HdGpuState *st, const RenderView *view)
     if (course != NULL) {
         mb_build_native_course_asset(&mb, level, course, overlay);
     } else if (level != NULL) {
-        /* 1. Subdivided 1.0 x 1.0 Rainbow Road / Tron Grid Decks, WipEout Chevrons, Rails & Hulls */
-        for (i = 0; i < level->surface_count; ++i) {
-            const CourseSurface *s = &level->surfaces[i];
-            Vec3 n = surface_norm(s);
-            float r, g, b;
-            float mat = (float)s->material;
-            float x, y;
-
-            srgb_to_linear_rgb(s->color, &r, &g, &b);
-
-            for (y = s->y0; y < s->y1 - 0.001f; y += 1.0f) {
-                float y1 = fminf(s->y1, y + 1.0f);
-                for (x = s->x0; x < s->x1 - 0.001f; x += 1.0f) {
-                    float x1 = fminf(s->x1, x + 1.0f);
-                    Vec3 p00 = {x,  y,  surface_z(s, x,  y)};
-                    Vec3 p10 = {x1, y,  surface_z(s, x1, y)};
-                    Vec3 p11 = {x1, y1, surface_z(s, x1, y1)};
-                    Vec3 p01 = {x,  y1, surface_z(s, x,  y1)};
-                    mb_add_quad(&mb, p00, p10, p11, p01, n, x, y, x1, y1, r, g, b, mat);
-                }
-            }
-
-            /* Sheer Dark Metallic Hull Walls + 5 Protruding Horizontal Glowing Tron Bands */
-            mb_add_hull_wall_and_bands(&mb, level, i, s, s->x1, s->y0, s->x1, s->y1,  1.0f,  0.0f, r, g, b);
-            mb_add_hull_wall_and_bands(&mb, level, i, s, s->x0, s->y1, s->x1, s->y1,  0.0f,  1.0f, r, g, b);
-            mb_add_hull_wall_and_bands(&mb, level, i, s, s->x0, s->y0, s->x0, s->y1, -1.0f,  0.0f, r, g, b);
-            mb_add_hull_wall_and_bands(&mb, level, i, s, s->x0, s->y0, s->x1, s->y0,  0.0f, -1.0f, r, g, b);
-
-            /* Bright Neon Perimeter Rails on Open Edges */
-            mb_add_tron_edge_rail(&mb, level, i, s, s->x0, s->y0, s->x1, s->y0,  0.0f, -1.0f, r, g, b);
-            mb_add_tron_edge_rail(&mb, level, i, s, s->x0, s->y1, s->x1, s->y1,  0.0f,  1.0f, r, g, b);
-            mb_add_tron_edge_rail(&mb, level, i, s, s->x0, s->y0, s->x0, s->y1, -1.0f,  0.0f, r, g, b);
-            mb_add_tron_edge_rail(&mb, level, i, s, s->x1, s->y0, s->x1, s->y1,  1.0f,  0.0f, r, g, b);
-
-            /* WipEout V-Shaped Amber Speed-Pad Chevrons on Ramps */
-            mb_add_wipeout_chevrons(&mb, level, i);
-
-            /* Tapered Floating WipEout Underside Hull + Thruster Core */
-            mb_add_tapered_hull(&mb, s, r, g, b);
-        }
-
-        for (i = 0; i < level->bumper_count; ++i) {
-            mb_add_bumper_mesh(&mb, level, &level->bumpers[i]);
-        }
-        mb_add_tron_trail_ribbon(&mb, level);
+        mb_build_legacy_level_surfaces(&mb, level);
     }
 
     /* Arcade-scale GOAL strip and flags. */
@@ -4063,6 +4070,257 @@ bool hd_gpu_parse_splash_preview_time(const char *text, float *out_seconds)
     return true;
 }
 
+bool hd_gpu_parse_pose_preview(const char *text,
+                               float *out_x_cells,
+                               float *out_y_cells,
+                               float *out_z_world,
+                               bool *out_has_z)
+{
+    char *endptr = NULL;
+    const char *p;
+    float x_val, y_val, z_val = 0.0f;
+    bool has_z = false;
+
+    if (text == NULL || out_x_cells == NULL || out_y_cells == NULL ||
+        out_z_world == NULL || out_has_z == NULL || text[0] == '\0') {
+        return false;
+    }
+    if (isspace((unsigned char)text[0]) || text[0] == '-' || text[0] == '+') {
+        return false;
+    }
+    errno = 0;
+    x_val = strtof(text, &endptr);
+    if (endptr == text || endptr == NULL || *endptr != ',' ||
+        errno == ERANGE || !isfinite(x_val) || signbit(x_val) != 0 ||
+        x_val < 0.0f || x_val > 512.0f) {
+        return false;
+    }
+    p = endptr + 1;
+    if (p[0] == '\0' || isspace((unsigned char)p[0]) || p[0] == '-' || p[0] == '+') {
+        return false;
+    }
+    errno = 0;
+    y_val = strtof(p, &endptr);
+    if (endptr == p || endptr == NULL ||
+        (*endptr != '\0' && *endptr != ',') ||
+        errno == ERANGE || !isfinite(y_val) || signbit(y_val) != 0 ||
+        y_val < 0.0f || y_val > 512.0f) {
+        return false;
+    }
+    if (*endptr == ',') {
+        p = endptr + 1;
+        if (p[0] == '\0' || isspace((unsigned char)p[0])) {
+            return false;
+        }
+        errno = 0;
+        z_val = strtof(p, &endptr);
+        if (endptr == p || endptr == NULL || *endptr != '\0' ||
+            errno == ERANGE || !isfinite(z_val) ||
+            z_val < -64.0f || z_val > 64.0f) {
+            return false;
+        }
+        has_z = true;
+    }
+    *out_x_cells = x_val;
+    *out_y_cells = y_val;
+    *out_z_world = z_val;
+    *out_has_z = has_z;
+    return true;
+}
+
+float hd_gpu_marble_depth_bias_meters(float marble_radius)
+{
+    if (!isfinite(marble_radius) || marble_radius <= 0.0f) {
+        return 0.0f;
+    }
+    return fminf(0.40f * marble_radius, 0.062f);
+}
+
+static bool ray_triangle_hit_t(Vec3 ro, Vec3 rd, Vec3 v0, Vec3 v1, Vec3 v2,
+                               float *out_t)
+{
+    Vec3 e1 = {v1.x - v0.x, v1.y - v0.y, v1.z - v0.z};
+    Vec3 e2 = {v2.x - v0.x, v2.y - v0.y, v2.z - v0.z};
+    Vec3 h = {
+        rd.y * e2.z - rd.z * e2.y,
+        rd.z * e2.x - rd.x * e2.z,
+        rd.x * e2.y - rd.y * e2.x,
+    };
+    float a = e1.x * h.x + e1.y * h.y + e1.z * h.z;
+    float f, u, v, t;
+    Vec3 s, q;
+
+    if (fabsf(a) < 1e-7f) return false;
+    f = 1.0f / a;
+    s = (Vec3){ro.x - v0.x, ro.y - v0.y, ro.z - v0.z};
+    u = f * (s.x * h.x + s.y * h.y + s.z * h.z);
+    if (u < -1e-5f || u > 1.0f + 1e-5f) return false;
+    q = (Vec3){
+        s.y * e1.z - s.z * e1.y,
+        s.z * e1.x - s.x * e1.z,
+        s.x * e1.y - s.y * e1.x,
+    };
+    v = f * (rd.x * q.x + rd.y * q.y + rd.z * q.z);
+    if (v < -1e-5f || u + v > 1.0f + 1e-5f) return false;
+    t = f * (e2.x * q.x + e2.y * q.y + e2.z * q.z);
+    if (t <= 1e-4f) return false;
+    *out_t = t;
+    return true;
+}
+
+bool hd_gpu_probe_marble_depth_occlusion(const RenderView *view,
+                                         HdCameraProfile profile,
+                                         Vec3 marble_center,
+                                         float marble_radius,
+                                         HdGpuMarbleDepthProbe *probe)
+{
+    const NativeLevel *level;
+    const NativeCourseAsset *course;
+    const NativeCourseCornerOverlay *overlay = NULL;
+    MeshBuilder mb;
+    float cam_scale, depth_bias;
+    Vec3 eye_off, ro, fwd, up_ref, right, up;
+    float f_len, r_len;
+    int iy, ix;
+
+    if (probe == NULL) return false;
+    memset(probe, 0, sizeof(*probe));
+    if (view == NULL || view->level == NULL ||
+        (view->level->course == NULL && view->level->surface_count == 0u) ||
+        !isfinite(marble_center.x) || !isfinite(marble_center.y) ||
+        !isfinite(marble_center.z) || !isfinite(marble_radius) ||
+        marble_radius <= 0.01f) {
+        return false;
+    }
+
+    level = view->level;
+    course = level->course;
+    if (course != NULL) {
+        overlay = render_view_course_overlay(view, course, false);
+    }
+
+    mb.verts = malloc(MAX_COURSE_VERTS * sizeof(CourseVertex));
+    mb.indices = malloc(MAX_COURSE_INDICES * sizeof(uint32_t));
+    mb.vcount = 0;
+    mb.icount = 0;
+    mb.probe = NULL;
+    if (mb.verts == NULL || mb.indices == NULL) {
+        free(mb.verts);
+        free(mb.indices);
+        return false;
+    }
+    if (course != NULL) {
+        mb_build_native_course_asset(&mb, level, course, overlay);
+    } else {
+        mb_build_legacy_level_surfaces(&mb, level);
+    }
+
+    cam_scale = hd_gpu_camera_distance_scale(profile, marble_radius, 0.0f);
+    eye_off = hd_gpu_camera_eye_offset(profile, cam_scale);
+    ro = (Vec3){
+        marble_center.x + eye_off.x,
+        marble_center.y + eye_off.y,
+        (marble_center.z - marble_radius) + eye_off.z,
+    };
+    fwd = (Vec3){-eye_off.x, -eye_off.y, -eye_off.z};
+    f_len = sqrtf(fwd.x * fwd.x + fwd.y * fwd.y + fwd.z * fwd.z);
+    if (f_len <= 1e-5f) {
+        free(mb.verts);
+        free(mb.indices);
+        return false;
+    }
+    fwd.x /= f_len;
+    fwd.y /= f_len;
+    fwd.z /= f_len;
+    up_ref = (Vec3){0.0f, 0.0f, 1.0f};
+    right = (Vec3){
+        fwd.y * up_ref.z - fwd.z * up_ref.y,
+        fwd.z * up_ref.x - fwd.x * up_ref.z,
+        fwd.x * up_ref.y - fwd.y * up_ref.x,
+    };
+    r_len = sqrtf(right.x * right.x + right.y * right.y + right.z * right.z);
+    right.x /= r_len;
+    right.y /= r_len;
+    right.z /= r_len;
+    up = (Vec3){
+        right.y * fwd.z - right.z * fwd.y,
+        right.z * fwd.x - right.x * fwd.z,
+        right.x * fwd.y - right.y * fwd.x,
+    };
+
+    depth_bias = hd_gpu_marble_depth_bias_meters(marble_radius);
+    probe->depth_bias_meters = depth_bias;
+
+    for (iy = -10; iy <= 10; ++iy) {
+        for (ix = -10; ix <= 10; ++ix) {
+            float u = (float)ix / 10.0f;
+            float v = (float)iy / 10.0f;
+            Vec3 aim, rd, oc;
+            float rd_len, b, c, h, t_sphere, min_t_tri;
+            uint32_t ti;
+
+            if (u * u + v * v > 0.96f * 0.96f) continue;
+            aim = (Vec3){
+                marble_center.x + (right.x * u + up.x * v) * marble_radius,
+                marble_center.y + (right.y * u + up.y * v) * marble_radius,
+                marble_center.z + (right.z * u + up.z * v) * marble_radius,
+            };
+            rd = (Vec3){aim.x - ro.x, aim.y - ro.y, aim.z - ro.z};
+            rd_len = sqrtf(rd.x * rd.x + rd.y * rd.y + rd.z * rd.z);
+            rd.x /= rd_len;
+            rd.y /= rd_len;
+            rd.z /= rd_len;
+
+            oc = (Vec3){
+                ro.x - marble_center.x,
+                ro.y - marble_center.y,
+                ro.z - marble_center.z,
+            };
+            b = oc.x * rd.x + oc.y * rd.y + oc.z * rd.z;
+            c = (oc.x * oc.x + oc.y * oc.y + oc.z * oc.z) -
+                marble_radius * marble_radius;
+            h = b * b - c;
+            if (h < 0.0f) continue;
+            t_sphere = -b - sqrtf(h);
+            if (t_sphere <= 0.0f) continue;
+
+            ++probe->sample_ray_count;
+            min_t_tri = 1e9f;
+            for (ti = 0; ti + 2u < mb.icount; ti += 3u) {
+                const CourseVertex *cv0 = &mb.verts[mb.indices[ti]];
+                const CourseVertex *cv1 = &mb.verts[mb.indices[ti + 1u]];
+                const CourseVertex *cv2 = &mb.verts[mb.indices[ti + 2u]];
+                float t_hit;
+                /* Exclude only enclosing skybox triangles (mat 7). */
+                if (fabsf(cv0->mat - 7.0f) < 0.1f) continue;
+                if (ray_triangle_hit_t(ro, rd,
+                                       (Vec3){cv0->x, cv0->y, cv0->z},
+                                       (Vec3){cv1->x, cv1->y, cv1->z},
+                                       (Vec3){cv2->x, cv2->y, cv2->z},
+                                       &t_hit) &&
+                    t_hit < min_t_tri) {
+                    min_t_tri = t_hit;
+                }
+            }
+            if (min_t_tri < t_sphere - 1e-4f) {
+                float dt = t_sphere - min_t_tri;
+                float eff_bias = fminf(depth_bias, t_sphere * 0.5f);
+                ++probe->unbiased_occluded_rays;
+                if (dt > probe->max_occlusion_depth_meters) {
+                    probe->max_occlusion_depth_meters = dt;
+                }
+                if (min_t_tri < (t_sphere - eff_bias) - 1e-4f) {
+                    ++probe->biased_occluded_rays;
+                }
+            }
+        }
+    }
+
+    free(mb.verts);
+    free(mb.indices);
+    return probe->sample_ray_count > 0u;
+}
+
 static size_t visible_authoritative_hazard_slots(const RenderView *view,
                                                  bool look_target_mode,
                                                  bool splash_active)
@@ -4321,13 +4579,20 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
     const char *finish_preview = SDL_getenv("MARBLE_FINISH_PREVIEW");
     const char *hazard_preview = SDL_getenv("MARBLE_HAZARD_PREVIEW");
     const char *splash_preview = SDL_getenv("MARBLE_SPLASH_PREVIEW");
+    const char *pose_preview = SDL_getenv("MARBLE_POSE_PREVIEW");
     bool dizzy_preview_mode = (SDL_getenv("MARBLE_DIZZY_PREVIEW") != NULL);
     float dizzy_visual_time = dizzy_preview_mode ? 0.8f : view->dizzy_time;
     bool hazard_preview_mode = false;
+    float pose_x_cells = 0.0f, pose_y_cells = 0.0f, pose_z_world = 0.0f;
+    bool pose_has_z = false;
+    bool pose_preview_mode = hd_gpu_parse_pose_preview(
+        pose_preview, &pose_x_cells, &pose_y_cells, &pose_z_world, &pose_has_z);
     float preview_splash_t = 0.0f;
     bool has_valid_splash_preview =
         hd_gpu_parse_splash_preview_time(splash_preview, &preview_splash_t);
-    bool splash_active = (view->mode == GAME_TITLE) || has_valid_splash_preview;
+    bool splash_active =
+        ((view->mode == GAME_TITLE) && !pose_preview_mode) ||
+        has_valid_splash_preview;
     float splash_t = 0.0f;
     SplashScenePose splash_pose;
     bool splash_has_steelie = false;
@@ -4453,6 +4718,23 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         splash_steelie_rad = splash_pose.steelie_rad;
     } else if (hazard_preview_mode) {
         ground_z = hazard_preview_center.z - hazard_preview_radius;
+    } else if (pose_preview_mode) {
+        float px = pose_x_cells * 0.25f;
+        float py = pose_y_cells * 0.25f;
+        float pz = 0.0f;
+        if (pose_has_z) {
+            pz = pose_z_world;
+        } else if (!native_level_height(view->level, px, py, &pz, NULL)) {
+            pz = marble_pos.z - marble_radius;
+        }
+        ground_z = pz;
+        marble_pos = (Vec3){px, py, ground_z + marble_radius};
+        marble_quat = (Quaternion){0.0f, 0.0f, 0.0f, 1.0f};
+        speed = 0.0f;
+        st->cam_smooth_x = px;
+        st->cam_smooth_y = py;
+        st->cam_smooth_z = ground_z;
+        st->cam_initialized = true;
     } else if (finish_preview != NULL && finish_preview[0] != '\0') {
         bool is_burst = (strcmp(finish_preview, "burst") == 0 || strcmp(finish_preview, "1") == 0);
         float offset_f = is_burst ? (-finish_rad * 0.45f) : (-finish_rad * 2.15f);
@@ -4655,7 +4937,8 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         mat4_mul(light_vp, light_proj, light_view);
     }
 
-    ui_vert_count = (look_target_mode || hazard_preview_mode)
+    ui_vert_count = (look_target_mode || hazard_preview_mode ||
+                     pose_preview_mode)
                         ? 0u
                         : build_hud_vertices(st, view, width, height,
                                              splash_active, splash_t);

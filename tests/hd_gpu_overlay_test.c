@@ -750,6 +750,201 @@ int main(void)
               "raised above its West/East neighbors)");
     }
     {
+        const NativeLevel *practice_level =
+            native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_PRACTICE);
+        const NativeLevel *beginner_level =
+            native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_BEGINNER);
+        const NativeLevel *legacy_practice = native_practice_level();
+        RenderView practice_view = {0};
+        RenderView beginner_view = {0};
+        RenderView legacy_view = {0};
+        HdGpuMarbleDepthProbe p_step, p_step_repeat, p_corn, p_rim, p_deep;
+        HdGpuMarbleDepthProbe p_cbar, p_cbars, p_bar6_far, p_lip_far;
+        HdGpuMarbleDepthProbe p_r072_rail, p_r072_lip, p_r072_pyr,
+            p_r072_bridge, p_r072_legacy;
+        float z_step = 0.0f, z_corn = 0.0f, z_rim = 0.0f;
+        float z_cbar = 0.0f, z_cbars = 0.0f, z_bar6 = 0.0f, z_lip = 0.0f;
+        float z_beg_bridge = 0.0f;
+        float px = 0.0f, py = 0.0f, pz = 0.0f;
+        bool has_z = false;
+
+        practice_view.level = practice_level;
+        beginner_view.level = beginner_level;
+        legacy_view.level = legacy_practice;
+        CHECK(native_level_height(practice_level, 30.30f * 0.25f,
+                                  32.25f * 0.25f, &z_step, NULL) &&
+                  native_level_height(practice_level, 33.80f * 0.25f,
+                                      30.80f * 0.25f, &z_corn, NULL) &&
+                  native_level_height(practice_level, 29.26f * 0.25f,
+                                      24.61f * 0.25f, &z_rim, NULL) &&
+                  native_level_height(practice_level, 51.81f * 0.25f,
+                                      41.96f * 0.25f, &z_cbar, NULL) &&
+                  native_level_height(practice_level, 52.07f * 0.25f,
+                                      41.98f * 0.25f, &z_cbars, NULL) &&
+                  native_level_height(practice_level, 32.00f * 0.25f,
+                                      24.00f * 0.25f, &z_bar6, NULL) &&
+                  native_level_height(practice_level, 29.50f * 0.25f,
+                                      32.25f * 0.25f, &z_lip, NULL) &&
+                  native_level_height(beginner_level, 54.00f * 0.25f,
+                                      54.00f * 0.25f, &z_beg_bridge, NULL),
+              "Practice and Beginner depth-probe sample positions resolve "
+              "valid floor heights");
+        CHECK(fabsf(hd_gpu_marble_depth_bias_meters(0.155f) - 0.062f) <
+                  1e-6f &&
+                  fabsf(hd_gpu_marble_depth_bias_meters(0.72f) - 0.062f) <
+                      1e-6f &&
+                  fabsf(hd_gpu_marble_depth_bias_meters(0.10f) - 0.040f) <
+                      1e-6f &&
+                  hd_gpu_marble_depth_bias_meters(0.0f) == 0.0f &&
+                  hd_gpu_marble_depth_bias_meters(-0.155f) == 0.0f,
+              "marble depth bias helper scales as 0.40 * radius with a strict "
+              "0.062m absolute cap for R=0.72");
+        CHECK(hd_gpu_probe_marble_depth_occlusion(
+                  &practice_view, HD_CAMERA_ARCADE,
+                  (Vec3){30.30f * 0.25f, 32.25f * 0.25f, z_step + 0.155f},
+                  0.155f, &p_step) &&
+                  hd_gpu_probe_marble_depth_occlusion(
+                      &practice_view, HD_CAMERA_ARCADE,
+                      (Vec3){30.30f * 0.25f, 32.25f * 0.25f, z_step + 0.155f},
+                      0.155f, &p_step_repeat) &&
+                  hd_gpu_probe_marble_depth_occlusion(
+                      &practice_view, HD_CAMERA_ARCADE,
+                      (Vec3){33.80f * 0.25f, 30.80f * 0.25f, z_corn + 0.155f},
+                      0.155f, &p_corn) &&
+                  hd_gpu_probe_marble_depth_occlusion(
+                      &practice_view, HD_CAMERA_ARCADE,
+                      (Vec3){29.26f * 0.25f, 24.61f * 0.25f, z_rim + 0.155f},
+                      0.155f, &p_rim) &&
+                  hd_gpu_probe_marble_depth_occlusion(
+                      &practice_view, HD_CAMERA_ARCADE,
+                      (Vec3){28.00f * 0.25f, 24.50f * 0.25f, -0.750f + 0.155f},
+                      0.155f, &p_deep) &&
+                  hd_gpu_probe_marble_depth_occlusion(
+                      &practice_view, HD_CAMERA_ARCADE,
+                      (Vec3){51.81f * 0.25f, 41.96f * 0.25f, z_cbar + 0.155f},
+                      0.155f, &p_cbar) &&
+                  hd_gpu_probe_marble_depth_occlusion(
+                      &practice_view, HD_CAMERA_ARCADE,
+                      (Vec3){52.07f * 0.25f, 41.98f * 0.25f, z_cbars + 0.155f},
+                      0.155f, &p_cbars) &&
+                  hd_gpu_probe_marble_depth_occlusion(
+                      &practice_view, HD_CAMERA_ARCADE,
+                      (Vec3){32.00f * 0.25f, 24.00f * 0.25f, z_bar6 + 0.155f},
+                      0.155f, &p_bar6_far) &&
+                  hd_gpu_probe_marble_depth_occlusion(
+                      &practice_view, HD_CAMERA_ARCADE,
+                      (Vec3){29.50f * 0.25f, 32.25f * 0.25f, z_lip + 0.155f},
+                      0.155f, &p_lip_far),
+              "R=0.155 Practice marble depth occlusion probes build "
+              "deterministically");
+        printf("  depth probe R=0.155 cstep=%u->%u/%u (max=%.4fm) ccorn=%u->%u/%u crim=%u->%u/%u cdeep=%u->%u/%u cbar=%u->%u cbarS=%u->%u bar6_far=%u->%u lip_far=%u->%u\n",
+               p_step.unbiased_occluded_rays, p_step.biased_occluded_rays,
+               p_step.sample_ray_count, p_step.max_occlusion_depth_meters,
+               p_corn.unbiased_occluded_rays, p_corn.biased_occluded_rays,
+               p_corn.sample_ray_count,
+               p_rim.unbiased_occluded_rays, p_rim.biased_occluded_rays,
+               p_rim.sample_ray_count,
+               p_deep.unbiased_occluded_rays, p_deep.biased_occluded_rays,
+               p_deep.sample_ray_count,
+               p_cbar.unbiased_occluded_rays, p_cbar.biased_occluded_rays,
+               p_cbars.unbiased_occluded_rays, p_cbars.biased_occluded_rays,
+               p_bar6_far.unbiased_occluded_rays,
+               p_bar6_far.biased_occluded_rays,
+               p_lip_far.unbiased_occluded_rays,
+               p_lip_far.biased_occluded_rays);
+        CHECK(p_step.sample_ray_count == p_step_repeat.sample_ray_count &&
+                  p_step.unbiased_occluded_rays ==
+                      p_step_repeat.unbiased_occluded_rays &&
+                  p_step.biased_occluded_rays ==
+                      p_step_repeat.biased_occluded_rays &&
+                  p_step.depth_bias_meters == p_step_repeat.depth_bias_meters &&
+                  p_step.max_occlusion_depth_meters ==
+                      p_step_repeat.max_occlusion_depth_meters &&
+                  p_step.sample_ray_count == 293u &&
+                  p_step.unbiased_occluded_rays == 15u &&
+                  p_step.max_occlusion_depth_meters <=
+                      p_step.depth_bias_meters &&
+                  p_step.biased_occluded_rays == 0u &&
+                  p_corn.unbiased_occluded_rays == 0u &&
+                  p_corn.biased_occluded_rays == 0u &&
+                  p_rim.unbiased_occluded_rays == 218u &&
+                  p_rim.biased_occluded_rays == 154u &&
+                  p_cbar.unbiased_occluded_rays == 25u &&
+                  p_cbar.biased_occluded_rays == 25u &&
+                  p_cbars.unbiased_occluded_rays == 67u &&
+                  p_cbars.biased_occluded_rays == 64u &&
+                  p_bar6_far.unbiased_occluded_rays == 54u &&
+                  p_bar6_far.biased_occluded_rays == 45u &&
+                  p_lip_far.unbiased_occluded_rays == 18u &&
+                  p_lip_far.biased_occluded_rays == 7u &&
+                  p_deep.unbiased_occluded_rays == 293u &&
+                  p_deep.biased_occluded_rays == 293u,
+              "0.062m-capped marble depth bias clears cstep/crim grazing "
+              "overlaps while preserving far-side rail, low-lip, and pyramid "
+              "occlusion");
+        CHECK(hd_gpu_probe_marble_depth_occlusion(
+                  &practice_view, HD_CAMERA_ARCADE,
+                  (Vec3){51.20f * 0.25f, 42.00f * 0.25f, -1.60f + 0.72f},
+                  0.72f, &p_r072_rail) &&
+                  hd_gpu_probe_marble_depth_occlusion(
+                      &practice_view, HD_CAMERA_ARCADE,
+                      (Vec3){27.50f * 0.25f, 32.25f * 0.25f, -1.125f + 0.72f},
+                      0.72f, &p_r072_lip) &&
+                  hd_gpu_probe_marble_depth_occlusion(
+                      &practice_view, HD_CAMERA_ARCADE,
+                      (Vec3){26.50f * 0.25f, 23.50f * 0.25f, -0.75f + 0.72f},
+                      0.72f, &p_r072_pyr) &&
+                  hd_gpu_probe_marble_depth_occlusion(
+                      &beginner_view, HD_CAMERA_ARCADE,
+                      (Vec3){52.00f * 0.25f, 52.00f * 0.25f,
+                             z_beg_bridge - 0.95f + 0.72f},
+                      0.72f, &p_r072_bridge) &&
+                  hd_gpu_probe_marble_depth_occlusion(
+                      &legacy_view, HD_CAMERA_ARCADE,
+                      (Vec3){13.20f, 17.50f, 4.20f + 0.72f},
+                      0.72f, &p_r072_legacy),
+              "R=0.72 far-side rail, lip, pyramid, bridge, and legacy surface "
+              "controls build deterministically");
+        printf("  depth probe R=0.72 rail=%u->%u lip=%u->%u pyr=%u->%u bridge=%u->%u legacy_rail=%u->%u (bias=%.3fm)\n",
+               p_r072_rail.unbiased_occluded_rays,
+               p_r072_rail.biased_occluded_rays,
+               p_r072_lip.unbiased_occluded_rays,
+               p_r072_lip.biased_occluded_rays,
+               p_r072_pyr.unbiased_occluded_rays,
+               p_r072_pyr.biased_occluded_rays,
+               p_r072_bridge.unbiased_occluded_rays,
+               p_r072_bridge.biased_occluded_rays,
+               p_r072_legacy.unbiased_occluded_rays,
+               p_r072_legacy.biased_occluded_rays,
+               p_r072_rail.depth_bias_meters);
+        CHECK(fabsf(p_r072_rail.depth_bias_meters - 0.062f) < 1e-6f &&
+                  p_r072_rail.unbiased_occluded_rays == 20u &&
+                  p_r072_rail.biased_occluded_rays == 16u &&
+                  p_r072_lip.unbiased_occluded_rays == 7u &&
+                  p_r072_lip.biased_occluded_rays == 6u &&
+                  p_r072_pyr.unbiased_occluded_rays == 31u &&
+                  p_r072_pyr.biased_occluded_rays == 31u &&
+                  p_r072_bridge.unbiased_occluded_rays == 127u &&
+                  p_r072_bridge.biased_occluded_rays == 114u &&
+                  p_r072_legacy.unbiased_occluded_rays == 62u &&
+                  p_r072_legacy.biased_occluded_rays == 60u,
+              "0.062m cap preserves R=0.72 far-side rail, low-lip, pyramid, "
+              "bridge, and legacy surface occlusion");
+        CHECK(hd_gpu_parse_pose_preview("51.81,41.96", &px, &py, &pz, &has_z) &&
+                  fabsf(px - 51.81f) < 1e-5f && fabsf(py - 41.96f) < 1e-5f &&
+                  !has_z &&
+                  hd_gpu_parse_pose_preview("28.00,24.50,-0.75", &px, &py, &pz,
+                                            &has_z) &&
+                  has_z && fabsf(pz + 0.75f) < 1e-5f &&
+                  !hd_gpu_parse_pose_preview(NULL, &px, &py, &pz, &has_z) &&
+                  !hd_gpu_parse_pose_preview("", &px, &py, &pz, &has_z) &&
+                  !hd_gpu_parse_pose_preview("-1,10", &px, &py, &pz, &has_z) &&
+                  !hd_gpu_parse_pose_preview("10,20,extra", &px, &py, &pz,
+                                             &has_z),
+              "MARBLE_POSE_PREVIEW parser accepts valid cell poses and "
+              "rejects malformed inputs");
+    }
+    {
         float parsed_t = -1.0f;
         RenderView default_title = {0};
         RenderView preview_title = {0};
