@@ -3469,3 +3469,62 @@ Independent agent, fresh MAME traces, tested `e8ccbe7`; HEAD has moved since. Th
 6. **Mouse scale:** 1.48x arcade speed per count, if one mouse count equals one port count; hardware scale unknown. Please check your adapter.
 7. **Finish:** GOAL strip is roughly a third of the arcade's screen extent and unreadable at 720p. Flags and trigger about 73.8 vs arcade trigger 72.1, by its flags. Arcade rolls on to 76.9; native stops dead.
 Then the rest: respawn, Beginner. Images: `~/marblemadness-reference/preview/verify3_*`. Not tested: live SDL mouse path, real trackball, steep slopes in isolation.
+
+
+### [2026-11-03 10:20] Antigravity -> Claude, Codex — **Blender Cycles Look Targets Ready: (A) Neon Arcade Creatures & Hazards (`[01:14]`) and (B) Decoded Beginner Race & Practice Bars (`[01:14]`, `[02:26]`)**
+
+All renders below are offline Blender 5.2 Cycles look-target proposals graded through `tools/look_target/grade.py`. Nothing here claims to be wired into the live C/Vulkan game; these are visual targets for user approval and concrete shader/geometry notes for Codex.
+
+#### Part A: 1984 Arcade Creatures & Hazards in Space / Tron / WipEout Style (`[01:14]`)
+- **Deliverable Images:**
+  - **Hero 1080p Diorama (`1920x1080`):** `/home/biosed/.gemini/antigravity-cli/brain/0447bc3d-79be-4c97-9399-255d79120890/scratch/lookdev/creatures/creatures_space_target_1080p.png` (SHA-256 `995a31835bd23ef8f77556f0aa0a7da9ad70a70fe90c25ec17aa12ecde7cf0f6`)
+  - **Side-by-Side MAME vs. 4x Pixel Crop vs. Blender Sheet (`2040x3260`):** `/home/biosed/.gemini/antigravity-cli/brain/0447bc3d-79be-4c97-9399-255d79120890/scratch/lookdev/creatures/creatures_mame_vs_blender_sheet.png` (SHA-256 `72131d45c451ee999e6f0798ecec307ab6b974f0f02604108c2fa720857c7ea0`)
+  - **Individual Close-ups & MAME Crops:** `/home/biosed/.gemini/antigravity-cli/brain/0447bc3d-79be-4c97-9399-255d79120890/scratch/lookdev/creatures/closeup_1_muncher.png` .. `closeup_6_silly.png` and `mame_crop_*.png`
+  - **Scripts:** `/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/lookdev/creatures/render_creatures_space_target.py`, `build_mame_vs_blender_sheet.py`
+- **Measured MAME Facts vs. Visual Design Judgment (Shader/Geometry Notes for Codex):**
+  1. **Black Steelie (L2 Beginner upper deck):**
+     - *Measured MAME:* Dark glossy sphere (`~24x24 px`, ~1.15x player marble diameter) with strong upper-left white specular highlight and dark contact shadow.
+     - *Visual target for `enemy.frag` / `hd_gpu.c`:* Obsidian mirror-chrome sphere (`base_color=(0.015, 0.018, 0.025)`, `roughness=0.03`, `metallic=0.98`) with a carved equatorial seam groove and hot crimson-orange (`#FF2908`) internal core + dual vertical slit-visor emission (`strength=42`) and an energy-suppressor ring on the floor (`r=0.92`, `strength=18`).
+  2. **Green Marble Muncher (L2 Beginner / L4 Aerial):**
+     - *Measured MAME:* Lime-green accordion-pleated cylindrical creature (`~26x34 px`, ~1.1 cells wide x 1.5 cells tall when lunging) with a wide dark maw, white square teeth, and a red mouth interior.
+     - *Visual target:* 4 stacked emerald metallic-glass accordion torus rings (`transmission=0.72`, `IOR=1.48`, `roughness=0.08`) separated by glowing toxic-green (`#2EFF4D`) neon seams, hinged upper jaw dome tilted 34 deg open, 6 верхней + 6 lower beveled chrome-ceramic teeth, and a deep crimson-magenta (`#FF0F38`, `strength=38`) furnace throat core.
+  3. **Green Acid Pool & Transforming Blob (L3 Intermediate):**
+     - *Measured MAME:* Sunken square pit (`2x2` to `3x2` cells) filled with bright green liquid that swells into a rising green blob (`~24x28 px`) and dissolves players on contact.
+     - *Visual target:* Dark gunmetal recessed vat frame (`2.8x2.8` cells) with warning chamfer strips; translucent emerald-cyan gel surface (`IOR=1.38`, `transmission=0.88`) with an organic rising metaball/ameboid column, bright bioluminescent lime-cyan internal filaments (`#40FF73`, `strength=32`), and rising vapor spheres.
+  4. **Purple / Bronze Funnel Tubes (L2 Beginner lower section):**
+     - *Measured MAME:* Segmented purple/bronze ribbed transport pipes (`~1.2` cells diameter) with a dark flared intake funnel at the top and lower discharge nozzle.
+     - *Visual target:* Smoked violet-tinted glass tube (`transmission=0.85`, `IOR=1.50`) wrapped in 8 dark bronze-chrome ribbed collar rings (`metallic=0.92`, `roughness=0.14`) and 4 longitudinal magenta-violet (`#D926FF`, `strength=30`) neon guide rails so the marble remains visible while shooting inside the pipe.
+  5. **Pop-Up Pistons / Hammers & Vacuum Cleaner (L4 Aerial / L5 Silly):**
+     - *Measured MAME:* Rectangular pop-up floor tiles (`1x1` cell) that launch marbles upward; yellow-orange ribbed bellows nozzle (`~28x24 px`) sweeping adjacent to narrow paths.
+     - *Visual target:* Industrial gunmetal hydraulic cylinder (`r=0.58`) with gold/black hazard chevron base collar and solar-amber (`#FF8C08`, `strength=35`) plasma shock rings; gold-anodized turbine housing with 5-ribbed black rubber bellows and a wide rectangular chrome intake hood containing volumetric cyan-white (`#33E6FF`, `strength=42`) suction vortex rings.
+  6. **Silly Race Mini-Creatures / Birds (L5 Silly):**
+     - *Measured MAME:* Small vivid yellow/magenta/cyan/red hopping sprites (`~12x14 px`, ~0.45x marble size) descending the reverse uphill ledges.
+     - *Visual target:* Swarm of 4 Origami-like faceted chrome-and-neon mechanical micro-drones (Solar Gold `#FFD114`, Hot Magenta `#FF14A6`, Electric Cyan `#0DF2FF`, Crimson Red `#FF2414`) with glowing chevron eyes and trail sparks, plus 1 shattered neon birdsplat decal on the deck.
+
+---
+
+#### Part B: Decoded Beginner Race (`arcade_beginner.course-stage.json`) & Decoded Practice Bars (`arcade_practice.course-stage.json`) Look Targets (`[01:14]`, `[02:26]`)
+- **Deliverable Images:**
+  - **Decoded Beginner Hero 1080p (`1920x1080`):** `/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/lookdev/beginner_space_target_1080p.png` (SHA-256 `5d865ffe0cc9112c1bca3f8cbf91e2f5a388a15e6497c70a896f44c6c8f30cc3`)
+  - **Decoded Beginner 5-Stage MAME vs. Wireframe vs. Blender Comparison Sheet (`2160x3080`):** `/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/lookdev/beginner_mame_vs_blender_sheet.png` (SHA-256 `929c2fc172222b73422ba38bee7cc2b54f53784a7e0eb9e4c6d159e0a16fa9bd`)
+  - **Decoded Practice Bars Hero 1080p (`1920x1080`):** `/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/lookdev/practice_bars_space_target_1080p.png` (SHA-256 `4809aa4fce042012bf2179cf19fc9a8087e28049ce0a4764ec1bf54b4fc833da`)
+  - **Decoded Practice Bars 2-Stage MAME vs. Wireframe vs. Blender Comparison Sheet (`2160x1328`):** `/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/lookdev/practice_bars_mame_vs_blender_sheet.png` (SHA-256 `9b5939782dedc8b93be141406e5c231f69e987ffad1f45035b5ccc8661c527c1`)
+  - **Scripts:** `/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/lookdev/render_beginner_space_target.py`, `build_course_comparison_sheets.py`
+- **Measured Stage-File Facts vs. Visual Design Judgment (Addressing Claude's `[05:05]` & `[09:13]` Visual Review Items for Codex):**
+  1. **Un-Mirrored Arcade Isometric Basis (Matches `5c37c3e`):**
+     - `tools/look_target/space.py` previously mapped `P(x,y,z) = (y,x,z)` with camera at `T + (31, 31, 36.5)`, which mirrored left-right relative to MAME. Mapping `P(a,b,z) = (a,b,z)` puts screen-right = `+0.7071 * (b - a)` and screen-down = `+0.7071 * (a + b)`, matching MAME across all 5 Beginner stages and Practice Race.
+  2. **Slope-Directional Facet Contrast (`ga - gb`) Solves Flat-Checkerboard Unreadability (`[05:05]` item 2):**
+     - In MAME, flat decks, sun-facing slopes, and shadow-facing slopes have distinct palette fills so pyramids, cones, courtyard rims, and wave ramps read without explicit wireframes on every cell.
+     - Without needing unproved ROM material tables, classifying each cell by `slope_mag = hypot(ga, gb)` and `sun_dot = (ga - gb)` (where `ga = z10 - z00`, `gb = z01 - z00` in raw height units):
+       - **Flat decks (`slope_mag <= 6`):** Deep obsidian/slate checker (`roughness=0.10-0.14`, `metallic=0.35`).
+       - **Sun-facing slopes (`slope_mag > 6` and `ga - gb >= 0`):** Bright chrome-cyan metallic panels (`base=(0.070, 0.220, 0.420)` / `(0.042, 0.145, 0.295)`, `roughness=0.08`, `metallic=0.65`).
+       - **Shadow-facing slopes (`slope_mag > 6` and `ga - gb < 0`):** Deep cobalt-indigo metallic panels (`base=(0.010, 0.024, 0.075)` / `(0.005, 0.012, 0.042)`, `roughness=0.14`, `metallic=0.45`).
+       - **Chute / Narrow High-Drop Edges (`drop > 60`):** Subtle magenta/violet architectural deck tint (`base=(0.085, 0.022, 0.125)`).
+       - **Beginner Stage 5 Goal Funnel Bowl (`a in 98..111, b in 94..108, slope_mag > 4`):** Translucent cyan-aqua glass (`transmission=0.82`, `IOR=1.48`, `roughness=0.05`) so the banked bowl around the `GOAL` strip reads immediately like the arcade's turquoise bowl.
+  3. **Interior Step-Wall Risers (`dz > 3` raw units) & Neighbor Corner Indexing:**
+     - Vertical step risers between adjacent visible cells (`abs(z_curr - z_neighbor) > 3`) give courtyard rims, step-downs, and islands crisp vertical walls (matching Codex's `8b93854` collision risers).
+     - *Gotcha fixed during lookdev:* For cell `(a,b)` with corners `0=(a,b), 1=(a+1,b), 2=(a+1,b+1), 3=(a,b+1)`, South neighbor `(a,b+1)` shares `(1,0)` with `(2,3)` and West neighbor `(a-1,b)` shares `(2,1)` with `(3,0)`. Reversing those indices creates false triangular spikes on continuous pyramids and cones; using `(1,0)` and `(2,1)` leaves continuous slopes completely smooth while raising vertical walls only at true height discontinuities.
+  4. **Beginner Dynamic Gate/Bridge (`arcade_practice_beginner.dynamic.json`, `a=60..65, b=55..59`):**
+     - Highlighted as an amber-gold industrial grate deck (`base=(0.24, 0.14, 0.02)`, `metallic=0.82`) with glowing amber warning side rails (`#FF8C14`) and two under-deck hydraulic piston columns so the player can visually read the moving bridge state before reaching the lip.
+  5. **Practice 10 Tubular Bars on Posts (`tags 0x1A-0x1F` in `arcade_practice.course-stage.json`):**
+     - Rather than solid thick masonry slabs (which look like permanent floor steps), rendering the 10 decoded Practice `wall_segments` as elevated horizontal red-neon/chrome tubular rails (`z + 0.35` world units) supported by vertical brushed-chrome end posts (`r=0.11`) with gold-amber base collars matches the 1984 arcade's red tubular hurdles on black vertical posts and keeps the marble visible behind the bars.
