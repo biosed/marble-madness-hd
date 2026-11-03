@@ -13,6 +13,15 @@ typedef struct NativeArcadePlayerBodyAuthorityRange {
     size_t size;
 } NativeArcadePlayerBodyAuthorityRange;
 
+typedef struct NativeArcadePlayerBodyBarrierSeal {
+    const NativeCourseAsset *course;
+    uint64_t content_hash;
+    size_t wall_count;
+    uint32_t required_features;
+    uint32_t course_id;
+    uint8_t proxy_walls;
+} NativeArcadePlayerBodyBarrierSeal;
+
 typedef struct NativeArcadePlayerBodyBindingPrivate {
     const NativeArcadePlayerBodyBinding *self;
     const NativeArcadePlayerBodyBinding *sealed_self;
@@ -31,6 +40,8 @@ typedef struct NativeArcadePlayerBodyBindingPrivate {
     const NativeArcadeRegionTable *sealed_region;
     const NativeCourseDynamicSidecar *sidecar;
     const NativeCourseDynamicSidecar *sealed_sidecar;
+    NativeArcadePlayerBodyBarrierSeal barrier;
+    NativeArcadePlayerBodyBarrierSeal sealed_barrier;
 
     const NativeArcadePlayerBodyState *input_slot;
     const NativeArcadePlayerBodyState *sealed_input_slot;

@@ -50,6 +50,19 @@ typedef struct BothAxisSearch {
     bool east_found;
 } BothAxisSearch;
 
+typedef struct PhysicalCapture {
+    NativeArcadeBarrierBody injected_body;
+    NativeArcadeBarrierBody entry_body;
+    NativeArcadeBarrierBody exit_body;
+    NativeArcadePlayerGridScratch entry_grid;
+    NativeArcadePlayerGridScratch exit_grid;
+    bool inject_body;
+    bool pre_resample;
+    bool forge_grid_tie;
+    bool hold_after;
+    bool continued;
+} PhysicalCapture;
+
 static bool fixture_init(Fixture *fixture, size_t level_index)
 {
     NativeCourseDynamicInput input = {0};
@@ -134,6 +147,50 @@ static bool cache_probe_stage(
         return false;
     }
     scratch->stage_complete = true;
+    return true;
+}
+
+static bool physical_capture_stage(
+    void *context, const NativeArcadePlayerBodySampler *sampler,
+    NativeArcadePlayerBodyExternalScratch *scratch)
+{
+    PhysicalCapture *capture = context;
+    if (capture->inject_body) {
+        scratch->body = capture->injected_body;
+    }
+    if (capture->pre_resample &&
+        !native_arcade_player_body_external_resample(sampler, scratch)) {
+        return false;
+    }
+    if (capture->forge_grid_tie) {
+        scratch->grid.fraction_a = UINT8_C(4);
+        scratch->grid.fraction_b = UINT8_C(4);
+    }
+    capture->entry_body = scratch->body;
+    capture->entry_grid = scratch->grid;
+    capture->continued =
+        native_arcade_player_body_physical_continuation(
+            NULL, sampler, scratch);
+    if (capture->continued) {
+        capture->exit_body = scratch->body;
+        capture->exit_grid = scratch->grid;
+        if (capture->hold_after) {
+            scratch->halt = NATIVE_ARCADE_PLAYER_EXTERNAL_REMOVED;
+        }
+    }
+    return capture->continued;
+}
+
+static bool physical_then_stale_stage(
+    void *context, const NativeArcadePlayerBodySampler *sampler,
+    NativeArcadePlayerBodyExternalScratch *scratch)
+{
+    Capture *capture = context;
+    if (!native_arcade_player_body_physical_continuation(
+            NULL, sampler, scratch)) {
+        return false;
+    }
+    capture->dynamic->words[0] ^= UINT16_C(1);
     return true;
 }
 
@@ -578,7 +635,26 @@ static void test_a2520_witnesses(Fixture *fixture)
     };
     NativeArcadePlayerBodyState state = base_state();
     NativeArcadePlayerBodyResult result;
+    NativeArcadePlayerBodyResult physical_result;
+    PhysicalCapture exact_face_capture = {0};
+    NativeArcadePlayerBodyStatus exact_face_status;
     Capture capture = {0};
+    const int32_t high_edge_z = INT32_C(0x40000000) -
+                                INT32_C(288) * INT32_C(8192);
+    const NativeArcadeBarrierBody unrelated_raw_zero = {
+        INT32_C(51) * (INT32_C(1) << 19) +
+            INT32_C(2) * (INT32_C(1) << 16) + INT32_C(0x4321),
+        INT32_C(32) * (INT32_C(1) << 19) +
+            INT32_C(2) * (INT32_C(1) << 16),
+        high_edge_z - INT32_C(4) * (INT32_C(1) << 16),
+        INT32_MIN, INT32_C(0x2468), INT32_MIN,
+        INT32_C(50) * (INT32_C(1) << 19) +
+            INT32_C(6) * (INT32_C(1) << 16) + INT32_C(0x1357),
+        INT32_C(32) * (INT32_C(1) << 19) +
+            (INT32_C(1) << 16) + INT32_C(0x3579),
+        high_edge_z - INT32_C(4) * (INT32_C(1) << 16) +
+            INT32_C(0x7777),
+    };
 
     state.body.x = INT32_C(38616358);
     state.body.y = INT32_C(33141718);
@@ -604,6 +680,39 @@ static void test_a2520_witnesses(Fixture *fixture)
     CHECK(result.state.body.velocity_y == INT32_C(154394),
           "a2520 f2554 North 0x2400 push: %d",
           result.state.body.velocity_y);
+    CHECK(run(fixture, &state,
+              native_arcade_player_body_physical_continuation,
+              NULL, 0, &physical_result) == NATIVE_ARCADE_PLAYER_BODY_OK,
+          "a2520 f2554 sealed physical continuation");
+    CHECK(physical_result.terrain_restore_axes == 0 &&
+              physical_result.post_restore_resamples == 0 &&
+              physical_result.state.body.y == result.state.body.y &&
+              physical_result.state.body.velocity_y ==
+                  result.state.body.velocity_y &&
+              physical_result.grid.sample_count == result.grid.sample_count,
+          "a2520 f2554 raw-zero tie cannot preempt strict terrain");
+
+    exact_face_capture.inject_body = true;
+    exact_face_capture.injected_body = unrelated_raw_zero;
+    exact_face_capture.injected_body.body_start_x =
+        result.state.body.body_start_x;
+    exact_face_capture.injected_body.body_start_y =
+        result.state.body.body_start_y;
+    exact_face_capture.injected_body.body_start_z =
+        result.state.body.body_start_z;
+    exact_face_capture.pre_resample = true;
+    exact_face_capture.forge_grid_tie = true;
+    exact_face_capture.hold_after = true;
+    exact_face_status = run(fixture, &state, physical_capture_stage,
+                            &exact_face_capture,
+                            sizeof(exact_face_capture), &physical_result);
+    CHECK(exact_face_status == NATIVE_ARCADE_PLAYER_BODY_EXTERNAL_HOLD &&
+              exact_face_capture.continued &&
+              exact_face_capture.exit_body.x ==
+                  result.state.body.body_start_x,
+          "a2520 retained Y=64 authority cannot transfer to a callback-modified raw-zero body: status=%d continued=%d x=%d start=%d",
+          exact_face_status, exact_face_capture.continued,
+          exact_face_capture.exit_body.x, result.state.body.body_start_x);
 
     state = base_state();
     state.body.x = INT32_C(38530896);
@@ -630,6 +739,199 @@ static void test_a2520_witnesses(Fixture *fixture)
           result.state.body.velocity_y);
     CHECK(result.retained_terrain_provenance,
           "mixed retained-terrain/final-grid provenance marker");
+    CHECK(run(fixture, &state,
+              native_arcade_player_body_physical_continuation,
+              NULL, 0, &physical_result) == NATIVE_ARCADE_PLAYER_BODY_OK,
+          "a2520 f2556 sealed physical continuation");
+    CHECK(physical_result.state.body.y == result.state.body.y &&
+              physical_result.state.body.velocity_y ==
+                  result.state.body.velocity_y &&
+              physical_result.grid.sample_count == result.grid.sample_count,
+          "a2520 f2556 physical continuation preserves reflected result");
+}
+
+static void test_physical_continuation(Fixture *fixture)
+{
+    NativeArcadePlayerBodyState state = base_state();
+    NativeArcadePlayerBodyResult result;
+    NativeArcadePlayerBodyResult result_before;
+    NativeArcadePlayerBodyResult beginner_reference;
+    NativeArcadePlayerBodyResult beginner_physical;
+    NativeArcadeBarrierProvider provider;
+    NativeCourseDynamicSnapshot snapshot;
+    NativeCourseCornerOverlay overlay;
+    NativeArcadeBarrierResult expected;
+    NativeArcadeBarrierBody raw_zero;
+    NativeArcadeBarrierBody proxy;
+    PhysicalCapture capture = {0};
+    NativeArcadePlayerBodyStatus status;
+    Fixture beginner;
+    Capture stale = {0};
+    const int32_t high_edge_z = INT32_C(0x40000000) -
+                                INT32_C(288) * INT32_C(8192);
+
+    CHECK(native_arcade_barrier_provider_init(
+              fixture->level->course, &provider) ==
+              NATIVE_ARCADE_BARRIER_OK &&
+              native_course_dynamic_snapshot(&fixture->dynamic, &snapshot),
+          "physical continuation reference authority");
+    overlay = native_course_dynamic_snapshot_overlay_current(&snapshot);
+
+    raw_zero = (NativeArcadeBarrierBody){
+        INT32_C(51) * (INT32_C(1) << 19) +
+            INT32_C(2) * (INT32_C(1) << 16) + INT32_C(0x4321),
+        INT32_C(32) * (INT32_C(1) << 19) +
+            INT32_C(2) * (INT32_C(1) << 16),
+        high_edge_z - INT32_C(4) * (INT32_C(1) << 16),
+        INT32_MIN, INT32_C(0x2468), INT32_MIN,
+        INT32_C(50) * (INT32_C(1) << 19) +
+            INT32_C(6) * (INT32_C(1) << 16) + INT32_C(0x1357),
+        INT32_C(32) * (INT32_C(1) << 19) +
+            (INT32_C(1) << 16) + INT32_C(0x3579),
+        high_edge_z - INT32_C(4) * (INT32_C(1) << 16) +
+            INT32_C(0x7777),
+    };
+    CHECK(native_arcade_barrier_resolve(
+              &provider, &overlay, &raw_zero, &expected) ==
+              NATIVE_ARCADE_BARRIER_OK &&
+              expected.terrain_restore_axes == 0 &&
+              expected.raw_zero_restore_axes ==
+                  NATIVE_COURSE_BARRIER_AXIS_X &&
+              expected.proxy_restore_axes == 0,
+          "standalone raw-zero reference vector");
+
+    state.support.state = ARCADE_SUPPORT_GROUNDED;
+    state.body.x = raw_zero.body_start_x;
+    state.body.y = raw_zero.body_start_y;
+    state.body.z = raw_zero.body_start_z;
+    state.grounded_z = raw_zero.body_start_z;
+    capture.inject_body = true;
+    capture.injected_body = raw_zero;
+    capture.pre_resample = true;
+    capture.forge_grid_tie = true;
+    capture.hold_after = true;
+    memset(&result, 0xa5, sizeof(result));
+    result_before = result;
+    status = run(fixture, &state, physical_capture_stage,
+                 &capture, sizeof(capture), &result);
+    CHECK(status == NATIVE_ARCADE_PLAYER_BODY_EXTERNAL_HOLD &&
+              capture.continued,
+          "sealed standalone raw-zero continuation status=%d continued=%d",
+          status, capture.continued);
+    CHECK(memcmp(&result, &result_before, sizeof(result)) == 0,
+          "raw-zero external hold publishes no body prefix");
+    CHECK(memcmp(&capture.exit_body, &expected.body,
+                 sizeof(expected.body)) == 0 &&
+              capture.exit_grid.sample_count ==
+                  capture.entry_grid.sample_count + 1 &&
+              capture.exit_grid.cache_reload_count ==
+                  capture.entry_grid.cache_reload_count + 1,
+          "post-terrain raw-zero equivalence and one cross-cell resample");
+
+    memset(state.terrain.edge_flag, UINT8_C(2),
+           sizeof(state.terrain.edge_flag));
+    for (size_t side = 0; side < 4; ++side) {
+        state.terrain.edge_height[side] = 5;
+    }
+    memset(&capture, 0, sizeof(capture));
+    capture.inject_body = true;
+    capture.injected_body = raw_zero;
+    capture.forge_grid_tie = true;
+    capture.hold_after = true;
+    status = run(fixture, &state, physical_capture_stage,
+                 &capture, sizeof(capture), &result);
+    CHECK(status == NATIVE_ARCADE_PLAYER_BODY_EXTERNAL_HOLD &&
+              capture.continued &&
+              memcmp(&capture.exit_body, &expected.body,
+                     sizeof(expected.body)) == 0,
+          "caller terrain/grid bytes cannot broaden suppression status=%d continued=%d",
+          status, capture.continued);
+
+    proxy = (NativeArcadeBarrierBody){
+        (INT32_C(193) << 16) | INT32_C(0xa55a),
+        (INT32_C(97) << 16) | INT32_C(0x5aa5),
+        (INT32_C(0x4000) << 16) | INT32_C(0xc33c),
+        INT32_C(0x1111), INT32_C(0x2222), INT32_C(0x3333),
+        (INT32_C(194) << 16) | INT32_C(0x1357),
+        (INT32_C(98) << 16) | INT32_C(0x2468),
+        (INT32_C(0x4000) << 16) | INT32_C(0x369c),
+    };
+    CHECK(native_arcade_barrier_resolve(
+              &provider, &overlay, &proxy, &expected) ==
+              NATIVE_ARCADE_BARRIER_OK &&
+              expected.terrain_restore_axes == 0 &&
+              expected.raw_zero_restore_axes == 0 &&
+              expected.proxy_restore_axes ==
+                  (NATIVE_COURSE_BARRIER_AXIS_X |
+                   NATIVE_COURSE_BARRIER_AXIS_Y),
+          "authored proxy endpoint reference vector");
+    state = base_state();
+    state.support.state = ARCADE_SUPPORT_GROUNDED;
+    state.body.x = proxy.body_start_x;
+    state.body.y = proxy.body_start_y;
+    state.body.z = proxy.body_start_z;
+    state.grounded_z = proxy.body_start_z;
+    memset(&capture, 0, sizeof(capture));
+    capture.inject_body = true;
+    capture.injected_body = proxy;
+    capture.pre_resample = true;
+    capture.hold_after = true;
+    memset(&result, 0x5a, sizeof(result));
+    result_before = result;
+    CHECK(run(fixture, &state, physical_capture_stage,
+              &capture, sizeof(capture), &result) ==
+              NATIVE_ARCADE_PLAYER_BODY_EXTERNAL_HOLD &&
+              capture.continued,
+          "sealed authored-proxy continuation");
+    CHECK(memcmp(&capture.exit_body, &expected.body,
+                 sizeof(expected.body)) == 0 &&
+              capture.exit_grid.sample_count ==
+                  capture.entry_grid.sample_count + 1 &&
+              capture.exit_grid.cache_reload_count ==
+                  capture.entry_grid.cache_reload_count,
+          "post-terrain proxy-cap equivalence and one same-cell resample");
+    CHECK(memcmp(&result, &result_before, sizeof(result)) == 0,
+          "proxy external hold publishes no body prefix");
+
+    state = base_state();
+    state.body.x = INT32_C(38616358);
+    state.body.y = INT32_C(33141718);
+    state.body.z = INT32_C(1071210496);
+    stale.dynamic = &fixture->dynamic;
+    memset(&result, 0x3c, sizeof(result));
+    result_before = result;
+    CHECK(run(fixture, &state, physical_then_stale_stage,
+              &stale, sizeof(stale), &result) ==
+              NATIVE_ARCADE_PLAYER_BODY_STALE_SNAPSHOT,
+          "physical continuation detects live snapshot mutation");
+    fixture->dynamic.words[0] ^= UINT16_C(1);
+    CHECK(memcmp(&result, &result_before, sizeof(result)) == 0,
+          "physical stale-snapshot failure publishes no prefix");
+
+    CHECK(fixture_init(&beginner, NATIVE_ARCADE_PREVIEW_BEGINNER),
+          "Beginner physical-continuation fixture");
+    state = base_state();
+    state.support.state = ARCADE_SUPPORT_GROUNDED;
+    state.body.x = INT32_C(523) << 16;
+    state.body.y = INT32_C(496) << 16;
+    state.body.z = INT32_C(16220) << 16;
+    state.grounded_z = state.body.z;
+    CHECK(run(&beginner, &state, ignore_context_stage,
+              NULL, 0, &beginner_reference) ==
+              NATIVE_ARCADE_PLAYER_BODY_OK &&
+              run(&beginner, &state,
+                  native_arcade_player_body_physical_continuation,
+                  NULL, 0, &beginner_physical) ==
+              NATIVE_ARCADE_PLAYER_BODY_OK,
+          "Beginner physical continuation composes");
+    CHECK(memcmp(&beginner_reference.state.body,
+                 &beginner_physical.state.body,
+                 sizeof(beginner_reference.state.body)) == 0 &&
+              beginner_reference.grid.sample_count ==
+                  beginner_physical.grid.sample_count &&
+              beginner_reference.grid.cache_reload_count ==
+                  beginner_physical.grid.cache_reload_count,
+          "Beginner post-terrain continuation is exact no-op");
 }
 
 static void test_runup_witnesses(Fixture *fixture)
@@ -1315,10 +1617,16 @@ static void test_binding_adversaries(Fixture *fixture)
           "forged sampler probe transaction");
     CHECK(!sampler_probe.exact_altered_snapshot_resample_accepted &&
               !sampler_probe.exact_altered_snapshot_course_accepted &&
+              !sampler_probe.exact_altered_snapshot_physical_accepted &&
+              sampler_probe.exact_altered_snapshot_physical_unchanged &&
               !sampler_probe.exact_forged_pointer_resample_accepted &&
               !sampler_probe.exact_forged_pointer_course_accepted &&
-              !sampler_probe.repaired_copy_accepted,
-          "exact active sampler and repaired copy forgeries rejected");
+              !sampler_probe.exact_forged_pointer_physical_accepted &&
+              sampler_probe.exact_forged_pointer_physical_unchanged &&
+              !sampler_probe.repaired_copy_accepted &&
+              !sampler_probe.repaired_copy_physical_accepted &&
+              sampler_probe.repaired_copy_physical_unchanged,
+          "exact active sampler, physical provenance and copies rejected");
 
     CHECK(fixture->level->arcade_runtime->dynamic->program_count <=
               NATIVE_COURSE_DYNAMIC_MAX_OWNERS,
@@ -1402,6 +1710,7 @@ static void test_body_hot_path_bound(Fixture *fixture)
     clock_t start;
     double ordinary_seconds;
     double resample_seconds;
+    double physical_seconds;
     unsigned iteration;
 
     input.body.x = INT32_C(38616358);
@@ -1441,9 +1750,25 @@ static void test_body_hot_path_bound(Fixture *fixture)
     CHECK(resample_seconds < 0.0833,
           "callback-resample body hot path exceeds 1%% frame: %.6f s",
           resample_seconds);
-    printf("player-body hot path: ordinary %.2f us, callback-resample %.2f us\n",
+    start = clock();
+    for (iteration = 0; iteration < ITERATIONS; ++iteration) {
+        status = native_arcade_player_body_transaction(
+            &binding, &input,
+            native_arcade_player_body_physical_continuation,
+            &capture, sizeof(capture), &result);
+        if (status != NATIVE_ARCADE_PLAYER_BODY_OK) break;
+    }
+    physical_seconds = (double)(clock() - start) / (double)CLOCKS_PER_SEC;
+    CHECK(status == NATIVE_ARCADE_PLAYER_BODY_OK &&
+              iteration == ITERATIONS,
+          "physical-continuation hot-path benchmark completed");
+    CHECK(physical_seconds < 0.0833,
+          "physical continuation exceeds 1%% frame: %.6f s",
+          physical_seconds);
+    printf("player-body hot path: ordinary %.2f us, callback-resample %.2f us, physical %.2f us\n",
            ordinary_seconds * 1000000.0 / (double)ITERATIONS,
-           resample_seconds * 1000000.0 / (double)ITERATIONS);
+           resample_seconds * 1000000.0 / (double)ITERATIONS,
+           physical_seconds * 1000000.0 / (double)ITERATIONS);
 }
 
 int main(void)
@@ -1456,6 +1781,7 @@ int main(void)
         test_confinement_composition(&fixture);
         test_cache_reload_contract(&fixture);
         test_a2520_witnesses(&fixture);
+        test_physical_continuation(&fixture);
         test_runup_witnesses(&fixture);
         test_both_axis_restore(&fixture);
         test_region_composition(&fixture);

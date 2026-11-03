@@ -1,4 +1,5 @@
 #include "native_arcade_player_body_transaction_private.h"
+#include "native_arcade_barrier_private.h"
 
 #include <limits.h>
 #include <string.h>
@@ -11,6 +12,19 @@ static _Thread_local const NativeCourseDynamicSnapshot
     *active_external_snapshot;
 static _Thread_local const NativeCourseDynamicSnapshot
     *active_external_snapshot_seal;
+
+typedef struct NativeArcadePlayerPhysicalProvenance {
+    const struct NativeArcadePlayerPhysicalProvenance *self;
+    const NativeArcadePlayerBodySampler *sampler;
+    const NativeArcadePlayerBodySampler *sealed_sampler;
+    NativeArcadeBarrierBody retained_body;
+    NativeArcadeBarrierBody sealed_retained_body;
+    NativeArcadeRawZeroSuppression suppression;
+    NativeArcadeRawZeroSuppression sealed_suppression;
+} NativeArcadePlayerPhysicalProvenance;
+
+static _Thread_local const NativeArcadePlayerPhysicalProvenance
+    *active_external_physical_provenance;
 
 static int16_t signed_word(uint16_t bits)
 {
@@ -270,6 +284,19 @@ static bool sidecar_descriptor_equal(
            left->variant_count == right->variant_count;
 }
 
+static bool barrier_seal_equal(
+    const NativeArcadePlayerBodyBarrierSeal *left,
+    const NativeArcadePlayerBodyBarrierSeal *right)
+{
+    return left->course == right->course &&
+           left->content_hash == right->content_hash &&
+           left->wall_count == right->wall_count &&
+           left->required_features == right->required_features &&
+           left->course_id == right->course_id &&
+           left->proxy_walls <= UINT8_C(1) &&
+           left->proxy_walls == right->proxy_walls;
+}
+
 typedef enum AuthorityAddStatus {
     AUTHORITY_ADD_OK = 0,
     AUTHORITY_ADD_INVALID,
@@ -388,6 +415,11 @@ static uint64_t binding_semantic_seal(
     hash = seal_u64(hash, binding->tables_descriptor.identity);
     hash = seal_u64(hash, binding->region_descriptor.identity);
     hash = seal_u64(hash, binding->sidecar_descriptor.identity);
+    hash = seal_u64(hash, binding->barrier.content_hash);
+    hash = seal_u64(hash, binding->barrier.wall_count);
+    hash = seal_u64(hash, binding->barrier.required_features);
+    hash = seal_u64(hash, binding->barrier.course_id);
+    hash = seal_u64(hash, binding->barrier.proxy_walls);
     hash = seal_u64(hash, binding->context_size);
     hash = seal_u64(hash, binding->dynamic_owner_count);
     hash = seal_u64(hash, binding->authority_count);
@@ -537,6 +569,18 @@ static bool binding_valid(
             &next.dispatcher_descriptor) ||
         !sidecar_descriptor_equal(next.sidecar,
                                   &next.sidecar_descriptor) ||
+        !barrier_seal_equal(&next.barrier,
+                            &next.sealed_barrier) ||
+        next.barrier.course != next.course ||
+        next.barrier.content_hash != next.course->content_hash ||
+        next.barrier.wall_count != next.course->wall_count ||
+        next.barrier.required_features !=
+            next.course->required_features ||
+        next.barrier.course_id != next.course->course_id ||
+        next.barrier.proxy_walls !=
+            (next.course->course_id == NATIVE_COURSE_ID_PRACTICE
+                 ? UINT8_C(1)
+                 : UINT8_C(0)) ||
         next.dynamic_runtime->sidecar != next.sidecar ||
         next.dynamic_runtime->sidecar_identity !=
             next.sidecar_descriptor.identity ||
@@ -597,6 +641,7 @@ NativeArcadePlayerBodyBindingStatus native_arcade_player_body_binding_init(
 {
     NativeArcadePlayerBodyBindingPrivate next;
     NativeArcadePlayerBodyBinding published = {0};
+    NativeArcadeBarrierProvider barrier_provider;
     NativeCourseDynamicSnapshot snapshot;
     const void *slots[4];
     size_t slot_sizes[4];
@@ -628,6 +673,10 @@ NativeArcadePlayerBodyBindingStatus native_arcade_player_body_binding_init(
         !native_arcade_region_descriptor_valid(runtime->tables->region)) {
         return NATIVE_ARCADE_PLAYER_BODY_BINDING_INVALID_RUNTIME;
     }
+    if (native_arcade_barrier_provider_init(course, &barrier_provider) !=
+        NATIVE_ARCADE_BARRIER_OK) {
+        return NATIVE_ARCADE_PLAYER_BODY_BINDING_INVALID_RUNTIME;
+    }
     memset(&next, 0, sizeof(next));
     next.magic = player_body_binding_magic;
     next.course = course;
@@ -635,6 +684,14 @@ NativeArcadePlayerBodyBindingStatus native_arcade_player_body_binding_init(
     next.dynamic_runtime = dynamic_runtime;
     next.region = runtime->tables->region;
     next.sidecar = runtime->dynamic;
+    next.barrier.course = barrier_provider.course;
+    next.barrier.content_hash = barrier_provider.content_hash;
+    next.barrier.wall_count = barrier_provider.wall_count;
+    next.barrier.required_features = barrier_provider.required_features;
+    next.barrier.course_id = barrier_provider.course_id;
+    next.barrier.proxy_walls = barrier_provider.proxy_walls
+                                   ? UINT8_C(1)
+                                   : UINT8_C(0);
     next.input_slot = input_slot;
     next.result_slot = result_slot;
     next.context_slot = context_slot;
@@ -693,6 +750,7 @@ NativeArcadePlayerBodyBindingStatus native_arcade_player_body_binding_init(
     next.sealed_dynamic_runtime = next.dynamic_runtime;
     next.sealed_region = next.region;
     next.sealed_sidecar = next.sidecar;
+    next.sealed_barrier = next.barrier;
     next.sealed_input_slot = next.input_slot;
     next.sealed_result_slot = next.result_slot;
     next.sealed_context_slot = next.context_slot;
@@ -1178,6 +1236,266 @@ static uint8_t reflect_terrain(NativeArcadeBarrierBody *body,
     return axes;
 }
 
+/*
+ * A retained terrain edge owns the exact midpoint tie even though its strict
+ * high-word predicate has not fired yet.  The later full-Q19 raw-zero sphere
+ * footprint must not preempt that tie.  Raw-zero side numbering describes
+ * the face of the neighbouring high cell, hence the opposite-side mapping.
+ */
+static void add_duplicate_raw_zero_face(
+    const NativeCourseAsset *course, int32_t column, int32_t row,
+    uint8_t side, NativeArcadeRawZeroSuppression *suppression)
+{
+    const NativeCoursePatch *patch;
+    uint64_t cell_index;
+    NativeArcadeRawZeroFace *face;
+    if (course == NULL || suppression == NULL ||
+        course->patch_count != 1 || course->patches == NULL ||
+        suppression->count >= NATIVE_ARCADE_RAW_ZERO_SUPPRESSION_MAX) {
+        return;
+    }
+    patch = &course->patches[0];
+    if (column < 0 || row < 0 ||
+        (uint32_t)column >= patch->columns ||
+        (uint32_t)row >= patch->rows) {
+        return;
+    }
+    cell_index = (uint64_t)(uint32_t)row * patch->columns +
+                 (uint32_t)column;
+    if (cell_index >= patch->cell_count || cell_index > UINT32_MAX) {
+        return;
+    }
+    for (uint8_t index = 0; index < suppression->count; ++index) {
+        if (suppression->face[index].patch_id == patch->id &&
+            suppression->face[index].cell_index == (uint32_t)cell_index &&
+            suppression->face[index].side == side) {
+            return;
+        }
+    }
+    face = &suppression->face[suppression->count++];
+    face->patch_id = patch->id;
+    face->cell_index = (uint32_t)cell_index;
+    face->side = side;
+}
+
+static NativeArcadeRawZeroSuppression duplicate_raw_zero_faces(
+    const NativeCourseAsset *course,
+    const NativeArcadeBarrierBody *body,
+    const NativeArcadePlayerGridScratch *grid,
+    const NativeArcadePlayerTerrainMemory *terrain)
+{
+    NativeArcadeRawZeroSuppression suppression = {0};
+    const uint8_t *flag = terrain->edge_flag;
+    const int16_t *height = terrain->edge_height;
+    const int64_t footprint = INT64_C(4) << 16;
+    const int64_t cell_size = INT64_C(1) << 19;
+    int64_t first_column = floor_divide_i64(
+        (int64_t)body->x - footprint, cell_size);
+    int64_t last_column = floor_divide_i64(
+        (int64_t)body->x + footprint, cell_size);
+    int64_t first_row = floor_divide_i64(
+        (int64_t)body->y - footprint, cell_size);
+    int64_t last_row = floor_divide_i64(
+        (int64_t)body->y + footprint, cell_size);
+    if (grid->fraction_a == UINT8_C(4) &&
+        flag[NATIVE_COURSE_STEP_WEST] >= UINT8_C(1) &&
+        flag[NATIVE_COURSE_STEP_WEST] <= UINT8_C(2) &&
+        height[NATIVE_COURSE_STEP_WEST] >= 4) {
+        for (int64_t row = first_row; row <= last_row; ++row) {
+            if (row >= INT32_MIN && row <= INT32_MAX) {
+                add_duplicate_raw_zero_face(
+                    course, (int32_t)grid->cell_a - 1, (int32_t)row,
+                    NATIVE_ARCADE_RAW_ZERO_EAST, &suppression);
+            }
+        }
+    }
+    if (grid->fraction_b == UINT8_C(4) &&
+        flag[NATIVE_COURSE_STEP_NORTH] >= UINT8_C(1) &&
+        flag[NATIVE_COURSE_STEP_NORTH] <= UINT8_C(2) &&
+        height[NATIVE_COURSE_STEP_NORTH] >= 4) {
+        for (int64_t column = first_column;
+             column <= last_column; ++column) {
+            if (column >= INT32_MIN && column <= INT32_MAX) {
+                add_duplicate_raw_zero_face(
+                    course, (int32_t)column,
+                    (int32_t)grid->cell_b + 1,
+                    NATIVE_ARCADE_RAW_ZERO_SOUTH, &suppression);
+            }
+        }
+    }
+    if (grid->fraction_a == UINT8_C(4) &&
+        flag[NATIVE_COURSE_STEP_EAST] >= UINT8_C(1) &&
+        flag[NATIVE_COURSE_STEP_EAST] <= UINT8_C(2) &&
+        height[NATIVE_COURSE_STEP_EAST] >= 4) {
+        for (int64_t row = first_row; row <= last_row; ++row) {
+            if (row >= INT32_MIN && row <= INT32_MAX) {
+                add_duplicate_raw_zero_face(
+                    course, (int32_t)grid->cell_a + 1, (int32_t)row,
+                    NATIVE_ARCADE_RAW_ZERO_WEST, &suppression);
+            }
+        }
+    }
+    if (grid->fraction_b == UINT8_C(4) &&
+        flag[NATIVE_COURSE_STEP_SOUTH] >= UINT8_C(1) &&
+        flag[NATIVE_COURSE_STEP_SOUTH] <= UINT8_C(2) &&
+        height[NATIVE_COURSE_STEP_SOUTH] >= 4) {
+        for (int64_t column = first_column;
+             column <= last_column; ++column) {
+            if (column >= INT32_MIN && column <= INT32_MAX) {
+                add_duplicate_raw_zero_face(
+                    course, (int32_t)column,
+                    (int32_t)grid->cell_b - 1,
+                    NATIVE_ARCADE_RAW_ZERO_NORTH, &suppression);
+            }
+        }
+    }
+    return suppression;
+}
+
+static bool raw_zero_suppression_equal(
+    const NativeArcadeRawZeroSuppression *left,
+    const NativeArcadeRawZeroSuppression *right)
+{
+    if (left->count != right->count ||
+        left->count > NATIVE_ARCADE_RAW_ZERO_SUPPRESSION_MAX) {
+        return false;
+    }
+    for (uint8_t index = 0; index < left->count; ++index) {
+        if (left->face[index].patch_id != right->face[index].patch_id ||
+            left->face[index].cell_index != right->face[index].cell_index ||
+            left->face[index].side != right->face[index].side ||
+            left->face[index].side >= NATIVE_ARCADE_RAW_ZERO_SIDE_COUNT) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool barrier_body_equal(const NativeArcadeBarrierBody *left,
+                               const NativeArcadeBarrierBody *right)
+{
+    return left->x == right->x && left->y == right->y &&
+           left->z == right->z &&
+           left->velocity_x == right->velocity_x &&
+           left->velocity_y == right->velocity_y &&
+           left->velocity_z == right->velocity_z &&
+           left->body_start_x == right->body_start_x &&
+           left->body_start_y == right->body_start_y &&
+           left->body_start_z == right->body_start_z;
+}
+
+static bool physical_provenance_valid(
+    const NativeArcadePlayerPhysicalProvenance *provenance,
+    const NativeArcadePlayerBodySampler *sampler)
+{
+    return provenance != NULL && provenance->self == provenance &&
+           provenance->sampler == sampler &&
+           provenance->sealed_sampler == sampler &&
+           barrier_body_equal(&provenance->retained_body,
+                              &provenance->sealed_retained_body) &&
+           raw_zero_suppression_equal(
+               &provenance->suppression,
+               &provenance->sealed_suppression);
+}
+
+static NativeCourseCornerOverlayResult physical_overlay_lookup(
+    const void *context, uint32_t patch_id, uint32_t cell_index,
+    uint8_t corner, int32_t *delta_q)
+{
+    const NativeArcadePlayerBodySampler *sampler = context;
+    if (sampler == NULL || delta_q == NULL) {
+        return NATIVE_COURSE_CORNER_UNRESOLVED;
+    }
+    return snapshot_corner_lookup(
+        sampler->snapshot, patch_id, cell_index, corner, delta_q);
+}
+
+static bool physical_overlay_validate(
+    const NativeCourseCornerOverlay *overlay,
+    const NativeCourseAsset *course)
+{
+    const NativeArcadePlayerBodySampler *sampler;
+    if (overlay == NULL || overlay->context == NULL ||
+        overlay->lookup != physical_overlay_lookup ||
+        overlay->validate_current != physical_overlay_validate) {
+        return false;
+    }
+    sampler = overlay->context;
+    return sampler == active_external_sampler &&
+           sampler->snapshot == active_external_snapshot &&
+           active_external_snapshot != NULL &&
+           active_external_snapshot_seal != NULL &&
+           snapshot_equal(active_external_snapshot,
+                          active_external_snapshot_seal) &&
+           sampler->course == course &&
+           overlay->identity == sampler->snapshot->sidecar_identity &&
+           overlay->generation == sampler->snapshot->geometry_epoch;
+}
+
+bool native_arcade_player_body_physical_continuation(
+    void *context,
+    const NativeArcadePlayerBodySampler *sampler,
+    NativeArcadePlayerBodyExternalScratch *scratch)
+{
+    NativeArcadePlayerBodyBindingPrivate binding_private;
+    NativeArcadeBarrierProvider provider;
+    NativeCourseCornerOverlay overlay;
+    NativeArcadeBarrierResult barrier_result;
+    NativeArcadePlayerBodyExternalScratch next;
+    const NativeArcadePlayerPhysicalProvenance *provenance =
+        active_external_physical_provenance;
+    const NativeArcadeRawZeroSuppression *suppression;
+    (void)context;
+
+    if (sampler == NULL || sampler != active_external_sampler ||
+        sampler->snapshot != active_external_snapshot ||
+        active_external_snapshot == NULL ||
+        active_external_snapshot_seal == NULL ||
+        !snapshot_equal(active_external_snapshot,
+                        active_external_snapshot_seal) ||
+        !sampler_valid(sampler) ||
+        !physical_provenance_valid(provenance, sampler) ||
+        !binding_valid(sampler->binding, &binding_private) ||
+        scratch == NULL || scratch->stage_complete ||
+        scratch->halt != NATIVE_ARCADE_PLAYER_EXTERNAL_CONTINUE) {
+        return false;
+    }
+
+    provider.course = binding_private.barrier.course;
+    provider.content_hash = binding_private.barrier.content_hash;
+    provider.wall_count = binding_private.barrier.wall_count;
+    provider.required_features = binding_private.barrier.required_features;
+    provider.course_id = binding_private.barrier.course_id;
+    provider.proxy_walls = binding_private.barrier.proxy_walls != 0;
+    suppression = barrier_body_equal(
+                      &scratch->body, &provenance->retained_body)
+                      ? &provenance->suppression
+                      : NULL;
+    overlay = (NativeCourseCornerOverlay){
+        .context = sampler,
+        .lookup = physical_overlay_lookup,
+        .identity = sampler->snapshot->sidecar_identity,
+        .generation = sampler->snapshot->geometry_epoch,
+        .validate_current = physical_overlay_validate,
+    };
+    if (native_arcade_barrier_resolve_physical_after_terrain(
+            &provider, &overlay, &scratch->body,
+            suppression,
+            &barrier_result) != NATIVE_ARCADE_BARRIER_OK) {
+        return false;
+    }
+
+    next = *scratch;
+    next.body = barrier_result.body;
+    if (barrier_result.grid_dirty &&
+        !native_arcade_player_body_external_resample(sampler, &next)) {
+        return false;
+    }
+    next.stage_complete = true;
+    *scratch = next;
+    return true;
+}
+
 static bool grid_semantics_equal(const NativeArcadePlayerGridScratch *left,
                                  const NativeArcadePlayerGridScratch *right)
 {
@@ -1301,6 +1619,7 @@ NativeArcadePlayerBodyStatus native_arcade_player_body_transaction(
     const NativeArcadeRegionTable *region_table;
     NativeArcadePlayerBodySampler sampler;
     NativeArcadePlayerBodySampler sampler_before;
+    NativeArcadePlayerPhysicalProvenance physical_provenance;
     NativeArcadePlayerBodyExternalScratch external;
     NativeArcadePlayerGridScratch canonical_grid;
     NativeArcadePlayerBodyResult next;
@@ -1312,6 +1631,9 @@ NativeArcadePlayerBodyStatus native_arcade_player_body_transaction(
     const NativeArcadePlayerBodySampler *previous_external_sampler;
     const NativeCourseDynamicSnapshot *previous_external_snapshot;
     const NativeCourseDynamicSnapshot *previous_external_snapshot_seal;
+    const NativeArcadePlayerPhysicalProvenance
+        *previous_external_physical_provenance;
+    NativeArcadeRawZeroSuppression raw_zero_suppression;
     bool callback_ok;
 
     if (binding == NULL || input == NULL || external_stage == NULL ||
@@ -1357,6 +1679,8 @@ NativeArcadePlayerBodyStatus native_arcade_player_body_transaction(
         return NATIVE_ARCADE_PLAYER_BODY_UNRESOLVED_TERRAIN;
     }
     classify_terrain(&next.grid, &next.state.terrain);
+    raw_zero_suppression = duplicate_raw_zero_faces(
+        course, &next.state.body, &next.grid, &next.state.terrain);
     next.terrain_restore_axes = reflect_terrain(
         &next.state.body, &next.grid, &next.state.terrain);
     if (next.terrain_restore_axes != 0) {
@@ -1373,16 +1697,28 @@ NativeArcadePlayerBodyStatus native_arcade_player_body_transaction(
     external.stage_complete = false;
     sampler_before = sampler;
     snapshot_seal = snapshot;
+    physical_provenance.self = &physical_provenance;
+    physical_provenance.sampler = &sampler;
+    physical_provenance.sealed_sampler = &sampler;
+    physical_provenance.retained_body = next.state.body;
+    physical_provenance.sealed_retained_body = next.state.body;
+    physical_provenance.suppression = raw_zero_suppression;
+    physical_provenance.sealed_suppression = raw_zero_suppression;
     previous_external_sampler = active_external_sampler;
     previous_external_snapshot = active_external_snapshot;
     previous_external_snapshot_seal = active_external_snapshot_seal;
+    previous_external_physical_provenance =
+        active_external_physical_provenance;
     active_external_sampler = &sampler;
     active_external_snapshot = &snapshot;
     active_external_snapshot_seal = &snapshot_seal;
+    active_external_physical_provenance = &physical_provenance;
     callback_ok = external_stage(context, &sampler, &external);
     active_external_sampler = previous_external_sampler;
     active_external_snapshot = previous_external_snapshot;
     active_external_snapshot_seal = previous_external_snapshot_seal;
+    active_external_physical_provenance =
+        previous_external_physical_provenance;
     if (!callback_ok) {
         return NATIVE_ARCADE_PLAYER_BODY_CALLBACK_VETO;
     }
@@ -1391,6 +1727,7 @@ NativeArcadePlayerBodyStatus native_arcade_player_body_transaction(
     }
     if (!sampler_equal(&sampler, &sampler_before) ||
         !snapshot_equal(&snapshot, &snapshot_seal) ||
+        !physical_provenance_valid(&physical_provenance, &sampler) ||
         !sampler_valid(&sampler) || !external.stage_complete ||
         external.halt > NATIVE_ARCADE_PLAYER_EXTERNAL_FINISHED ||
         external.body.body_start_x != next.state.body.body_start_x ||

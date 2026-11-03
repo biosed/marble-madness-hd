@@ -169,6 +169,7 @@ NATIVE_ARCADE_PLAYER_BODY_TRANSACTION_TEST_OBJECTS := \
 	$(BUILD)/native_arcade_player_body_transaction_test.o \
 	$(BUILD)/native_arcade_player_body_sampler_whitebox.o \
 	$(BUILD)/native_arcade_player_body_transaction.o \
+	$(BUILD)/native_arcade_barrier.o \
 	$(BUILD)/native_arcade_runtime.o $(BUILD)/native_arcade_stream.o \
 	$(BUILD)/native_arcade_dispatch_tables.o \
 	$(BUILD)/native_arcade_actors.o $(BUILD)/native_course_dynamic.o \
@@ -330,10 +331,16 @@ $(BUILD)/native_arcade_player_body_transaction.o: \
 		src/native_arcade_player_body_transaction.c \
 		src/native_arcade_player_body_transaction.h \
 		src/native_arcade_player_body_transaction_private.h \
-		src/native_arcade_barrier.h src/native_arcade_progress.h \
+		src/native_arcade_barrier.h src/native_arcade_barrier_private.h \
+		src/native_arcade_progress.h \
 		src/native_arcade_runtime.h src/native_arcade_dispatch_tables.h \
 		src/native_course_dynamic.h \
 		src/arcade_physics.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/native_arcade_barrier.o: src/native_arcade_barrier.c \
+		src/native_arcade_barrier.h src/native_arcade_barrier_private.h \
+		src/native_course.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/audio_smoke_test.o: tests/audio_smoke.c src/audio.h src/native_game.h | $(BUILD)

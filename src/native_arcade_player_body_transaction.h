@@ -149,6 +149,19 @@ bool native_arcade_player_body_external_resample(
 const NativeCourseAsset *native_arcade_player_body_sampler_course(
     const NativeArcadePlayerBodySampler *sampler);
 
+/*
+ * Exact dormant post-terrain callback.  It consumes only module-owned retained
+ * terrain provenance: callers cannot supply or widen the raw-zero suppression
+ * face set or transfer it to a modified body.  Canonical Practice raw-zero
+ * sides and authored proxies run in source order, and the grid is resampled
+ * exactly once only after an axis restore. Beginner is an exact no-op.
+ * Failure leaves scratch byte-identical.
+ */
+bool native_arcade_player_body_physical_continuation(
+    void *context,
+    const NativeArcadePlayerBodySampler *sampler,
+    NativeArcadePlayerBodyExternalScratch *scratch);
+
 typedef bool (*NativeArcadePlayerBodyExternalStage)(
     void *context,
     const NativeArcadePlayerBodySampler *sampler,

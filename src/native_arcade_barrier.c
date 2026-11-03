@@ -1,4 +1,4 @@
-#include "native_arcade_barrier.h"
+#include "native_arcade_barrier_private.h"
 
 #include <limits.h>
 
@@ -367,7 +367,9 @@ static bool raw_zero_face_hits(
 
 static RawZeroStatus resolve_raw_zero_sides(
     const NativeCourseAsset *course, const NativeCourseCornerOverlay *overlay,
-    NativeArcadeBarrierBody *body, uint8_t *restore_axes)
+    NativeArcadeBarrierBody *body,
+    const NativeArcadeRawZeroSuppression *suppression,
+    uint8_t *restore_axes)
 {
     static const int8_t dc[4] = {0, 1, 0, -1};
     static const int8_t dr[4] = {-1, 0, 1, 0};
@@ -448,6 +450,22 @@ static RawZeroStatus resolve_raw_zero_sides(
                 uint32_t neighbor_index;
                 const NativeCourseCell *low_static;
                 RawZeroCell low;
+                if (suppression != NULL) {
+                    bool suppressed = false;
+                    for (uint8_t suppress_index = 0;
+                         suppress_index < suppression->count;
+                         ++suppress_index) {
+                        const NativeArcadeRawZeroFace *face =
+                            &suppression->face[suppress_index];
+                        if (face->patch_id == patch->id &&
+                            face->cell_index == cell_index &&
+                            face->side == (uint8_t)side) {
+                            suppressed = true;
+                            break;
+                        }
+                    }
+                    if (suppressed) continue;
+                }
                 if (!raw_zero_cardinal_edge(
                         high.cell, high.cell->triangle_mask, side) ||
                     !raw_zero_cardinal_edge(
@@ -563,6 +581,85 @@ static uint8_t resolve_proxy_walls(const NativeCourseAsset *course,
     return axes;
 }
 
+static NativeArcadeBarrierStatus validate_request(
+    const NativeArcadeBarrierProvider *provider,
+    const NativeCourseCornerOverlay *overlay,
+    const NativeArcadeBarrierBody *body,
+    NativeArcadeBarrierResult *result,
+    const NativeCourseAsset **course)
+{
+    if (provider == NULL || body == NULL || result == NULL) {
+        return NATIVE_ARCADE_BARRIER_INVALID_ARGUMENT;
+    }
+    if (!provider_matches_course(provider)) {
+        return NATIVE_ARCADE_BARRIER_INVALID_PROVIDER;
+    }
+    *course = provider->course;
+    if (overlay == NULL || overlay->lookup == NULL ||
+        overlay->validate_current == NULL ||
+        !overlay->validate_current(overlay, *course)) {
+        return NATIVE_ARCADE_BARRIER_OVERLAY_NOT_CURRENT;
+    }
+    return NATIVE_ARCADE_BARRIER_OK;
+}
+
+static NativeArcadeBarrierStatus resolve_physical_unchecked(
+    const NativeCourseAsset *course,
+    const NativeCourseCornerOverlay *overlay,
+    const NativeArcadeRawZeroSuppression *suppression,
+    NativeArcadeBarrierResult *candidate)
+{
+    if (resolve_raw_zero_sides(
+            course, overlay, &candidate->body,
+            suppression,
+            &candidate->raw_zero_restore_axes) != RAW_ZERO_OK) {
+        return NATIVE_ARCADE_BARRIER_UNRESOLVED_TERRAIN;
+    }
+    if (course->course_id == NATIVE_COURSE_ID_PRACTICE) {
+        candidate->proxy_restore_axes =
+            resolve_proxy_walls(course, &candidate->body);
+    }
+    candidate->restore_axes = candidate->terrain_restore_axes |
+                              candidate->raw_zero_restore_axes |
+                              candidate->proxy_restore_axes;
+    candidate->grid_dirty = candidate->restore_axes != 0;
+    return NATIVE_ARCADE_BARRIER_OK;
+}
+
+NativeArcadeBarrierStatus
+native_arcade_barrier_resolve_physical_after_terrain(
+    const NativeArcadeBarrierProvider *provider,
+    const NativeCourseCornerOverlay *overlay,
+    const NativeArcadeBarrierBody *body,
+    const NativeArcadeRawZeroSuppression *suppression,
+    NativeArcadeBarrierResult *result)
+{
+    NativeArcadeBarrierResult candidate = {0};
+    const NativeCourseAsset *course = NULL;
+    NativeArcadeBarrierStatus status;
+
+    if (suppression != NULL) {
+        if (suppression->count >
+            NATIVE_ARCADE_RAW_ZERO_SUPPRESSION_MAX) {
+            return NATIVE_ARCADE_BARRIER_INVALID_ARGUMENT;
+        }
+        for (uint8_t index = 0; index < suppression->count; ++index) {
+            if (suppression->face[index].side >=
+                NATIVE_ARCADE_RAW_ZERO_SIDE_COUNT) {
+                return NATIVE_ARCADE_BARRIER_INVALID_ARGUMENT;
+            }
+        }
+    }
+    status = validate_request(provider, overlay, body, result, &course);
+    if (status != NATIVE_ARCADE_BARRIER_OK) return status;
+    candidate.body = *body;
+    status = resolve_physical_unchecked(
+        course, overlay, suppression, &candidate);
+    if (status != NATIVE_ARCADE_BARRIER_OK) return status;
+    *result = candidate;
+    return NATIVE_ARCADE_BARRIER_OK;
+}
+
 NativeArcadeBarrierStatus native_arcade_barrier_resolve(
     const NativeArcadeBarrierProvider *provider,
     const NativeCourseCornerOverlay *overlay,
@@ -573,18 +670,9 @@ NativeArcadeBarrierStatus native_arcade_barrier_resolve(
     NativeArcadeBarrierResult candidate = {0};
     const NativeCourseAsset *course;
 
-    if (provider == NULL || body == NULL || result == NULL) {
-        return NATIVE_ARCADE_BARRIER_INVALID_ARGUMENT;
-    }
-    if (!provider_matches_course(provider)) {
-        return NATIVE_ARCADE_BARRIER_INVALID_PROVIDER;
-    }
-    course = provider->course;
-    if (overlay == NULL || overlay->lookup == NULL ||
-        overlay->validate_current == NULL ||
-        !overlay->validate_current(overlay, course)) {
-        return NATIVE_ARCADE_BARRIER_OVERLAY_NOT_CURRENT;
-    }
+    NativeArcadeBarrierStatus status = validate_request(
+        provider, overlay, body, result, &course);
+    if (status != NATIVE_ARCADE_BARRIER_OK) return status;
     if (!native_course_arcade_support_evidence(
             course, overlay,
             signed_high_word(body->x), signed_high_word(body->y),
@@ -597,19 +685,8 @@ NativeArcadeBarrierStatus native_arcade_barrier_resolve(
     candidate.body = *body;
     candidate.terrain_restore_axes =
         resolve_terrain(&candidate.body, &evidence);
-    if (resolve_raw_zero_sides(course, overlay, &candidate.body,
-                               &candidate.raw_zero_restore_axes) !=
-        RAW_ZERO_OK) {
-        return NATIVE_ARCADE_BARRIER_UNRESOLVED_TERRAIN;
-    }
-    if (provider->proxy_walls) {
-        candidate.proxy_restore_axes =
-            resolve_proxy_walls(course, &candidate.body);
-    }
-    candidate.restore_axes = candidate.terrain_restore_axes |
-                             candidate.raw_zero_restore_axes |
-                             candidate.proxy_restore_axes;
-    candidate.grid_dirty = candidate.restore_axes != 0;
+    status = resolve_physical_unchecked(course, overlay, NULL, &candidate);
+    if (status != NATIVE_ARCADE_BARRIER_OK) return status;
     *result = candidate;
     return NATIVE_ARCADE_BARRIER_OK;
 }

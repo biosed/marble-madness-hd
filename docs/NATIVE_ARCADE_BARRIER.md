@@ -39,6 +39,15 @@ The result separates terrain, raw-zero and proxy restore masks, reports their
 union, and sets `grid_dirty` exactly when either X or Y was restored. The
 caller must then recompute the body grid before dispatcher evaluation.
 
+The player-body owner also uses a source-private post-terrain entry point. Its
+exact suppressed-face identities are not a public barrier policy: they come
+only from sealed retained-terrain provenance in the active body transaction.
+This lets an exact midpoint terrain face keep authority over its duplicate
+full-Q19 raw-zero footprint, while all standalone raw-zero sides and authored
+proxies retain the same implementation and order. The public
+`native_arcade_barrier_resolve` supplies no suppressed faces and is
+behaviorally unchanged.
+
 This provider deliberately does not run generic `CourseSurface` or floating
 sphere-face collision. It accepts the current single-patch exact-support
 contract, Beginner terrain steps, and Practice's paired proxy walls. Layered

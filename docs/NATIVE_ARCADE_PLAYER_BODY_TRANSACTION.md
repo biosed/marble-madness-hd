@@ -23,10 +23,15 @@ One successful call performs these stages against one by-value
    complete saved axis and uses wrapped 32-bit negation. If either axis is
    restored, exactly one grid-only resample runs; terrain is not reclassified.
 5. Invoke the sealed synchronous external-stage seam for independently owned
-   physical barriers, contacts, objects and early-removal decisions. That seam
-   can use `native_arcade_player_body_external_resample`, but must return a
-   grid that exactly describes its final body and must not change body-start
-   coordinates or borrowed sampler authority.
+   physical barriers, contacts, objects and early-removal decisions. The
+   provided dormant `native_arcade_player_body_physical_continuation` owns the
+   first part of that seam: Practice raw-zero sides and authored proxy boxes.
+   It consumes hidden retained-terrain provenance, suppresses only a duplicate
+   raw-zero face at an exact terrain midpoint tie, and calls the public grid
+   resampler exactly once after a real restore. Beginner is a no-op. A larger
+   callback may later compose contacts and objects after this continuation,
+   but must return a grid that exactly describes its final body and must not
+   change body-start coordinates or borrowed sampler authority.
 6. Call the existing first-match region owner with saved PA/PB and final,
    possibly restored A/B. A layer result is committed only to the local copy;
    finish returns `NATIVE_ARCADE_PLAYER_BODY_FINISH_HOLD` without publication.
@@ -69,6 +74,11 @@ representation. Copying the bytes to another handle therefore fails address
 binding, while callers cannot name and consistently repair paired seal fields
 through the public API.
 
+Binding also validates the fixed-point barrier provider once and stores its
+course identity and geometry shape in paired private seals. The hot physical
+continuation reconstructs that already-certified provider without repeating
+course validation.
+
 The binding certifies exact input, result, binding and optional callback
 context slots against one another and against every authority range. Exact
 aliases and both directions of partial overlap are rejected; exact adjacency
@@ -87,6 +97,17 @@ the exact synchronously borrowed sampler address, and every external resample
 checks the exact local snapshot pointer plus a complete current/previous word,
 generation and epoch seal. A copied sampler or same-sidecar altered snapshot
 is rejected before lookup.
+
+The exact raw-zero suppression face set is never present in public scratch or
+context. It is derived before terrain reflection from the exact classified
+grid and terrain memory, sealed beside the exact borrowed sampler in nested
+module-owned thread-local provenance, and restored across nested callbacks.
+The exact post-terrain body is sealed with it; a callback-modified body runs
+with no suppression rather than transferring certified faces to a different
+contact. Mutating caller terrain bytes or callback grid bytes therefore cannot
+forge or broaden suppression. This specifically preserves the `a2520_k32`
+f2554 midpoint-four miss while f2556 still reflects before physical
+continuation.
 
 Every failure leaves the module-owned input and output fields unchanged. A
 callback veto, malformed callback mutation, unresolved overlay, runtime
@@ -117,11 +138,18 @@ callback that performs same-cell and crossing-cell resamples. Binding setup is
 excluded from that hot-path bound; its 64 KiB overlap scan has a separate
 bounded test.
 
+The same suite composes the sealed physical continuation with both `a2520`
+bodies, a standalone current-overlay raw-zero face, both axes of an authored
+proxy endpoint cap, Beginner no-op behavior, one-resample accounting,
+caller-forged terrain/grid bytes, copied/redirected samplers, stale snapshots
+and output rollback. The optimized 1,000-body physical callback has the same
+83.3 microsecond bound as the other body paths.
+
 The following remain enclosing-transaction HOLDs and prevent live hookup:
 
 - pre-terrain input and speed capping;
-- physical raw-zero sides, proxy walls, player/Steelie contacts, actor/object
-  dispatch and their event-capacity reservation;
+- player/Steelie contacts, actor/object dispatch and their event-capacity
+  reservation after the now-owned raw-zero/proxy continuation;
 - finish script/removal publication, progress save/placement, history refresh,
   lifecycle/journal/router publication and multi-body ordering;
 - proof of how a callback implementation binds those independent owners into
@@ -129,6 +157,7 @@ The following remain enclosing-transaction HOLDs and prevent live hookup:
 
 No qualifying live corner push using an inactive stale height has been
 observed. Persistence of the inactive height words is statically decoded and
-tested, but that residual behavioral witness is still absent. In particular,
-the current Practice raw-zero Y=64 sphere face must not be allowed to preempt
-the exact `a2520_k32` terrain reflection path.
+tested, but that residual behavioral witness is still absent. The sealed
+midpoint provenance now prevents the Practice Y=64 raw-zero sphere face from
+preempting the exact `a2520_k32` terrain reflection path; this does not close
+the independent missing corner-push witness.
