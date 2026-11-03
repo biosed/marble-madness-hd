@@ -1,11 +1,16 @@
-#include "native_arcade_player_body_transaction.h"
-#include "native_arcade_dispatch_tables.h"
+#include "native_arcade_player_body_transaction_private.h"
 
 #include <limits.h>
 #include <string.h>
 
 static const uint64_t player_body_binding_magic =
     UINT64_C(0x504c4159424f4459);
+static _Thread_local const NativeArcadePlayerBodySampler
+    *active_external_sampler;
+static _Thread_local const NativeCourseDynamicSnapshot
+    *active_external_snapshot;
+static _Thread_local const NativeCourseDynamicSnapshot
+    *active_external_snapshot_seal;
 
 static int16_t signed_word(uint16_t bits)
 {
@@ -272,7 +277,7 @@ typedef enum AuthorityAddStatus {
 } AuthorityAddStatus;
 
 static AuthorityAddStatus authority_add(
-    NativeArcadePlayerBodyBinding *binding,
+    NativeArcadePlayerBodyBindingPrivate *binding,
     const void *pointer, size_t count, size_t element_size)
 {
     size_t bytes;
@@ -294,7 +299,7 @@ static AuthorityAddStatus authority_add(
 }
 
 static AuthorityAddStatus authority_graph(
-    NativeArcadePlayerBodyBinding *binding,
+    NativeArcadePlayerBodyBindingPrivate *binding,
     const NativeCourseAsset *course,
     const NativeArcadeRuntime *runtime,
     const NativeCourseDynamicRuntime *dynamic_runtime)
@@ -372,7 +377,7 @@ static AuthorityAddStatus authority_graph(
 }
 
 static uint64_t binding_semantic_seal(
-    const NativeArcadePlayerBodyBinding *binding)
+    const NativeArcadePlayerBodyBindingPrivate *binding)
 {
     uint64_t hash = UINT64_C(14695981039346656037);
     size_t index;
@@ -399,7 +404,7 @@ static uint64_t binding_semantic_seal(
  * unrelated addresses.
  */
 static bool authority_graph_matches(
-    const NativeArcadePlayerBodyBinding *binding)
+    const NativeArcadePlayerBodyBindingPrivate *binding)
 {
     const NativeCourseAsset *course = binding->course;
     const NativeCourseExtension *extension = course->extension;
@@ -488,84 +493,86 @@ static bool authority_graph_matches(
     return cursor == binding->authority_count;
 }
 
-static bool binding_valid(const NativeArcadePlayerBodyBinding *binding)
+static bool binding_valid(
+    const NativeArcadePlayerBodyBinding *binding,
+    NativeArcadePlayerBodyBindingPrivate *loaded)
 {
+    NativeArcadePlayerBodyBindingPrivate next;
     size_t index;
-    if (binding == NULL || binding->self != binding ||
-        binding->sealed_self != binding ||
-        binding->magic != player_body_binding_magic ||
-        binding->sealed_magic != binding->magic ||
-        binding->semantic_seal != binding->sealed_semantic_seal ||
-        binding->course == NULL ||
-        binding->course != binding->sealed_course ||
-        binding->runtime == NULL ||
-        binding->runtime != binding->sealed_runtime ||
-        binding->dynamic_runtime == NULL ||
-        binding->dynamic_runtime != binding->sealed_dynamic_runtime ||
-        binding->region == NULL ||
-        binding->region != binding->sealed_region ||
-        binding->sidecar == NULL ||
-        binding->sidecar != binding->sealed_sidecar ||
-        binding->input_slot == NULL ||
-        binding->input_slot != binding->sealed_input_slot ||
-        binding->result_slot == NULL ||
-        binding->result_slot != binding->sealed_result_slot ||
-        binding->context_slot != binding->sealed_context_slot ||
-        binding->context_size != binding->sealed_context_size ||
-        binding->dynamic_owner_count !=
-            binding->sealed_dynamic_owner_count ||
-        binding->authority_count != binding->sealed_authority_count ||
-        binding->authority_count == 0 ||
-        binding->authority_count >
+    if (binding == NULL || loaded == NULL) return false;
+    memcpy(&next, binding, sizeof(next));
+    if (next.self != binding || next.sealed_self != binding ||
+        next.magic != player_body_binding_magic ||
+        next.sealed_magic != next.magic ||
+        next.semantic_seal != next.sealed_semantic_seal ||
+        next.course == NULL || next.course != next.sealed_course ||
+        next.runtime == NULL || next.runtime != next.sealed_runtime ||
+        next.dynamic_runtime == NULL ||
+        next.dynamic_runtime != next.sealed_dynamic_runtime ||
+        next.region == NULL || next.region != next.sealed_region ||
+        next.sidecar == NULL || next.sidecar != next.sealed_sidecar ||
+        next.input_slot == NULL ||
+        next.input_slot != next.sealed_input_slot ||
+        next.result_slot == NULL ||
+        next.result_slot != next.sealed_result_slot ||
+        next.context_slot != next.sealed_context_slot ||
+        next.context_size != next.sealed_context_size ||
+        next.dynamic_owner_count != next.sealed_dynamic_owner_count ||
+        next.authority_count != next.sealed_authority_count ||
+        next.authority_count == 0 ||
+        next.authority_count >
             NATIVE_ARCADE_PLAYER_BODY_AUTHORITY_RANGES ||
-        !course_descriptor_equal(binding->course,
-                                 &binding->course_descriptor) ||
-        !runtime_descriptor_equal(binding->runtime,
-                                  &binding->runtime_descriptor) ||
-        !tables_descriptor_equal(binding->runtime->tables,
-                                 &binding->tables_descriptor) ||
-        !region_descriptor_equal(binding->region,
-                                 &binding->region_descriptor) ||
-        !respawn_descriptor_equal(binding->runtime->tables->respawn,
-                                  &binding->respawn_descriptor) ||
+        !course_descriptor_equal(next.course,
+                                 &next.course_descriptor) ||
+        !runtime_descriptor_equal(next.runtime,
+                                  &next.runtime_descriptor) ||
+        !tables_descriptor_equal(next.runtime->tables,
+                                 &next.tables_descriptor) ||
+        !region_descriptor_equal(next.region,
+                                 &next.region_descriptor) ||
+        !respawn_descriptor_equal(next.runtime->tables->respawn,
+                                  &next.respawn_descriptor) ||
         !dispatcher_descriptor_equal(
-            binding->runtime->tables->dispatcher,
-            &binding->dispatcher_descriptor) ||
-        !sidecar_descriptor_equal(binding->sidecar,
-                                  &binding->sidecar_descriptor) ||
-        binding->dynamic_runtime->sidecar != binding->sidecar ||
-        binding->dynamic_runtime->sidecar_identity !=
-            binding->sidecar_descriptor.identity ||
-        binding->dynamic_runtime->owner_count !=
-            binding->dynamic_owner_count ||
-        binding->dynamic_runtime->tick_phase >=
+            next.runtime->tables->dispatcher,
+            &next.dispatcher_descriptor) ||
+        !sidecar_descriptor_equal(next.sidecar,
+                                  &next.sidecar_descriptor) ||
+        next.dynamic_runtime->sidecar != next.sidecar ||
+        next.dynamic_runtime->sidecar_identity !=
+            next.sidecar_descriptor.identity ||
+        next.dynamic_runtime->owner_count != next.dynamic_owner_count ||
+        next.dynamic_runtime->tick_phase >=
             NATIVE_COURSE_DYNAMIC_TICKS_PER_BODY ||
-        (binding->course->extension != NULL &&
+        (next.course->extension != NULL &&
          !extension_descriptor_equal(
-             binding->course->extension,
-             &binding->extension_descriptor)) ||
-        binding_semantic_seal(binding) != binding->semantic_seal) {
+             next.course->extension,
+             &next.extension_descriptor)) ||
+        binding_semantic_seal(&next) != next.semantic_seal) {
         return false;
     }
-    for (index = 0; index < binding->authority_count; ++index) {
-        if (binding->authority[index].start !=
-                binding->sealed_authority[index].start ||
-            binding->authority[index].size !=
-                binding->sealed_authority[index].size) {
+    for (index = 0; index < next.authority_count; ++index) {
+        if (next.authority[index].start !=
+                next.sealed_authority[index].start ||
+            next.authority[index].size !=
+                next.sealed_authority[index].size) {
             return false;
         }
     }
-    return authority_graph_matches(binding);
+    if (!authority_graph_matches(&next)) return false;
+    *loaded = next;
+    return true;
 }
 
 static bool snapshot_fast(const NativeArcadePlayerBodyBinding *binding,
                           NativeCourseDynamicSnapshot *snapshot)
 {
+    NativeArcadePlayerBodyBindingPrivate binding_private;
     const NativeCourseDynamicRuntime *runtime;
     NativeCourseDynamicSnapshot next = {0};
-    if (!binding_valid(binding) || snapshot == NULL) return false;
-    runtime = binding->dynamic_runtime;
-    next.sidecar = binding->sidecar;
+    if (snapshot == NULL ||
+        !binding_valid(binding, &binding_private)) return false;
+    runtime = binding_private.dynamic_runtime;
+    next.sidecar = binding_private.sidecar;
     next.sidecar_identity = runtime->sidecar_identity;
     next.generation = runtime->generation;
     next.previous_generation = runtime->previous_generation;
@@ -588,7 +595,8 @@ NativeArcadePlayerBodyBindingStatus native_arcade_player_body_binding_init(
     NativeArcadePlayerBodyResult *result_slot,
     NativeArcadePlayerBodyBinding *binding)
 {
-    NativeArcadePlayerBodyBinding next;
+    NativeArcadePlayerBodyBindingPrivate next;
+    NativeArcadePlayerBodyBinding published = {0};
     NativeCourseDynamicSnapshot snapshot;
     const void *slots[4];
     size_t slot_sizes[4];
@@ -695,7 +703,8 @@ NativeArcadePlayerBodyBindingStatus native_arcade_player_body_binding_init(
            next.authority_count * sizeof(next.authority[0]));
     next.semantic_seal = binding_semantic_seal(&next);
     next.sealed_semantic_seal = next.semantic_seal;
-    *binding = next;
+    memcpy(&published, &next, sizeof(next));
+    *binding = published;
     return NATIVE_ARCADE_PLAYER_BODY_BINDING_OK;
 }
 
@@ -709,11 +718,13 @@ static bool player_state_valid(const NativeArcadePlayerBodyState *state)
 
 static bool sampler_valid(const NativeArcadePlayerBodySampler *sampler)
 {
-    if (sampler == NULL || !binding_valid(sampler->binding) ||
+    NativeArcadePlayerBodyBindingPrivate binding_private;
+    if (sampler == NULL || sampler->self != sampler ||
+        !binding_valid(sampler->binding, &binding_private) ||
         sampler->course == NULL ||
         sampler->snapshot == NULL ||
-        sampler->course != sampler->binding->course ||
-        sampler->snapshot->sidecar != sampler->binding->sidecar ||
+        sampler->course != binding_private.course ||
+        sampler->snapshot->sidecar != binding_private.sidecar ||
         sampler->course->course_id != sampler->course_id ||
         sampler->course->version_major != sampler->course_version_major ||
         sampler->course->version_minor != sampler->course_version_minor ||
@@ -736,7 +747,8 @@ static bool sampler_valid(const NativeArcadePlayerBodySampler *sampler)
 static bool sampler_equal(const NativeArcadePlayerBodySampler *left,
                           const NativeArcadePlayerBodySampler *right)
 {
-    return left->binding == right->binding &&
+    return left->self == right->self &&
+           left->binding == right->binding &&
            left->course == right->course &&
            left->snapshot == right->snapshot &&
            left->course_id == right->course_id &&
@@ -926,8 +938,29 @@ bool native_arcade_player_body_external_resample(
     const NativeArcadePlayerBodySampler *sampler,
     NativeArcadePlayerBodyExternalScratch *scratch)
 {
-    if (scratch == NULL) return false;
+    if (sampler == NULL || sampler != active_external_sampler ||
+        sampler->snapshot != active_external_snapshot ||
+        active_external_snapshot == NULL ||
+        active_external_snapshot_seal == NULL ||
+        !snapshot_equal(active_external_snapshot,
+                        active_external_snapshot_seal) ||
+        scratch == NULL) return false;
     return resample_grid(sampler, &scratch->body, &scratch->grid);
+}
+
+const NativeCourseAsset *native_arcade_player_body_sampler_course(
+    const NativeArcadePlayerBodySampler *sampler)
+{
+    if (sampler == NULL || sampler != active_external_sampler ||
+        sampler->snapshot != active_external_snapshot ||
+        active_external_snapshot == NULL ||
+        active_external_snapshot_seal == NULL ||
+        !snapshot_equal(active_external_snapshot,
+                        active_external_snapshot_seal) ||
+        !sampler_valid(sampler)) {
+        return NULL;
+    }
+    return sampler->course;
 }
 
 static void classify_edge(int16_t self0, int16_t self1,
@@ -1260,6 +1293,7 @@ NativeArcadePlayerBodyStatus native_arcade_player_body_transaction(
     size_t context_size,
     NativeArcadePlayerBodyResult *result)
 {
+    NativeArcadePlayerBodyBindingPrivate binding_private;
     NativeCourseDynamicSnapshot snapshot;
     NativeCourseDynamicSnapshot snapshot_seal;
     NativeCourseDynamicSnapshot fresh_snapshot;
@@ -1275,14 +1309,20 @@ NativeArcadePlayerBodyStatus native_arcade_player_body_transaction(
     int32_t floor_z;
     int16_t gradient_x;
     int16_t gradient_y;
+    const NativeArcadePlayerBodySampler *previous_external_sampler;
+    const NativeCourseDynamicSnapshot *previous_external_snapshot;
+    const NativeCourseDynamicSnapshot *previous_external_snapshot_seal;
+    bool callback_ok;
 
     if (binding == NULL || input == NULL || external_stage == NULL ||
         result == NULL) {
         return NATIVE_ARCADE_PLAYER_BODY_INVALID_ARGUMENT;
     }
-    if (!binding_valid(binding) || input != binding->input_slot ||
-        result != binding->result_slot || context != binding->context_slot ||
-        context_size != binding->context_size) {
+    if (!binding_valid(binding, &binding_private) ||
+        input != binding_private.input_slot ||
+        result != binding_private.result_slot ||
+        context != binding_private.context_slot ||
+        context_size != binding_private.context_size) {
         return NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING;
     }
     if (!player_state_valid(input)) {
@@ -1291,8 +1331,8 @@ NativeArcadePlayerBodyStatus native_arcade_player_body_transaction(
     if (!snapshot_fast(binding, &snapshot)) {
         return NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING;
     }
-    course = binding->course;
-    region_table = binding->region;
+    course = binding_private.course;
+    region_table = binding_private.region;
 
     memset(&next, 0, sizeof(next));
     next.state = *input;
@@ -1303,14 +1343,15 @@ NativeArcadePlayerBodyStatus native_arcade_player_body_transaction(
     next.grid.previous_cell_b = cell_from_word(
         signed_high_word(next.state.body.body_start_y));
     sampler = (NativeArcadePlayerBodySampler){
-        binding,
-        course,
-        &snapshot,
-        course->course_id,
-        course->version_major,
-        course->version_minor,
-        course->content_hash,
-        snapshot.sidecar_identity,
+        .self = &sampler,
+        .binding = binding,
+        .course = course,
+        .snapshot = &snapshot,
+        .course_id = course->course_id,
+        .course_version_major = course->version_major,
+        .course_version_minor = course->version_minor,
+        .course_content_hash = course->content_hash,
+        .dynamic_identity = snapshot.sidecar_identity,
     };
     if (!resample_grid(&sampler, &next.state.body, &next.grid)) {
         return NATIVE_ARCADE_PLAYER_BODY_UNRESOLVED_TERRAIN;
@@ -1332,10 +1373,20 @@ NativeArcadePlayerBodyStatus native_arcade_player_body_transaction(
     external.stage_complete = false;
     sampler_before = sampler;
     snapshot_seal = snapshot;
-    if (!external_stage(context, &sampler, &external)) {
+    previous_external_sampler = active_external_sampler;
+    previous_external_snapshot = active_external_snapshot;
+    previous_external_snapshot_seal = active_external_snapshot_seal;
+    active_external_sampler = &sampler;
+    active_external_snapshot = &snapshot;
+    active_external_snapshot_seal = &snapshot_seal;
+    callback_ok = external_stage(context, &sampler, &external);
+    active_external_sampler = previous_external_sampler;
+    active_external_snapshot = previous_external_snapshot;
+    active_external_snapshot_seal = previous_external_snapshot_seal;
+    if (!callback_ok) {
         return NATIVE_ARCADE_PLAYER_BODY_CALLBACK_VETO;
     }
-    if (!binding_valid(binding)) {
+    if (!binding_valid(binding, &binding_private)) {
         return NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING;
     }
     if (!sampler_equal(&sampler, &sampler_before) ||

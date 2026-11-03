@@ -1,4 +1,6 @@
 #include "levels_arcade_preview.h"
+#include "native_arcade_dispatch_tables.h"
+#include "native_arcade_player_body_sampler_whitebox.h"
 #include "native_arcade_player_body_transaction.h"
 
 #include <limits.h>
@@ -31,7 +33,6 @@ typedef struct Capture {
     NativeCourseDynamicRuntime *dynamic;
     NativeArcadePlayerBodyBinding *body_binding;
     bool mutate_snapshot_word;
-    bool mutate_borrowed_snapshot;
     bool mutate_grid;
     bool mutate_binding;
     bool veto;
@@ -98,16 +99,11 @@ static bool adversarial_stage(
     (void)sampler;
     capture->entry_body = scratch->body;
     capture->entry = scratch->grid;
-    if (capture->mutate_borrowed_snapshot) {
-        NativeCourseDynamicSnapshot *borrowed =
-            (NativeCourseDynamicSnapshot *)(void *)sampler->snapshot;
-        borrowed->words[0] ^= UINT16_C(1);
-    }
     if (capture->mutate_snapshot_word) {
         capture->dynamic->words[0] ^= UINT16_C(1);
     }
     if (capture->mutate_binding) {
-        capture->body_binding->magic ^= UINT64_C(1);
+        capture->body_binding->opaque[0] ^= UINT8_C(1);
     }
     if (capture->mutate_grid) ++scratch->grid.fraction_a;
     scratch->halt = capture->halt;
@@ -147,9 +143,13 @@ static bool both_axis_search_stage(
 {
     BothAxisSearch *search = context;
     NativeArcadePlayerBodyExternalScratch original = *scratch;
-    const NativeCoursePatch *patch = &sampler->course->patches[0];
+    const NativeCourseAsset *course =
+        native_arcade_player_body_sampler_course(sampler);
+    const NativeCoursePatch *patch;
     uint32_t cell_a;
     uint32_t cell_b;
+    if (course == NULL) return false;
+    patch = &course->patches[0];
     for (cell_b = 0;
          cell_b < patch->rows && !(search->found && search->east_found);
          ++cell_b) {
@@ -161,7 +161,7 @@ static bool both_axis_search_stage(
                 patch->cell_offset + cell_b * patch->columns + cell_a;
             const int16_t *cache;
             unsigned quadrant;
-            if (sampler->course->cells[cell_index].type_id == 0) continue;
+            if (course->cells[cell_index].type_id == 0) continue;
             scratch->body.x =
                 (int32_t)((cell_a * 8u + 2u) << 16) + INT32_C(32768);
             scratch->body.y =
@@ -856,9 +856,9 @@ static void test_rollback_alias_and_snapshot(Fixture *fixture)
     CHECK(memcmp(&result, &before, sizeof(result)) == 0,
           "callback mutation rollback");
 
-    capture = (Capture){0};
-    capture.mutate_borrowed_snapshot = true;
-    CHECK(run(fixture, &state, adversarial_stage, &capture, sizeof(capture),
+    CHECK(run(fixture, &state,
+              native_arcade_player_body_mutate_snapshot_stage,
+              NULL, 0,
               &result) == NATIVE_ARCADE_PLAYER_BODY_CALLBACK_INVALID,
           "borrowed by-value snapshot mutation rejected before dereference");
     CHECK(memcmp(&result, &before, sizeof(result)) == 0,
@@ -1216,26 +1216,6 @@ static void test_authority_graph_aliases(Fixture *fixture)
           "-partial result/dynamic-sidecar authority alias");
 }
 
-static bool forged_sampler_stage(
-    void *context, const NativeArcadePlayerBodySampler *sampler,
-    NativeArcadePlayerBodyExternalScratch *scratch)
-{
-    Capture *capture = context;
-    NativeArcadePlayerBodyBinding copied_binding = *sampler->binding;
-    NativeCourseDynamicSnapshot forged_snapshot = *sampler->snapshot;
-    NativeArcadePlayerBodySampler forged = *sampler;
-    forged.binding = &copied_binding;
-    capture->same_cell_reloads =
-        native_arcade_player_body_external_resample(&forged, scratch) ? 1u : 0u;
-    forged = *sampler;
-    forged_snapshot.sidecar = NULL;
-    forged.snapshot = &forged_snapshot;
-    capture->crossing_reloads =
-        native_arcade_player_body_external_resample(&forged, scratch) ? 1u : 0u;
-    scratch->stage_complete = true;
-    return true;
-}
-
 static void test_binding_adversaries(Fixture *fixture)
 {
     NativeArcadePlayerBodyState input = base_state();
@@ -1244,6 +1224,7 @@ static void test_binding_adversaries(Fixture *fixture)
     NativeArcadePlayerBodyResult other_result;
     NativeArcadePlayerBodyResult before;
     NativeArcadePlayerBodyBinding binding;
+    NativeArcadePlayerBodyBinding binding_before;
     NativeArcadePlayerBodyBinding copied;
     NativeCourseDynamicProgram
         programs[NATIVE_COURSE_DYNAMIC_MAX_OWNERS];
@@ -1252,6 +1233,7 @@ static void test_binding_adversaries(Fixture *fixture)
     NativeCourseDynamicRuntime dynamic;
     Capture capture = {0};
     Capture other_context = {0};
+    NativeArcadePlayerBodySamplerProbe sampler_probe = {0};
     size_t old_owner_count;
 
     memset(&result, 0xa5, sizeof(result));
@@ -1266,6 +1248,14 @@ static void test_binding_adversaries(Fixture *fixture)
               &copied, &input, complete_stage, &capture, sizeof(capture),
               &result) == NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING,
           "copied/rebound capability rejected");
+    binding_before = binding;
+    CHECK(native_arcade_player_body_transaction(
+              &binding, &input, complete_stage, &capture, sizeof(capture),
+              (NativeArcadePlayerBodyResult *)(void *)binding.opaque) ==
+              NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING,
+          "result redirection into opaque handle rejected");
+    CHECK(memcmp(&binding, &binding_before, sizeof(binding)) == 0,
+          "redirected result leaves opaque handle unchanged");
     CHECK(native_arcade_player_body_transaction(
               &binding, &other_input, complete_stage, &capture,
               sizeof(capture), &result) ==
@@ -1281,11 +1271,11 @@ static void test_binding_adversaries(Fixture *fixture)
               NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING,
           "context slot rebound rejected");
 
-    binding.authority[0].size ^= (size_t)1;
+    binding.opaque[0] ^= UINT8_C(1);
     CHECK(native_arcade_player_body_transaction(
               &binding, &input, complete_stage, &capture, sizeof(capture),
               &result) == NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING,
-          "forged authority range rejected");
+          "opaque capability byte corruption rejected");
     CHECK(memcmp(&result, &before, sizeof(result)) == 0,
           "forged binding result rollback");
 
@@ -1318,13 +1308,17 @@ static void test_binding_adversaries(Fixture *fixture)
     CHECK(memcmp(&result, &before, sizeof(result)) == 0,
           "callback capability mutation result rollback");
 
-    capture = (Capture){0};
-    CHECK(run(fixture, &input, forged_sampler_stage, &capture,
-              sizeof(capture), &result) == NATIVE_ARCADE_PLAYER_BODY_OK,
+    CHECK(run(fixture, &input,
+              native_arcade_player_body_sampler_probe_stage,
+              &sampler_probe, sizeof(sampler_probe), &result) ==
+              NATIVE_ARCADE_PLAYER_BODY_OK,
           "forged sampler probe transaction");
-    CHECK(capture.same_cell_reloads == 0 &&
-              capture.crossing_reloads == 0,
-          "copied capability and foreign snapshot sampler rejected");
+    CHECK(!sampler_probe.exact_altered_snapshot_resample_accepted &&
+              !sampler_probe.exact_altered_snapshot_course_accepted &&
+              !sampler_probe.exact_forged_pointer_resample_accepted &&
+              !sampler_probe.exact_forged_pointer_course_accepted &&
+              !sampler_probe.repaired_copy_accepted,
+          "exact active sampler and repaired copy forgeries rejected");
 
     CHECK(fixture->level->arcade_runtime->dynamic->program_count <=
               NATIVE_COURSE_DYNAMIC_MAX_OWNERS,

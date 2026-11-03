@@ -145,6 +145,7 @@ NATIVE_ARCADE_RUNTIME_BINDING_TEST_OBJECTS := \
 	$(ARCADE_DYNAMIC_OBJECT) $(BUILD)/native_course.o
 NATIVE_ARCADE_PLAYER_BODY_TRANSACTION_TEST_OBJECTS := \
 	$(BUILD)/native_arcade_player_body_transaction_test.o \
+	$(BUILD)/native_arcade_player_body_sampler_whitebox.o \
 	$(BUILD)/native_arcade_player_body_transaction.o \
 	$(BUILD)/native_arcade_runtime.o $(BUILD)/native_arcade_stream.o \
 	$(BUILD)/native_arcade_dispatch_tables.o \
@@ -293,6 +294,7 @@ $(BUILD)/native_arcade_runtime.o: src/native_arcade_runtime.c \
 $(BUILD)/native_arcade_player_body_transaction.o: \
 		src/native_arcade_player_body_transaction.c \
 		src/native_arcade_player_body_transaction.h \
+		src/native_arcade_player_body_transaction_private.h \
 		src/native_arcade_barrier.h src/native_arcade_progress.h \
 		src/native_arcade_runtime.h src/native_arcade_dispatch_tables.h \
 		src/native_course_dynamic.h \
@@ -511,9 +513,18 @@ $(BUILD)/native_arcade_runtime_binding_test.o: \
 
 $(BUILD)/native_arcade_player_body_transaction_test.o: \
 		tests/native_arcade_player_body_transaction_test.c \
+		tests/native_arcade_player_body_sampler_whitebox.h \
 		src/native_arcade_player_body_transaction.h \
+		src/native_arcade_dispatch_tables.h \
 		src/levels_arcade_preview.h $(ARCADE_DYNAMIC_H) | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/native_arcade_player_body_sampler_whitebox.o: \
+		tests/native_arcade_player_body_sampler_whitebox.c \
+		tests/native_arcade_player_body_sampler_whitebox.h \
+		src/native_arcade_player_body_transaction.h \
+		src/native_arcade_player_body_transaction_private.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/arcade_input_sdl_test.o: tests/arcade_input_sdl_test.c \
 		src/arcade_input_sdl.h src/arcade_input_windup.h src/levels_arcade_preview.h \

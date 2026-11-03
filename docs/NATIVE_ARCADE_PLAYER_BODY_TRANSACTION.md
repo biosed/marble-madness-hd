@@ -63,6 +63,12 @@ race-table region/respawn/dispatcher descriptors and backing data. Landing is
 canonically absent in the currently validated runtime. Graph capacity failure
 is explicit and publishes no capability.
 
+The public binding is fixed-size, aligned opaque storage. Its self address,
+certified slots, graph and seals exist only in the source-private
+representation. Copying the bytes to another handle therefore fails address
+binding, while callers cannot name and consistently repair paired seal fields
+through the public API.
+
 The binding certifies exact input, result, binding and optional callback
 context slots against one another and against every authority range. Exact
 aliases and both directions of partial overlap are rejected; exact adjacency
@@ -75,8 +81,12 @@ top descriptors, replays the bounded graph shape in sealed order before a
 nested count can control a loop, and takes a by-value snapshot directly from
 the certified dynamic runtime. Cache reload uses a private trusted overlay
 lookup after one sampler/capability check, rather than repeating deep sidecar
-validation for each of the nine neighbouring cells. A forged or copied
-sampler cannot substitute another binding or sidecar.
+validation for each of the nine neighbouring cells. The callback sampler is
+also incomplete in the public API. Module-owned thread-local state admits only
+the exact synchronously borrowed sampler address, and every external resample
+checks the exact local snapshot pointer plus a complete current/previous word,
+generation and epoch seal. A copied sampler or same-sidecar altered snapshot
+is rejected before lookup.
 
 Every failure leaves the module-owned input and output fields unchanged. A
 callback veto, malformed callback mutation, unresolved overlay, runtime
@@ -86,8 +96,9 @@ caller-owned transaction storage and is not rolled back by this module. Its
 certification is intentionally shallow: callback code may mutate only those
 certified context bytes and its external scratch. Storing a pointer to
 authority in opaque context and mutating through it, or mutating authority via
-globals, violates the seam contract and cannot be recursively policed or
-rolled back by C range certification.
+globals, or ordinary memory corruption of an opaque handle, violates the seam
+contract and cannot be recursively policed or rolled back by C range
+certification.
 
 ## Evidence and remaining HOLDs
 
