@@ -2433,6 +2433,31 @@ static uint64_t mesh_probe_hash_float(uint64_t hash, float value)
 static void mb_add_finish_goal_marker(MeshBuilder *mb,
                                       const FinishGatePose *pose);
 
+static void apply_course_mesh_render_z_scale(MeshBuilder *mb)
+{
+    uint32_t i;
+    if (mb == NULL || mb->verts == NULL) return;
+    for (i = 0; i < mb->vcount; ++i) {
+        if (fabsf(mb->verts[i].mat - 7.0f) < 0.1f) continue;
+        mb->verts[i].z = hd_gpu_render_z(mb->verts[i].z);
+    }
+    if (mb->probe != NULL) {
+        uint32_t walls = mb->probe->explicit_wall_count < 10u
+                             ? mb->probe->explicit_wall_count
+                             : 10u;
+        for (i = 0; i < walls; ++i) {
+            mb->probe->explicit_wall_endpoints[i][2] =
+                hd_gpu_render_z(mb->probe->explicit_wall_endpoints[i][2]);
+            mb->probe->explicit_wall_endpoints[i][5] =
+                hd_gpu_render_z(mb->probe->explicit_wall_endpoints[i][5]);
+            mb->probe->explicit_wall_aabb_min[i][2] =
+                hd_gpu_render_z(mb->probe->explicit_wall_aabb_min[i][2]);
+            mb->probe->explicit_wall_aabb_max[i][2] =
+                hd_gpu_render_z(mb->probe->explicit_wall_aabb_max[i][2]);
+        }
+    }
+}
+
 bool hd_gpu_probe_course_mesh(const RenderView *view,
                               HdGpuCourseMeshProbe *probe)
 {
@@ -2471,19 +2496,20 @@ bool hd_gpu_probe_course_mesh(const RenderView *view,
     mb_build_native_course_asset(&mb, level, course, overlay);
     probe->terrain_vertex_count = mb.vcount;
     probe->terrain_index_count = mb.icount;
-    if (mb.vcount >= 3) {
-        probe->first_terrain_triangle_z[0] = mb.verts[0].z;
-        probe->first_terrain_triangle_z[1] = mb.verts[1].z;
-        probe->first_terrain_triangle_z[2] = mb.verts[2].z;
-    }
     finish_pose = compute_finish_gate_pose(level, course, overlay);
     mb_add_finish_goal_marker(&mb, &finish_pose);
     probe->finish_vertex_count = mb.vcount - probe->terrain_vertex_count;
     probe->finish_index_count = mb.icount - probe->terrain_index_count;
+    apply_course_mesh_render_z_scale(&mb);
+    if (probe->terrain_vertex_count >= 3) {
+        probe->first_terrain_triangle_z[0] = mb.verts[0].z;
+        probe->first_terrain_triangle_z[1] = mb.verts[1].z;
+        probe->first_terrain_triangle_z[2] = mb.verts[2].z;
+    }
     for (i = probe->terrain_vertex_count; i < mb.vcount; ++i) {
         probe->finish_height = fmaxf(
             probe->finish_height,
-            mb.verts[i].z - finish_pose.center.z);
+            mb.verts[i].z - hd_gpu_render_z(finish_pose.center.z));
     }
 
     hash = mesh_probe_hash_u32(hash, mb.vcount);
@@ -2840,6 +2866,7 @@ static bool rebuild_course_mesh(HdGpuState *st, const RenderView *view)
     /* Arcade-scale GOAL strip and flags. */
     mb_add_finish_goal_marker(
         &mb, (level != NULL || course != NULL) ? &finish_pose : NULL);
+    apply_course_mesh_render_z_scale(&mb);
 
     /* Record shadow caster index count before appending the enclosing Space Skybox */
     new_shadow_index_count = mb.icount;
@@ -4220,6 +4247,8 @@ bool hd_gpu_probe_marble_depth_occlusion(const RenderView *view,
     } else {
         mb_build_legacy_level_surfaces(&mb, level);
     }
+    apply_course_mesh_render_z_scale(&mb);
+    marble_center = hd_gpu_render_sphere_center(marble_center, marble_radius);
 
     cam_scale = hd_gpu_camera_distance_scale(profile, marble_radius, 0.0f);
     eye_off = hd_gpu_camera_eye_offset(profile, cam_scale);
@@ -4915,7 +4944,11 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
     if (!splash_active) {
         if (view->elapsed < 0.05f || view->respawn_cue_time > 0.40f) {
             for (i = 0; i < 4; ++i) {
-                st->trail_pos[i] = marble_pos;
+                st->trail_pos[i] = (Vec3){
+                    marble_pos.x,
+                    marble_pos.y,
+                    marble_pos.z - marble_radius,
+                };
                 st->trail_strength[i] = 0.0f;
                 st->shock_radius[i] = 0.0f;
             }
@@ -5055,6 +5088,25 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             target.z + eye_offset.z,
         };
     }
+    /*
+     * Single shared presentation-space vertical projection boundary:
+     * Map target.z to hd_gpu_render_z(target.z) while keeping the camera
+     * eye-to-target vector (eye - target) unscaled so 30-degree pitch and
+     * camera distance are preserved.
+     */
+    {
+        Vec3 cam_offset = {
+            eye.x - target.x,
+            eye.y - target.y,
+            eye.z - target.z,
+        };
+        target = hd_gpu_render_point(target);
+        eye = (Vec3){
+            target.x + cam_offset.x,
+            target.y + cam_offset.y,
+            target.z + cam_offset.z,
+        };
+    }
     mat4_look_at(view_mat, eye, target, (Vec3){0.0f, 0.0f, 1.0f});
     mat4_perspective_vk(proj_mat, 18.0f * (PI_F / 180.0f),
                         (float)width / fmaxf(1.0f, (float)height), 4.0f, 1500.0f);
@@ -5134,6 +5186,11 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                                            view->steelie_position,
                                            view->interpolation_alpha);
         float steelie_rad = splash_active ? splash_steelie_rad : view->steelie_radius;
+        Vec3 render_marble_pos =
+            hd_gpu_render_sphere_center(marble_pos, marble_radius);
+        Vec3 render_steelie_pos =
+            hd_gpu_render_sphere_center(steelie_pos, steelie_rad);
+        Vec3 render_finish_center = hd_gpu_render_point(finish_center);
 
         memset(&cti, 0, sizeof(cti));
         cti.texture = st->tex_hdr;
@@ -5162,23 +5219,23 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         sf_ubo.camera_pos_time[1] = eye.y;
         sf_ubo.camera_pos_time[2] = eye.z;
         sf_ubo.camera_pos_time[3] = splash_active ? splash_t : view->elapsed;
-        sf_ubo.marble_pos_radius[0] = marble_pos.x;
-        sf_ubo.marble_pos_radius[1] = marble_pos.y;
-        sf_ubo.marble_pos_radius[2] = marble_pos.z;
+        sf_ubo.marble_pos_radius[0] = render_marble_pos.x;
+        sf_ubo.marble_pos_radius[1] = render_marble_pos.y;
+        sf_ubo.marble_pos_radius[2] = render_marble_pos.z;
         sf_ubo.marble_pos_radius[3] = marble_radius;
         sf_ubo.light_dir_speed[0] = light_dir.x;
         sf_ubo.light_dir_speed[1] = light_dir.y;
         sf_ubo.light_dir_speed[2] = light_dir.z;
         sf_ubo.light_dir_speed[3] = speed;
         if (has_steelie) {
-            sf_ubo.goal_pos_radius[0] = steelie_pos.x;
-            sf_ubo.goal_pos_radius[1] = steelie_pos.y;
-            sf_ubo.goal_pos_radius[2] = steelie_pos.z;
+            sf_ubo.goal_pos_radius[0] = render_steelie_pos.x;
+            sf_ubo.goal_pos_radius[1] = render_steelie_pos.y;
+            sf_ubo.goal_pos_radius[2] = render_steelie_pos.z;
             sf_ubo.goal_pos_radius[3] = steelie_rad;
         } else {
             sf_ubo.goal_pos_radius[0] = view->level->goal.x;
             sf_ubo.goal_pos_radius[1] = view->level->goal.y;
-            sf_ubo.goal_pos_radius[2] = view->level->goal.z;
+            sf_ubo.goal_pos_radius[2] = hd_gpu_render_z(view->level->goal.z);
             sf_ubo.goal_pos_radius[3] = 0.0f;
         }
 
@@ -5189,7 +5246,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                 native_level_height(view->level, bm->x, bm->y, &bz, NULL);
                 sf_ubo.bumper_pos_rad[i][0] = bm->x;
                 sf_ubo.bumper_pos_rad[i][1] = bm->y;
-                sf_ubo.bumper_pos_rad[i][2] = bz;
+                sf_ubo.bumper_pos_rad[i][2] = hd_gpu_render_z(bz);
                 sf_ubo.bumper_pos_rad[i][3] = bm->radius;
                 sf_ubo.bumper_col_int[i][0] = powf((float)bm->color.r / 255.0f, 2.2f);
                 sf_ubo.bumper_col_int[i][1] = powf((float)bm->color.g / 255.0f, 2.2f);
@@ -5204,7 +5261,8 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                     an->kind == NATIVE_COURSE_ANCHOR_BUMPER) {
                     sf_ubo.bumper_pos_rad[slot][0] = native_course_q_to_float(an->x_q);
                     sf_ubo.bumper_pos_rad[slot][1] = native_course_q_to_float(an->y_q);
-                    sf_ubo.bumper_pos_rad[slot][2] = native_course_q_to_float(an->z_q);
+                    sf_ubo.bumper_pos_rad[slot][2] = hd_gpu_render_z(
+                        native_course_q_to_float(an->z_q));
                     sf_ubo.bumper_pos_rad[slot][3] = an->parameters[0] > 0
                                                          ? native_course_q_to_float(an->parameters[0])
                                                          : 0.65f;
@@ -5219,11 +5277,11 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         for (i = 0; i < 4; ++i) {
             sf_ubo.trail_pos_age[i][0] = st->trail_pos[i].x;
             sf_ubo.trail_pos_age[i][1] = st->trail_pos[i].y;
-            sf_ubo.trail_pos_age[i][2] = st->trail_pos[i].z;
+            sf_ubo.trail_pos_age[i][2] = hd_gpu_render_z(st->trail_pos[i].z);
             sf_ubo.trail_pos_age[i][3] = st->trail_strength[i];
             sf_ubo.shockwave_pos_rad[i][0] = st->shock_pos[i].x;
             sf_ubo.shockwave_pos_rad[i][1] = st->shock_pos[i].y;
-            sf_ubo.shockwave_pos_rad[i][2] = st->shock_pos[i].z;
+            sf_ubo.shockwave_pos_rad[i][2] = hd_gpu_render_z(st->shock_pos[i].z);
             sf_ubo.shockwave_pos_rad[i][3] = st->shock_radius[i];
         }
         {
@@ -5236,6 +5294,9 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                 Vec3 h_pos;
                 Vec3 h_dir;
                 float h_radius;
+                float deck_z;
+                float render_deck_z;
+                float render_hz;
 
                 if (!hazard->active) continue;
                 h_pos = lerp_vec3(hazard->previous_position, hazard->position,
@@ -5244,9 +5305,15 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                 h_radius = hazard->effective_radius > 0.01f
                                ? hazard->effective_radius
                                : spec->radius;
+                deck_z = hazard_deck_height(view, i, h_pos);
+                render_deck_z = hd_gpu_render_z(deck_z);
+                render_hz = (hazard->type == HAZARD_ACID_OOZE)
+                                ? (render_deck_z + h_radius * 0.24f)
+                                : hd_gpu_render_sphere_center_z(h_pos.z,
+                                                                h_radius);
                 sf_ubo.hazard_pos_rad[i][0] = h_pos.x;
                 sf_ubo.hazard_pos_rad[i][1] = h_pos.y;
-                sf_ubo.hazard_pos_rad[i][2] = h_pos.z;
+                sf_ubo.hazard_pos_rad[i][2] = render_hz;
                 sf_ubo.hazard_pos_rad[i][3] = h_radius;
                 sf_ubo.hazard_meta[i][0] = (float)hazard->type;
                 sf_ubo.hazard_meta[i][1] = (float)hazard->phase;
@@ -5254,13 +5321,13 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                 sf_ubo.hazard_meta[i][3] = hazard_phase_pulse(view, i);
                 sf_ubo.hazard_aux[i][0] = h_dir.x;
                 sf_ubo.hazard_aux[i][1] = h_dir.y;
-                sf_ubo.hazard_aux[i][2] = hazard_deck_height(view, i, h_pos);
+                sf_ubo.hazard_aux[i][2] = render_deck_z;
                 sf_ubo.hazard_aux[i][3] = spec->radius;
             }
         }
-        sf_ubo.finish_pos_rad[0] = finish_center.x;
-        sf_ubo.finish_pos_rad[1] = finish_center.y;
-        sf_ubo.finish_pos_rad[2] = finish_center.z;
+        sf_ubo.finish_pos_rad[0] = render_finish_center.x;
+        sf_ubo.finish_pos_rad[1] = render_finish_center.y;
+        sf_ubo.finish_pos_rad[2] = render_finish_center.z;
         sf_ubo.finish_pos_rad[3] = finish_rad;
         sf_ubo.finish_state[0]   = approach_glow;
         sf_ubo.finish_state[1]   = finish_burst_time;
@@ -5307,6 +5374,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                 float sz = view->shatter_position.z + v_up * t_sh - 7.8f * t_sh * t_sh;
                 float floor_h = view->shatter_position.z - marble_radius;
                 float s_rad = marble_radius * (0.36f - 0.14f * u_sh);
+                float render_sz;
                 float tumble = t_sh * (8.5f + 1.7f * (float)sh_i) + (float)sh_i * 1.1f;
                 float ct = cosf(tumble * 0.5f), st_a = sinf(tumble * 0.5f);
                 Vec3 ax = {cosf(ang + 1.2f), sinf(ang + 1.2f), 0.5f};
@@ -5318,16 +5386,17 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                         sz = floor_h + s_rad * 0.5f + fabsf(sz - (floor_h + s_rad * 0.5f)) * 0.35f;
                     }
                 }
+                render_sz = hd_gpu_render_sphere_center_z(sz, s_rad * 0.5f);
 
                 mv_ubo.marble_pos_radius[0] = sx;
                 mv_ubo.marble_pos_radius[1] = sy;
-                mv_ubo.marble_pos_radius[2] = sz;
+                mv_ubo.marble_pos_radius[2] = render_sz;
                 mv_ubo.marble_pos_radius[3] = s_rad;
                 SDL_PushGPUVertexUniformData(cmd, 0, &mv_ubo, sizeof(mv_ubo));
 
                 mf_ubo.marble_pos_radius[0] = sx;
                 mf_ubo.marble_pos_radius[1] = sy;
-                mf_ubo.marble_pos_radius[2] = sz;
+                mf_ubo.marble_pos_radius[2] = render_sz;
                 mf_ubo.marble_pos_radius[3] = -(2.0f + s_rad); /* (-4, -2] selects glass shard */
                 mf_ubo.marble_quat[0] = ax.x * st_a;
                 mf_ubo.marble_quat[1] = ax.y * st_a;
@@ -5381,9 +5450,9 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                                       0.10f * sinf(theta * 1.7f));
                     float sprite_r = marble_radius *
                                      (is_spark ? 0.095f : 0.25f) * dz_fade;
-                    float sx = marble_pos.x + cosf(theta) * orbit_r;
-                    float sy = marble_pos.y + sinf(theta) * orbit_r;
-                    float sz = marble_pos.z + marble_radius * 0.42f +
+                    float sx = render_marble_pos.x + cosf(theta) * orbit_r;
+                    float sy = render_marble_pos.y + sinf(theta) * orbit_r;
+                    float sz = render_marble_pos.z + marble_radius * 0.42f +
                                sinf(theta * 1.6f) * marble_radius * 0.22f;
 
                     mv_ubo.marble_pos_radius[0] = sx;
@@ -5425,9 +5494,9 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                     float orbit_r = finish_rad * (0.65f + 0.95f * phase);
                     float star_r  = marble_radius * 0.32f * sinf(phase * PI_F);
                     if (star_r > 0.03f && star_r < 0.42f) {
-                        float sx = finish_center.x + cosf(theta) * orbit_r;
-                        float sy = finish_center.y + sinf(theta) * orbit_r;
-                        float sz = finish_center.z + 0.35f + phase * 2.55f;
+                        float sx = render_finish_center.x + cosf(theta) * orbit_r;
+                        float sy = render_finish_center.y + sinf(theta) * orbit_r;
+                        float sz = render_finish_center.z + 0.35f + phase * 2.55f;
 
                         mv_ubo.marble_pos_radius[0] = sx;
                         mv_ubo.marble_pos_radius[1] = sy;
@@ -5464,6 +5533,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                 Vec3 h_pos;
                 Vec3 h_dir;
                 float h_radius;
+                float render_hz;
                 float visual_bound;
                 float encoded_radius;
 
@@ -5476,26 +5546,28 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                                : spec->radius;
                 if (hazard->type == HAZARD_ACID_OOZE) {
                     float deck_z = hazard_deck_height(view, i, h_pos);
-                    h_pos.z = deck_z + h_radius * 0.24f;
+                    render_hz = hd_gpu_render_z(deck_z) + h_radius * 0.24f;
                     visual_bound = h_radius * 1.08f;
                     encoded_radius = -(6.0f + h_radius);
                 } else if (hazard->type == HAZARD_POPUP_BUMPER) {
+                    render_hz = hd_gpu_render_sphere_center_z(h_pos.z, h_radius);
                     visual_bound = h_radius * 1.12f;
                     encoded_radius = -(8.0f + h_radius);
                 } else {
+                    render_hz = hd_gpu_render_sphere_center_z(h_pos.z, h_radius);
                     visual_bound = h_radius * 1.16f;
                     encoded_radius = -(4.0f + h_radius);
                 }
 
                 mv_ubo.marble_pos_radius[0] = h_pos.x;
                 mv_ubo.marble_pos_radius[1] = h_pos.y;
-                mv_ubo.marble_pos_radius[2] = h_pos.z;
+                mv_ubo.marble_pos_radius[2] = render_hz;
                 mv_ubo.marble_pos_radius[3] = visual_bound;
                 SDL_PushGPUVertexUniformData(cmd, 0, &mv_ubo, sizeof(mv_ubo));
 
                 mf_ubo.marble_pos_radius[0] = h_pos.x;
                 mf_ubo.marble_pos_radius[1] = h_pos.y;
-                mf_ubo.marble_pos_radius[2] = h_pos.z;
+                mf_ubo.marble_pos_radius[2] = render_hz;
                 mf_ubo.marble_pos_radius[3] = encoded_radius;
                 mf_ubo.marble_quat[0] = h_dir.x;
                 mf_ubo.marble_quat[1] = h_dir.y;
@@ -5509,15 +5581,15 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
 
         /* Draw Black Chrome Steelie where the simulation has it. */
         if (has_steelie) {
-            mv_ubo.marble_pos_radius[0] = steelie_pos.x;
-            mv_ubo.marble_pos_radius[1] = steelie_pos.y;
-            mv_ubo.marble_pos_radius[2] = steelie_pos.z;
+            mv_ubo.marble_pos_radius[0] = render_steelie_pos.x;
+            mv_ubo.marble_pos_radius[1] = render_steelie_pos.y;
+            mv_ubo.marble_pos_radius[2] = render_steelie_pos.z;
             mv_ubo.marble_pos_radius[3] = steelie_rad;
             SDL_PushGPUVertexUniformData(cmd, 0, &mv_ubo, sizeof(mv_ubo));
 
-            mf_ubo.marble_pos_radius[0] = steelie_pos.x;
-            mf_ubo.marble_pos_radius[1] = steelie_pos.y;
-            mf_ubo.marble_pos_radius[2] = steelie_pos.z;
+            mf_ubo.marble_pos_radius[0] = render_steelie_pos.x;
+            mf_ubo.marble_pos_radius[1] = render_steelie_pos.y;
+            mf_ubo.marble_pos_radius[2] = render_steelie_pos.z;
             mf_ubo.marble_pos_radius[3] = -steelie_rad; /* Negative radius selects Black Steelie in marble.frag */
             SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
             SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
@@ -5692,15 +5764,23 @@ bool hd_gpu_probe_splash_scene(const RenderView *view,
     s = compute_ui_layout_scale(width, height, true);
     draw_splash_screen_ui(&b, view, width, height, s, splash_time);
 
-    probe->marble_position = pose.marble_pos;
+    probe->marble_position =
+        hd_gpu_render_sphere_center(pose.marble_pos, pose.marble_radius);
     probe->marble_radius = pose.marble_radius;
     probe->marble_orientation = pose.marble_quat;
-    probe->camera_target = pose.camera_target;
-    probe->camera_eye = pose.camera_eye;
+    probe->camera_target = hd_gpu_render_point(pose.camera_target);
     probe->camera_eye_offset = pose.camera_eye_offset;
+    probe->camera_eye = (Vec3){
+        probe->camera_target.x + probe->camera_eye_offset.x,
+        probe->camera_target.y + probe->camera_eye_offset.y,
+        probe->camera_target.z + probe->camera_eye_offset.z,
+    };
     probe->camera_distance_scale = pose.camera_distance_scale;
     probe->steelie_active = pose.has_steelie;
-    probe->steelie_position = pose.steelie_pos;
+    probe->steelie_position = pose.has_steelie
+                                  ? hd_gpu_render_sphere_center(
+                                        pose.steelie_pos, pose.steelie_rad)
+                                  : pose.steelie_pos;
     probe->steelie_radius = pose.steelie_rad;
     probe->active_hazard_count = count_rendered_authoritative_hazards(
         view, false, view->mode == GAME_TITLE);

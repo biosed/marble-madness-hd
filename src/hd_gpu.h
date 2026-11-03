@@ -204,6 +204,49 @@ void hd_gpu_set_hdr_config(bool enable_hdr, float peak_nits, float paper_white_n
 const char *hd_gpu_get_swapchain_composition_name(void);
 
 /*
+ * Common presentation-space vertical projection contract:
+ * In the arcade isometric projection (sx = -8x + 8y, sy = 4x + 4y - z),
+ * 1 world meter (4 cells) projects to 32*sqrt(2) px horizontally, 16*sqrt(2) px
+ * along the ground forward axis (sin 30° = 0.5), and 32.0 px vertically.
+ * Under our 30°-elevation 3D camera, 1 world meter of unscaled Z projects to
+ * 32*sqrt(2)*cos(30°) = 16*sqrt(6) px. Scaling presentation-space world height
+ * by sqrt(2/3) = 0.816496580927726f maps every world point (x, y, z) to the
+ * exact arcade vertical screen offset while keeping spheres circular and
+ * anchored to their scaled floor contact point (z_center_render - R ==
+ * hd_gpu_render_z(z_center_world - R)).
+ */
+#define HD_GPU_RENDER_Z_SCALE 0.816496580927726f
+
+static inline float hd_gpu_render_z(float world_z)
+{
+    return world_z * HD_GPU_RENDER_Z_SCALE;
+}
+
+static inline float hd_gpu_render_sphere_center_z(float world_center_z,
+                                                  float radius)
+{
+    return hd_gpu_render_z(world_center_z - radius) + radius;
+}
+
+static inline Vec3 hd_gpu_render_point(Vec3 world_point)
+{
+    return (Vec3){
+        world_point.x,
+        world_point.y,
+        hd_gpu_render_z(world_point.z),
+    };
+}
+
+static inline Vec3 hd_gpu_render_sphere_center(Vec3 world_center, float radius)
+{
+    return (Vec3){
+        world_center.x,
+        world_center.y,
+        hd_gpu_render_sphere_center_z(world_center.z, radius),
+    };
+}
+
+/*
  * Select race framing before rendering. The pure scale helper is exposed for
  * deterministic CPU tests and visual-review tooling; it performs no GPU work.
  */

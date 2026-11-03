@@ -669,15 +669,19 @@ int main(void)
               immutable_probe.finish_index_count == 564 &&
               current_probe.finish_vertex_count == 376 &&
               current_probe.finish_index_count == 564 &&
-              fabsf(immutable_probe.finish_height - 0.650f) < 0.000001f &&
-              fabsf(current_probe.finish_height - 0.650f) < 0.000001f,
+              fabsf(immutable_probe.finish_height -
+                    hd_gpu_render_z(0.650f)) < 0.000001f &&
+              fabsf(current_probe.finish_height -
+                    hd_gpu_render_z(0.650f)) < 0.000001f,
           "finish marker is pinned to a low strip and two small flags");
     CHECK(immutable_probe.first_terrain_triangle_z[0] == 0.0f &&
               immutable_probe.first_terrain_triangle_z[1] == 0.0f &&
               immutable_probe.first_terrain_triangle_z[2] == 0.0f &&
               current_probe.first_terrain_triangle_z[0] == 0.0f &&
-              current_probe.first_terrain_triangle_z[1] == 0.25f &&
-              current_probe.first_terrain_triangle_z[2] == 0.75f,
+              fabsf(current_probe.first_terrain_triangle_z[1] -
+                    hd_gpu_render_z(0.25f)) < 0.000001f &&
+              fabsf(current_probe.first_terrain_triangle_z[2] -
+                    hd_gpu_render_z(0.75f)) < 0.000001f,
           "probe pins exact immutable and resolved overlay triangle heights");
     CHECK(current_probe.vertex_count == repeated_probe.vertex_count &&
               current_probe.index_count == repeated_probe.index_count &&
@@ -713,7 +717,8 @@ int main(void)
               unresolved_probe.terrain_index_count == 0 &&
               unresolved_probe.finish_vertex_count == 376 &&
               unresolved_probe.finish_index_count == 564 &&
-              fabsf(unresolved_probe.finish_height - 0.650f) < 0.000001f,
+              fabsf(unresolved_probe.finish_height -
+                    hd_gpu_render_z(0.650f)) < 0.000001f,
           "unresolved-overlay suppression mesh counts are pinned");
     unresolved.course_overlay_previous.context = &unresolved;
     CHECK(hd_gpu_probe_course_mesh(&unresolved, &repeated_probe) &&
@@ -787,8 +792,8 @@ int main(void)
                         (0.50f + 0.062f)) < 1e-5f &&
                   fabsf(wall_probe_a.explicit_wall_aabb_min[0][2] - 0.00f) <
                       1e-5f &&
-                  fabsf(wall_probe_a.explicit_wall_aabb_max[0][2] - 0.50f) <
-                      1e-5f &&
+                  fabsf(wall_probe_a.explicit_wall_aabb_max[0][2] -
+                        hd_gpu_render_z(0.50f)) < 1e-5f &&
                   wall_probe_a.content_hash == wall_probe_b.content_hash &&
                   wall_probe_a.topology_hash == wall_probe_b.topology_hash,
               "explicit-wall tubular bar + two end posts emit deterministic "
@@ -861,9 +866,10 @@ int main(void)
                   practice_probe.finish_vertex_count == 376u &&
                   practice_probe.finish_index_count == 564u &&
                   practice_probe.terrain_step_riser_count == 0u &&
-                  fabsf(practice_probe.finish_height - 0.650f) < 0.000001f &&
+                  fabsf(practice_probe.finish_height -
+                        hd_gpu_render_z(0.650f)) < 0.000001f &&
                   practice_probe.content_hash ==
-                      UINT64_C(0x204b9fc131f9272b) &&
+                      UINT64_C(0x93ba8760a4882ed1) &&
                   practice_probe.topology_hash ==
                       UINT64_C(0x9617b870aad2cf3e) &&
                   practice_probe.content_hash == practice_repeat.content_hash &&
@@ -893,14 +899,17 @@ int main(void)
             float ey0 = expected_practice_bars[w].y0_cells * 0.25f;
             float ex1 = expected_practice_bars[w].x1_cells * 0.25f;
             float ey1 = expected_practice_bars[w].y1_cells * 0.25f;
-            float ez0 = expected_practice_bars[w].z_bot0;
-            float ez1 = expected_practice_bars[w].z_bot1;
+            float raw_ez0 = expected_practice_bars[w].z_bot0;
+            float raw_ez1 = expected_practice_bars[w].z_bot1;
+            float ez0 = hd_gpu_render_z(raw_ez0);
+            float ez1 = hd_gpu_render_z(raw_ez1);
             float exp_min_x = fminf(ex0, ex1) - 0.062f;
             float exp_max_x = fmaxf(ex0, ex1) + 0.062f;
             float exp_min_y = fminf(ey0, ey1) - 0.062f;
             float exp_max_y = fmaxf(ey0, ey1) + 0.062f;
-            float exp_min_z = fminf(ez0, ez1);
-            float exp_max_z = fmaxf(ez0 + h0, ez1 + h1);
+            float exp_min_z = hd_gpu_render_z(fminf(raw_ez0, raw_ez1));
+            float exp_max_z =
+                hd_gpu_render_z(fmaxf(raw_ez0 + h0, raw_ez1 + h1));
             if (fabsf(fminf(ex0, ex1) - (cmin_x + r_half)) > 1e-5f ||
                 fabsf(fmaxf(ex0, ex1) - (cmax_x - r_half)) > 1e-5f ||
                 fabsf(fminf(ey0, ey1) - (cmin_y + r_half)) > 1e-5f ||
@@ -1125,7 +1134,7 @@ int main(void)
                   beginner_probe.finish_index_count == 564u &&
                   beginner_probe.terrain_step_riser_count == 277u &&
                   beginner_probe.content_hash ==
-                      UINT64_C(0x72372fc674a8a5ca) &&
+                      UINT64_C(0x2cd4fb9d8908e8ec) &&
                   beginner_probe.topology_hash ==
                       UINT64_C(0xcba008aa7e240ba7) &&
                   beginner_probe.vertex_count <
@@ -1286,16 +1295,16 @@ int main(void)
                   p_step.biased_occluded_rays == 0u &&
                   p_corn.unbiased_occluded_rays == 0u &&
                   p_corn.biased_occluded_rays == 0u &&
-                  p_rim.unbiased_occluded_rays == 218u &&
-                  p_rim.biased_occluded_rays == 154u &&
-                  p_cbar.unbiased_occluded_rays == 25u &&
-                  p_cbar.biased_occluded_rays == 25u &&
-                  p_cbars.unbiased_occluded_rays == 67u &&
-                  p_cbars.biased_occluded_rays == 64u &&
-                  p_bar6_far.unbiased_occluded_rays == 54u &&
-                  p_bar6_far.biased_occluded_rays == 45u &&
-                  p_lip_far.unbiased_occluded_rays == 18u &&
-                  p_lip_far.biased_occluded_rays == 7u &&
+                  p_rim.unbiased_occluded_rays == 167u &&
+                  p_rim.biased_occluded_rays == 88u &&
+                  p_cbar.unbiased_occluded_rays == 5u &&
+                  p_cbar.biased_occluded_rays == 5u &&
+                  p_cbars.unbiased_occluded_rays == 38u &&
+                  p_cbars.biased_occluded_rays == 33u &&
+                  p_bar6_far.unbiased_occluded_rays == 30u &&
+                  p_bar6_far.biased_occluded_rays == 21u &&
+                  p_lip_far.unbiased_occluded_rays == 8u &&
+                  p_lip_far.biased_occluded_rays == 0u &&
                   p_deep.unbiased_occluded_rays == 293u &&
                   p_deep.biased_occluded_rays == 293u,
               "0.062m-capped marble depth bias clears cstep/crim grazing "
@@ -1337,18 +1346,79 @@ int main(void)
                p_r072_legacy.biased_occluded_rays,
                p_r072_rail.depth_bias_meters);
         CHECK(fabsf(p_r072_rail.depth_bias_meters - 0.062f) < 1e-6f &&
-                  p_r072_rail.unbiased_occluded_rays == 20u &&
-                  p_r072_rail.biased_occluded_rays == 16u &&
-                  p_r072_lip.unbiased_occluded_rays == 7u &&
-                  p_r072_lip.biased_occluded_rays == 6u &&
-                  p_r072_pyr.unbiased_occluded_rays == 31u &&
-                  p_r072_pyr.biased_occluded_rays == 31u &&
-                  p_r072_bridge.unbiased_occluded_rays == 127u &&
-                  p_r072_bridge.biased_occluded_rays == 114u &&
-                  p_r072_legacy.unbiased_occluded_rays == 62u &&
-                  p_r072_legacy.biased_occluded_rays == 60u,
+                  p_r072_rail.unbiased_occluded_rays == 13u &&
+                  p_r072_rail.biased_occluded_rays == 10u &&
+                  p_r072_lip.unbiased_occluded_rays == 3u &&
+                  p_r072_lip.biased_occluded_rays == 1u &&
+                  p_r072_pyr.unbiased_occluded_rays == 19u &&
+                  p_r072_pyr.biased_occluded_rays == 19u &&
+                  p_r072_bridge.unbiased_occluded_rays == 81u &&
+                  p_r072_bridge.biased_occluded_rays == 77u &&
+                  p_r072_legacy.unbiased_occluded_rays == 39u &&
+                  p_r072_legacy.biased_occluded_rays == 37u,
               "0.062m cap preserves R=0.72 far-side rail, low-lip, pyramid, "
               "bridge, and legacy surface occlusion");
+        {
+            /*
+             * Common Render-Space Height Contract (HD_GPU_RENDER_Z_SCALE =
+             * sqrt(2/3)):
+             * 1. At 30 deg arcade camera pitch (cos(pitch) = sqrt(3)/2),
+             *    scaling presentation-space Z by sqrt(2/3) makes vertical
+             *    world height project with foreshortening
+             *    sqrt(2/3) * sqrt(3)/2 = 1/sqrt(2), matching the horizontal
+             *    isometric ground-axis foreshortening 1/sqrt(2) (32 px/m).
+             * 2. Sphere centers map as z_render = z_raw * sqrt(2/3) + R *
+             *    (1 - sqrt(2/3)), keeping radius R isotropic (circular
+             *    silhouette) and preserving exact floor contact:
+             *    hd_gpu_render_sphere_center_z(z_floor + R, R) - R ==
+             *    hd_gpu_render_z(z_floor).
+             * 3. Relative-Z origin invariance: shifting a level and marble by
+             *    any constant delta_z shifts all render-space Z coordinates by
+             *    HD_GPU_RENDER_Z_SCALE * delta_z, leaving camera-relative
+             *    vectors (p_render - eye_render) identically invariant.
+             */
+            float cos_pitch_30 = 0.5f * sqrtf(3.0f);
+            float horiz_foreshortening = 1.0f / sqrtf(2.0f);
+            float vert_foreshortening = HD_GPU_RENDER_Z_SCALE * cos_pitch_30;
+            float z_floors[4] = {0.0f, -0.5625f, -3.75f, 10.0f};
+            float radii[2] = {0.155f, 0.72f};
+            bool contact_ok = true;
+            bool origin_invariance_ok = true;
+            size_t fi, ri;
+
+            for (fi = 0; fi < 4u; ++fi) {
+                float zf = z_floors[fi];
+                float dz = 17.375f;
+                Vec3 pt0 = hd_gpu_render_point((Vec3){3.5f, 4.25f, zf});
+                Vec3 pt1 = hd_gpu_render_point((Vec3){3.5f, 4.25f, zf + dz});
+                if (fabsf((pt1.z - pt0.z) - hd_gpu_render_z(dz)) > 1e-5f) {
+                    origin_invariance_ok = false;
+                }
+                for (ri = 0; ri < 2u; ++ri) {
+                    float r = radii[ri];
+                    float zc_render =
+                        hd_gpu_render_sphere_center_z(zf + r, r);
+                    float zf_render = hd_gpu_render_z(zf);
+                    float zc_shift =
+                        hd_gpu_render_sphere_center_z(zf + dz + r, r);
+                    if (fabsf((zc_render - r) - zf_render) > 1e-6f) {
+                        contact_ok = false;
+                    }
+                    if (fabsf((zc_shift - zc_render) - hd_gpu_render_z(dz)) >
+                        1e-5f) {
+                        origin_invariance_ok = false;
+                    }
+                }
+            }
+            CHECK(fabsf(HD_GPU_RENDER_Z_SCALE * HD_GPU_RENDER_Z_SCALE -
+                        (2.0f / 3.0f)) < 1e-6f &&
+                      fabsf(vert_foreshortening - horiz_foreshortening) <
+                          1e-6f &&
+                      contact_ok && origin_invariance_ok,
+                  "sqrt(2/3) render-space height contract pins arcade 1:1 "
+                  "vertical/horizontal projection, isotropic sphere floor "
+                  "contact, and Z-origin invariance");
+        }
         CHECK(hd_gpu_parse_pose_preview("51.81,41.96", &px, &py, &pz, &has_z) &&
                   fabsf(px - 51.81f) < 1e-5f && fabsf(py - 41.96f) < 1e-5f &&
                   !has_z &&
