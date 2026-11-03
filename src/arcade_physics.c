@@ -268,6 +268,10 @@ void arcade_physics_planar_step(ArcadePlanarBody *body,
     if (body == NULL || step == NULL) {
         return;
     }
+    if (step->airborne) {
+        arcade_physics_integrate(body);
+        return;
+    }
     if (step->input_enabled) {
         arcade_physics_apply_input(body, step->trackball_x, step->trackball_y,
                                    step->player_state,
@@ -287,4 +291,13 @@ int32_t arcade_physics_apply_gravity(int32_t velocity_z)
         next = -ARCADE_PHYSICS_TERMINAL_FALL_SPEED;
     }
     return next;
+}
+
+void arcade_physics_vertical_air_step(ArcadeVerticalBody *body)
+{
+    if (body == NULL) {
+        return;
+    }
+    body->position_z = wrap_add_i32(body->position_z, body->velocity_z);
+    body->velocity_z = arcade_physics_apply_gravity(body->velocity_z);
 }

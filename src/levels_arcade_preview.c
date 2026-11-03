@@ -50,9 +50,9 @@ static const char *const preview_gaps[NATIVE_ARCADE_PREVIEW_COUNT] = {
     "no live arcade objects, stream controller or dynamic scheduling",
     "terrain dynamics frozen at reviewed Beginner B0 (mostly raw -120); "
     "route/goal, materials/fascia and 0.155 radius are estimates; legacy "
-    "planar handling remains until the ranked vertical-physics repair; local "
-    "respawn is active; Beginner has no proxy bars; no live arcade objects, "
-    "stream controller or dynamic scheduling",
+    "motion remains pending live B0-B6 scheduling and an arcade-authored route; "
+    "local respawn is active; Beginner has no proxy bars; no live arcade "
+    "objects or stream controller",
 };
 
 const NativeLevel *native_arcade_preview_level(size_t index)

@@ -37,6 +37,11 @@ typedef struct ArcadePlanarBody {
     int32_t velocity_y;
 } ArcadePlanarBody;
 
+typedef struct ArcadeVerticalBody {
+    int32_t position_z;
+    int32_t velocity_z;
+} ArcadeVerticalBody;
+
 typedef struct ArcadePlanarStep {
     int8_t trackball_x;
     int8_t trackball_y;
@@ -47,6 +52,7 @@ typedef struct ArcadePlanarStep {
     int16_t gradient_x;
     int16_t gradient_y;
     bool reverse_slope;
+    bool airborne;
 } ArcadePlanarStep;
 
 uint32_t arcade_physics_approx_norm(int32_t x, int32_t y);
@@ -74,5 +80,7 @@ void arcade_physics_planar_step(ArcadePlanarBody *body,
                                 const ArcadePlanarStep *step);
 
 int32_t arcade_physics_apply_gravity(int32_t velocity_z);
+
+void arcade_physics_vertical_air_step(ArcadeVerticalBody *body);
 
 #endif

@@ -62,7 +62,7 @@ static void test_live_mame_flat_trace(void)
 {
     ArcadePlanarBody body = {0x008c0000, 0x008c0000, 0, 0};
     const ArcadePlanarStep step = {
-        -2, -2, 0, 0, true, ARCADE_DRAG_DEFAULT, 0, 0, false,
+        -2, -2, 0, 0, true, ARCADE_DRAG_DEFAULT, 0, 0, false, false,
     };
 
     puts("live MAME flat-start trace");
@@ -88,6 +88,9 @@ static void test_live_mame_flat_trace(void)
 static void test_slope_and_gravity(void)
 {
     ArcadePlanarBody body = {0, 0, 0, 0};
+    ArcadePlanarBody airborne = {0, 0, 0x2000, -0x3000};
+    ArcadeVerticalBody vertical = {0x100000, -0x2000};
+    ArcadePlanarStep air_step = {0};
 
     puts("slope threshold and gravity");
     arcade_physics_apply_slope(&body, 11, -12, false);
@@ -100,6 +103,17 @@ static void test_slope_and_gravity(void)
           "gravity subtracts 0x6000 per arcade body");
     CHECK(arcade_physics_apply_gravity(-0x4f000) == -0x50000,
           "terminal fall speed clamps at -0x50000");
+    air_step.airborne = true;
+    arcade_physics_planar_step(&airborne, &air_step);
+    CHECK(airborne.position_x == 0x2000 &&
+              airborne.position_y == -0x3000 &&
+              airborne.velocity_x == 0x2000 &&
+              airborne.velocity_y == -0x3000,
+          "airborne planar motion integrates without ground drag");
+    arcade_physics_vertical_air_step(&vertical);
+    CHECK(vertical.position_z == 0x0fe000 &&
+              vertical.velocity_z == -0x8000,
+          "vertical air step integrates before exact arcade gravity");
 }
 
 static void test_loss_of_control_input(void)

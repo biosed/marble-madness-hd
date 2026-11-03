@@ -609,6 +609,103 @@ static void test_landing_threshold(void)
           game.dizzy_time);
 }
 
+static void test_arcade_vertical_adapter(void)
+{
+    NativeLevel arcade = test_level;
+    CourseSurface steps[2] = {
+        {-2, -2, 0, 2, 0, 0, 0, SURFACE_STONE, {80, 160, 240}},
+        {0, -2, 2, 2, -7.0f / 32.0f, 0, 0,
+         SURFACE_STONE, {80, 160, 240}},
+    };
+    NativeGame game;
+    float strength = 0;
+    uint64_t state_hash;
+
+    puts("30 Hz arcade vertical gameplay adapter");
+    arcade.name = "ARCADE VERTICAL TEST";
+    arcade.spawn = (Vec3){0, 0, 0.155f};
+    arcade.marble_radius = 0.155f;
+    arcade.arcade_physics_enabled = true;
+
+    native_game_init(&game, &arcade);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    CHECK(!drop_until_event(&game, 7.0f / 32.0f,
+                            GAME_EVENT_DIZZY, &strength),
+          "a seven-raw drop stays below the arcade stun threshold");
+
+    native_game_init(&game, &arcade);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    CHECK(drop_until_event(&game, 32.0f / 32.0f,
+                           GAME_EVENT_DIZZY, &strength),
+          "a 32-raw arcade drop emits the recoverable stun");
+    CHECK(!has_event(&game, GAME_EVENT_SHATTER, NULL) &&
+              game.dizzy_severity > 61.9f &&
+              game.dizzy_severity <= 62.0f,
+          "the 32-raw landing caps recoverable severity at 62");
+
+    native_game_init(&game, &arcade);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    CHECK(drop_until_event(&game, 43.0f / 32.0f,
+                           GAME_EVENT_SHATTER, &strength),
+          "a 43-raw arcade drop shatters instead of merely stunning");
+    CHECK(!has_event(&game, GAME_EVENT_DIZZY, NULL),
+          "arcade shatter supersedes the recoverable stun");
+
+    arcade.surfaces = steps;
+    arcade.surface_count = 2;
+    arcade.spawn = (Vec3){-0.04f, 0, 0.155f};
+    native_game_init(&game, &arcade);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    game.arcade_planar_body.velocity_x = 0x20000;
+    for (unsigned tick = 0; tick < 4; ++tick) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0});
+    }
+    CHECK(game.grounded && game.fall_time == 0 &&
+              fabsf(game.marble_position.z -
+                         (-7.0f / 32.0f + game.marble_radius)) < 0.00001f,
+          "a seven-raw support drop stays grounded and snaps to the deck "
+          "(x %.4f z %.4f grounded %d fall %.4f)",
+          game.marble_position.x, game.marble_position.z,
+          game.grounded, game.fall_time);
+
+    steps[1].z = -9.0f / 32.0f;
+    native_game_init(&game, &arcade);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    game.arcade_planar_body.velocity_x = 0x20000;
+    for (unsigned tick = 0; tick < 4; ++tick) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0});
+    }
+    CHECK(!game.grounded && game.fall_time > 0,
+          "a nine-raw support drop enters the arcade air state "
+          "(x %.4f z %.4f grounded %d fall %.4f)",
+          game.marble_position.x, game.marble_position.z,
+          game.grounded, game.fall_time);
+    state_hash = native_game_state_hash(&game);
+    ++game.arcade_vertical_body.velocity_z;
+    CHECK(native_game_state_hash(&game) != state_hash,
+          "deterministic state identity includes the arcade vertical body");
+
+    native_game_init(&game, &arcade);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    game.marble_position.z += 1.0f;
+    game.marble_velocity.z = 3.0f;
+    game.grounded = false;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0});
+    CHECK(game.arcade_vertical_airborne &&
+              game.arcade_vertical_body.velocity_z == 0x2d333 &&
+              game.marble_velocity.z > 2.9f,
+          "the arcade air body preserves upward departure velocity");
+}
+
 static void test_shatter_lifecycle(void)
 {
     NativeGame game;
@@ -2755,6 +2852,7 @@ int main(void)
     test_arcade_screen_controls();
     test_arcade_planar_adapter();
     test_landing_threshold();
+    test_arcade_vertical_adapter();
     test_shatter_lifecycle();
     test_marble_rolls_off_edges();
     test_ramp_flight_is_not_a_fall();

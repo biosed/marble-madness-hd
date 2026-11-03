@@ -168,7 +168,7 @@ typedef struct NativeLevel {
     const NativeCourseAsset *course;
     /* Optional per-level radius; non-finite/non-positive keeps legacy 0.72. */
     float marble_radius;
-    /* Opt in to the fixed-point 30 Hz arcade planar handling adapter. */
+    /* Opt in to the fixed-point 30 Hz arcade motion adapter. */
     bool arcade_physics_enabled;
     /* Keep a one-cell-lagged static course anchor for local respawn. */
     bool local_respawn_enabled;
@@ -241,6 +241,7 @@ typedef struct NativeGame {
     Vec3 marble_velocity;
     Vec3 marble_angular_velocity;
     ArcadePlanarBody arcade_planar_body;
+    ArcadeVerticalBody arcade_vertical_body;
     float arcade_body_time;
     int32_t arcade_trackball_x;
     int32_t arcade_trackball_y;
@@ -298,6 +299,7 @@ typedef struct NativeGame {
     NativeGameEvent events[NATIVE_GAME_MAX_EVENTS];
     size_t event_count;
     bool grounded;
+    bool arcade_vertical_airborne;
     bool player_captured;
     bool steelie_active;
     bool steelie_chasing;
