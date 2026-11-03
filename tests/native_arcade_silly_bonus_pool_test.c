@@ -83,6 +83,79 @@ static int16_t high_word(int32_t value)
     return (int16_t)((uint32_t)value >> 16);
 }
 
+/*
+ * Independent instruction-shaped oracle for ROM $13A98.  Keep this separate
+ * from the owner implementation: it models D0/D1/D2/D3 and the 32-bit ROL
+ * directly, including the zero-seed substitution and repeated subtraction.
+ */
+static uint16_t reference_bounded_rng(uint16_t initial, uint16_t bound,
+                                      uint16_t *next_state)
+{
+    uint16_t state = initial;
+    uint16_t shifted_bound = bound;
+    uint32_t d3 = UINT32_C(0xffff0000);
+    uint16_t value;
+    do {
+        uint8_t d2 = (uint8_t)((state >> 8) ^ (state & UINT16_C(0x00ff)));
+        if (d2 == 0) d2 = UINT8_C(0x40);
+        state = (uint16_t)((uint16_t)(state << 1) |
+                           (uint16_t)((d2 >> 6) & UINT8_C(1)));
+        d3 = (d3 << 1) | (d3 >> 31);
+        shifted_bound = (uint16_t)(shifted_bound >> 1);
+    } while (shifted_bound != 0);
+    *next_state = state;
+    if (bound == 0) return state;
+    value = (uint16_t)(state & (uint16_t)d3);
+    while (value >= bound) value = (uint16_t)(value - bound);
+    return value;
+}
+
+static void test_exhaustive_bounded_rng(void)
+{
+    static const uint16_t bounds[] = {32, 5, 2, 4};
+    static const uint64_t expected_hashes[] = {
+        UINT64_C(0xdcdb7fe32ec602c5), UINT64_C(0x6d5405f9bb6230a5),
+        UINT64_C(0x42b39836ae60df25), UINT64_C(0x5b4a403600be3c25),
+    };
+    size_t bound_index;
+
+    for (bound_index = 0; bound_index < sizeof(bounds) / sizeof(bounds[0]);
+         ++bound_index) {
+        uint64_t hash = UINT64_C(14695981039346656037);
+        uint32_t initial;
+        bool exact = true;
+        for (initial = 0; initial <= UINT16_MAX; ++initial) {
+            uint16_t expected_state;
+            uint16_t actual_state = (uint16_t)initial;
+            uint16_t expected = reference_bounded_rng(
+                (uint16_t)initial, bounds[bound_index], &expected_state);
+            uint16_t actual = native_arcade_silly_bonus_bounded_rng(
+                &actual_state, bounds[bound_index]);
+            if (actual_state != expected_state || actual != expected) {
+                exact = false;
+                break;
+            }
+            hash ^= actual_state;
+            hash *= UINT64_C(1099511628211);
+            hash ^= actual;
+            hash *= UINT64_C(1099511628211);
+        }
+        CHECK(exact, "bounded RNG matches the independent exhaustive vector");
+        CHECK(hash == expected_hashes[bound_index],
+              "bounded RNG exhaustive vector hash is pinned");
+    }
+    {
+        uint16_t state = UINT16_C(0x1234);
+        CHECK(native_arcade_silly_bonus_bounded_rng(&state, 32) == 19 &&
+                  state == UINT16_C(0x8d13),
+              "bounded RNG pins the nontrivial review witness");
+        state = 0;
+        CHECK(native_arcade_silly_bonus_bounded_rng(&state, 32) == 0 &&
+                  state == UINT16_C(0x0020),
+              "bounded RNG pins the zero-seed review witness");
+    }
+}
+
 static void set_player_position(Fixture *fixture, size_t player,
                                 int16_t x, int16_t y)
 {
@@ -154,6 +227,13 @@ static void test_source_pins_and_layout(void)
                       NATIVE_ARCADE_SILLY_BONUS_SCORE_TABLE_FIRST ==
                   34,
           "table spans are exact");
+    CHECK(NATIVE_ARCADE_SILLY_BONUS_BOUNDED_RNG_LAST -
+                  NATIVE_ARCADE_SILLY_BONUS_BOUNDED_RNG_FIRST ==
+              0x46 &&
+              strcmp(NATIVE_ARCADE_SILLY_BONUS_BOUNDED_RNG_SHA256,
+                     "29f9d02bf60a6d23417b71d35af9a3384dd603484b0ab0e7b44f08aa6e8a59ac") ==
+                  0,
+          "bounded RNG routine span and full hash are exact");
     CHECK(strcmp(NATIVE_ARCADE_SILLY_BONUS_MAIN68K_SHA256,
                  "847381b14a38d02170187ff21b63c0604915cd6416c694546d716a132b8c0684") == 0 &&
               strcmp(NATIVE_ARCADE_SILLY_BONUS_ANIMATION_SHA256,
@@ -577,6 +657,7 @@ static void test_body_animation_motion_projection_and_wrap(void)
 static void test_capacity_registry_and_sequence_fail_closed(void)
 {
     Fixture fixture;
+    Fixture fresh_retry;
     Fixture ordered_cleanup;
     Fixture before;
     NativeArcadeSillyBonusRequest band =
@@ -586,6 +667,8 @@ static void test_capacity_registry_and_sequence_fail_closed(void)
     NativeArcadeSillyBonusPlan plan;
     size_t index;
     fixture_init(&fixture, 1, 1, 35);
+    fixture_init(&fresh_retry, 1, 1, 35);
+    CHECK(enter(&fresh_retry, 0), "fresh RNG retry reference enters");
     for (index = 0; index < 23; ++index) {
         fixture.registry.entries[index].type = UINT8_C(0x80);
         fixture.registry.entries[index].slot = (uint8_t)index;
@@ -610,6 +693,8 @@ static void test_capacity_registry_and_sequence_fail_closed(void)
     CHECK(native_arcade_silly_bonus_registry_reseal(&fixture.registry) &&
               transact(&fixture, &band) && fixture.registry.count == 31,
           "exactly nine free shared slots retry successfully");
+    CHECK(memcmp(&fixture.pool, &fresh_retry.pool, sizeof(fixture.pool)) == 0,
+          "failed preflight consumes no RNG before the exact retry");
     ordered_cleanup = fixture;
     CHECK(leave(&ordered_cleanup) && ordered_cleanup.registry.count == 22,
           "cleanup removes all nine exact owner pairs from a full registry");
@@ -666,32 +751,33 @@ static void test_selected_rng_plans(void)
             aggregate *= UINT64_C(1099511628211);
         }
     }
-    CHECK(aggregate == UINT64_C(0x3384c1208300cd0f),
+    CHECK(aggregate == UINT64_C(0x48b3e60495b6e2a6),
           "selected exact placement/planner aggregate is pinned");
     {
         Fixture fixture;
-        Fixture before;
-        NativeArcadeSillyBonusPlan plan;
-        NativeArcadeSillyBonusRequest request =
-            request_for(NATIVE_ARCADE_SILLY_BONUS_ACTION_BAND);
+        uint64_t seed3 = UINT64_C(14695981039346656037);
+        size_t index;
         fixture_init(&fixture, 3, 1, 0);
-        request.old_band = 0x1c;
-        request.new_band = 0x1d;
-        before = fixture;
-        native_arcade_silly_bonus_plan_init(&plan);
-        CHECK(!native_arcade_silly_bonus_prepare(
-                  &plan, &fixture.pool, &fixture.registry, &fixture.players,
-                  &fixture.effects, &request, &fixture.result) &&
-                  memcmp(&fixture, &before, sizeof(fixture)) == 0 &&
-                  memcmp(&plan, &(NativeArcadeSillyBonusPlan){0},
-                         sizeof(plan)) == 0,
-              "unplaceable RNG cycle fails atomically instead of hanging");
+        CHECK(enter(&fixture, 0), "seed 3 places all nine records");
+        seed3 ^= fixture.pool.rng;
+        seed3 *= UINT64_C(1099511628211);
+        for (index = 0; index < 9; ++index) {
+            seed3 ^= (uint32_t)fixture.pool.records[index].x;
+            seed3 *= UINT64_C(1099511628211);
+            seed3 ^= (uint32_t)fixture.pool.records[index].y;
+            seed3 *= UINT64_C(1099511628211);
+            seed3 ^= fixture.pool.records[index].direction;
+            seed3 *= UINT64_C(1099511628211);
+        }
+        CHECK(seed3 == UINT64_C(0x73ba6834490dd2dd),
+              "seed 3 placement/planner aggregate is pinned");
     }
 }
 
 static void test_copy_stale_alias_tamper_retry_and_double_use(void)
 {
     Fixture fixture;
+    Fixture expected;
     Fixture before;
     NativeArcadeSillyBonusRequest request =
         request_for(NATIVE_ARCADE_SILLY_BONUS_ACTION_BAND);
@@ -702,6 +788,8 @@ static void test_copy_stale_alias_tamper_retry_and_double_use(void)
     request.old_band = 0x1c;
     request.new_band = 0x1d;
     fixture_init(&fixture, 88, 1, 0);
+    fixture_init(&expected, 88, 1, 0);
+    CHECK(enter(&expected, 0), "stale retry RNG reference enters");
     native_arcade_silly_bonus_plan_init(&plan);
     CHECK(native_arcade_silly_bonus_prepare(
               &plan, &fixture.pool, &fixture.registry, &fixture.players,
@@ -743,6 +831,8 @@ static void test_copy_stale_alias_tamper_retry_and_double_use(void)
               &plan, &fixture.pool, &fixture.registry, &fixture.players,
               &fixture.effects, &fixture.result),
           "restored exact sources retry with the original plan");
+    CHECK(memcmp(&fixture, &expected, sizeof(fixture)) == 0,
+          "retried plan publishes the exact prepared RNG consumption once");
     before = fixture;
     CHECK(!native_arcade_silly_bonus_commit(
               &plan, &fixture.pool, &fixture.registry, &fixture.players,
@@ -812,6 +902,7 @@ static void test_validation_and_non_silly_noop(void)
 
 int main(void)
 {
+    test_exhaustive_bounded_rng();
     test_source_pins_and_layout();
     test_startup_enter_layout_and_grid();
     test_band_boundaries_cleanup_and_retention();

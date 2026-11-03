@@ -1,6 +1,5 @@
 #include "native_arcade_silly_bonus_pool.h"
 
-#include <limits.h>
 #include <string.h>
 
 enum {
@@ -643,14 +642,38 @@ static int32_t arithmetic_shift_long_1(int32_t value)
     return -(((-value) + 1) / 2);
 }
 
-static uint16_t rng_value(uint16_t *seed, uint16_t bound)
+static uint16_t advance_rng(uint16_t seed)
 {
-    uint8_t mixed = (uint8_t)((*seed >> 8) ^ (*seed & UINT16_C(0x00ff)));
+    uint8_t mixed = (uint8_t)((seed >> 8) ^ (seed & UINT16_C(0x00ff)));
     uint16_t bit;
     if (mixed == 0) mixed = UINT8_C(0x40);
     bit = (mixed & UINT8_C(0x40)) != 0 ? UINT16_C(1) : UINT16_C(0);
-    *seed = (uint16_t)((uint16_t)(*seed << 1) | bit);
-    return (uint16_t)(*seed % bound);
+    return (uint16_t)((uint16_t)(seed << 1) | bit);
+}
+
+uint16_t native_arcade_silly_bonus_bounded_rng(uint16_t *rng_state,
+                                                uint16_t bound)
+{
+    uint16_t shifted_bound = bound;
+    uint16_t result_mask = 0;
+    uint16_t result;
+
+    /*
+     * $13A98 advances once for every right shift needed to clear the bound.
+     * Its ROL.L on an initial $FFFF0000 builds the low-word mask here.
+     * The zero-bound case still performs the loop once, then returns the
+     * advanced state without the mask/reduction pass.
+     */
+    do {
+        *rng_state = advance_rng(*rng_state);
+        result_mask = (uint16_t)((uint16_t)(result_mask << 1) | UINT16_C(1));
+        shifted_bound = (uint16_t)(shifted_bound >> 1);
+    } while (shifted_bound != 0);
+
+    if (bound == 0) return *rng_state;
+    result = (uint16_t)(*rng_state & result_mask);
+    while (result >= bound) result = (uint16_t)(result - bound);
+    return result;
 }
 
 static bool position_forbidden(const NativeArcadeSillyBonusPool *pool,
@@ -753,14 +776,19 @@ static void random_plan(NativeArcadeSillyBonusPool *pool, size_t subject)
 {
     NativeArcadeSillyBonusRecord *record = &pool->records[subject];
     if (record->type == TYPE_7) {
-        uint8_t delta = (uint8_t)rng_value(&pool->rng, 5);
+        uint8_t delta =
+            (uint8_t)native_arcade_silly_bonus_bounded_rng(&pool->rng, 5);
         record->direction =
             (uint8_t)((record->direction + delta - 2U) & UINT8_C(15));
     } else {
         uint8_t axis = record->velocity_x == 0 ? UINT8_C(0) : UINT8_C(4);
         record->direction =
-            (uint8_t)(axis + (uint8_t)(rng_value(&pool->rng, 2) * 8U));
-        if (rng_value(&pool->rng, 4) == 0 && record->type == TYPE_9) {
+            (uint8_t)(axis +
+                      (uint8_t)(native_arcade_silly_bonus_bounded_rng(
+                                    &pool->rng, 2) *
+                                8U));
+        if (native_arcade_silly_bonus_bounded_rng(&pool->rng, 4) == 0 &&
+            record->type == TYPE_9) {
             record->direction = DIRECTION_STATIONARY;
             record->velocity_x = 0;
             record->velocity_y = 0;
@@ -962,17 +990,14 @@ static bool enter_pool(NativeArcadeSillyBonusPool *pool,
     }
     for (index = 0; index < NATIVE_ARCADE_SILLY_BONUS_RECORDS; ++index) {
         NativeArcadeSillyBonusRecord *record = &pool->records[index];
-        uint8_t seen_rng[UINT16_MAX / CHAR_BIT + 1U] = {0};
         record->type = expected_type(index);
         record->active = 1;
         record->state = STATE_0;
         do {
-            uint16_t before = pool->rng;
-            uint16_t x = rng_value(&pool->rng, 32);
-            uint16_t y = rng_value(&pool->rng, 32);
-            uint8_t mask = (uint8_t)(UINT8_C(1) << (before % CHAR_BIT));
-            if ((seen_rng[before / CHAR_BIT] & mask) != 0) return false;
-            seen_rng[before / CHAR_BIT] |= mask;
+            uint16_t x =
+                native_arcade_silly_bonus_bounded_rng(&pool->rng, 32);
+            uint16_t y =
+                native_arcade_silly_bonus_bounded_rng(&pool->rng, 32);
             record->x = (int32_t)((uint32_t)(UINT16_C(0x02ca) + x * 4U)
                                   << 16);
             record->y = (int32_t)((uint32_t)(UINT16_C(0x02d2) + y * 4U)

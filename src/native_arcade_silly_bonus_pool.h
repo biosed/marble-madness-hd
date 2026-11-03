@@ -22,6 +22,8 @@
     "f1bec96323cd4891d73b798d8ceb8940a9c68843cac167e2261fa658e13cbe1a"
 #define NATIVE_ARCADE_SILLY_BONUS_SCORE_TABLE_SHA256 \
     "20cbcd2df526fa56b383923d1b4e670fc6c244209459f3af1448d5c4ed0253b6"
+#define NATIVE_ARCADE_SILLY_BONUS_BOUNDED_RNG_SHA256 \
+    "29f9d02bf60a6d23417b71d35af9a3384dd603484b0ab0e7b44f08aa6e8a59ac"
 
 #define NATIVE_ARCADE_SILLY_BONUS_INIT_SHA256 \
     "8cb4e78e3d9fd7d85c23219897af817f735f33a8a1d37c29577b29b097b28e75"
@@ -64,6 +66,9 @@ enum {
     NATIVE_ARCADE_SILLY_BONUS_ANIMATION_BYTES = 360,
     NATIVE_ARCADE_SILLY_BONUS_SCORE_TABLE_FIRST = 0x23cd4,
     NATIVE_ARCADE_SILLY_BONUS_SCORE_TABLE_LAST = 0x23cf6,
+
+    NATIVE_ARCADE_SILLY_BONUS_BOUNDED_RNG_FIRST = 0x13a98,
+    NATIVE_ARCADE_SILLY_BONUS_BOUNDED_RNG_LAST = 0x13ade,
 
     NATIVE_ARCADE_SILLY_BONUS_INIT_FIRST = 0x18ffa,
     NATIVE_ARCADE_SILLY_BONUS_INIT_LAST = 0x190ee,
@@ -223,6 +228,11 @@ typedef union NativeArcadeSillyBonusPlan {
 
 void native_arcade_silly_bonus_pool_init(
     NativeArcadeSillyBonusPool *pool, uint16_t rng_seed);
+
+/* Exact 16-bit state and bounded result of the shared $13A98 routine. */
+uint16_t native_arcade_silly_bonus_bounded_rng(
+    uint16_t *rng_state, uint16_t bound);
+
 bool native_arcade_silly_bonus_pool_reseal(
     NativeArcadeSillyBonusPool *pool);
 bool native_arcade_silly_bonus_pool_valid(
