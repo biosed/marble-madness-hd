@@ -354,6 +354,7 @@ bool native_arcade_stream_prepare(
 {
     bool real_progress;
     bool positive;
+    int8_t candidate_direction;
     int16_t progress = 0;
     int16_t old_axis;
     uint16_t old_phase;
@@ -400,8 +401,7 @@ bool native_arcade_stream_prepare(
     if (progress < STREAM_LOW_DEAD ||
         (plan->next.active && plan->next.direction == 1)) {
         positive = true;
-        plan->next.direction = 1;
-        plan->next.active = true;
+        candidate_direction = 1;
         if (progress < STREAM_LOW_OUTER) {
             plan->next.speed = 4;
         } else if (progress < STREAM_LOW_INNER) {
@@ -412,8 +412,7 @@ bool native_arcade_stream_prepare(
     } else if (progress > STREAM_HIGH_DEAD ||
                (plan->next.active && plan->next.direction == -1)) {
         positive = false;
-        plan->next.direction = -1;
-        plan->next.active = true;
+        candidate_direction = -1;
         if (progress > STREAM_HIGH_OUTER) {
             plan->next.speed = 4;
         } else if (progress > STREAM_HIGH_INNER) {
@@ -426,6 +425,9 @@ bool native_arcade_stream_prepare(
     }
 
     plan->movement_attempted = true;
+    if (plan->next.speed == 0) {
+        return true;
+    }
     old_axis = plan->next.axis;
     old_phase = plan->next.phase;
     if (positive) {
@@ -449,6 +451,8 @@ bool native_arcade_stream_prepare(
         plan->bound_rejected = true;
     } else {
         plan->movement_accepted = true;
+        plan->next.direction = candidate_direction;
+        plan->next.active = true;
         plan->phase_boundary_crossed =
             (old_phase >> 3) != (phase_candidate >> 3);
         if (plan->phase_boundary_crossed) {

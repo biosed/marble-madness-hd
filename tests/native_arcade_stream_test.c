@@ -251,19 +251,19 @@ static void test_positive_thresholds(void)
     CHECK(!plan.next.active, "progress 89 stops after accepted motion");
 
     controller.active = false;
-    controller.direction = 0;
+    controller.direction = -1;
     controller.speed = 0;
     plan = plan_for_progress(controller, &spec, 56);
-    CHECK(plan.movement_attempted && plan.movement_accepted &&
-              plan.next.active && plan.next.direction == 1 &&
+    CHECK(plan.movement_attempted && !plan.movement_accepted &&
+              !plan.next.active && plan.next.direction == -1 &&
               plan.next.speed == 0 && plan.next.axis == 0 &&
               plan.next.phase == 0,
-          "inactive progress 56 enters positive with an accepted zero step");
+          "inactive progress 56 attempts zero change without storing direction");
     plan = plan_for_progress(controller, &spec, 71);
-    CHECK(plan.movement_attempted && plan.movement_accepted &&
-              plan.next.active && plan.next.direction == 1 &&
+    CHECK(plan.movement_attempted && !plan.movement_accepted &&
+              !plan.next.active && plan.next.direction == -1 &&
               plan.next.speed == 0 && plan.next.axis == 0,
-          "inactive progress 71 retains zero speed exactly");
+          "inactive progress 71 retains zero speed and prior direction");
     plan = plan_for_progress(controller, &spec, 72);
     CHECK(!plan.movement_attempted,
           "inactive controller does not enter at exact low dead band");
@@ -300,19 +300,19 @@ static void test_negative_thresholds(void)
     CHECK(!plan.next.active, "progress 151 stops after accepted motion");
 
     controller.active = false;
-    controller.direction = 0;
+    controller.direction = 1;
     controller.speed = 0;
     plan = plan_for_progress(controller, &spec, 169);
-    CHECK(plan.movement_attempted && plan.movement_accepted &&
-              plan.next.active && plan.next.direction == -1 &&
+    CHECK(plan.movement_attempted && !plan.movement_accepted &&
+              !plan.next.active && plan.next.direction == 1 &&
               plan.next.speed == 0 && plan.next.axis == 0 &&
               plan.next.phase == 0,
-          "inactive progress 169 enters negative with an accepted zero step");
+          "inactive progress 169 attempts zero change without storing direction");
     plan = plan_for_progress(controller, &spec, 184);
-    CHECK(plan.movement_attempted && plan.movement_accepted &&
-              plan.next.active && plan.next.direction == -1 &&
+    CHECK(plan.movement_attempted && !plan.movement_accepted &&
+              !plan.next.active && plan.next.direction == 1 &&
               plan.next.speed == 0 && plan.next.axis == 0,
-          "inactive progress 184 retains zero speed exactly");
+          "inactive progress 184 retains zero speed and prior direction");
     plan = plan_for_progress(controller, &spec, 168);
     CHECK(!plan.movement_attempted,
           "inactive controller does not enter at exact high dead band");
@@ -515,6 +515,21 @@ static void test_inclusive_bounds_and_signed_sectors(void)
     plan = plan_for_progress(controller, &spec, 168);
     CHECK(plan.bound_rejected && plan.next.axis == 10 && !plan.next.active,
           "lower overflow rolls back and clears active");
+
+    controller = controller_at(&spec, 14);
+    controller.direction = -1;
+    plan = plan_for_progress(controller, &spec, 23);
+    CHECK(plan.bound_rejected && !plan.next.active &&
+              plan.next.direction == -1 && plan.next.axis == 14 &&
+              plan.next.phase == 0,
+          "inactive positive rejection preserves contrary prior direction");
+    controller = controller_at(&spec, 10);
+    controller.direction = 1;
+    plan = plan_for_progress(controller, &spec, 217);
+    CHECK(plan.bound_rejected && !plan.next.active &&
+              plan.next.direction == 1 && plan.next.axis == 10 &&
+              plan.next.phase == 0,
+          "inactive negative rejection preserves contrary prior direction");
 
     CHECK(native_arcade_stream_sector(-1, 0) == -1,
           "delta -1 floors to signed sector -1");
