@@ -613,6 +613,39 @@ static void verify_level(size_t index, const char *slug)
     assert(level->goal_radius == course_q(course, goal->radius_q));
 }
 
+/* Exact support bypasses generic contact, so keep visible roll pinned here. */
+static void verify_practice_marble_rolls(void)
+{
+    const NativeLevel *level =
+        native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_PRACTICE);
+    NativeControls hold = {1.0f, 0.0f, 0};
+    NativeControls idle = {0.0f, 0.0f, 0};
+    static NativeGame game;
+    Quaternion start;
+    float axis_speed;
+    int i;
+
+    native_game_init(&game, level);
+    native_game_start(&game);
+    while (game.countdown_time > 0) {
+        native_game_update_controls(&game, 1.0f / 120.0f, idle);
+    }
+    start = game.marble_orientation;
+    for (i = 0; i < 60; ++i) {
+        native_game_update_controls(&game, 1.0f / 120.0f, hold);
+    }
+    assert(game.grounded);
+    axis_speed = hypotf(game.marble_velocity.x, game.marble_velocity.y) /
+                 game.marble_radius;
+    assert(axis_speed > 1.0f);
+    assert(fabsf(hypotf(game.marble_angular_velocity.x,
+                        game.marble_angular_velocity.y) - axis_speed) <
+           axis_speed * 0.25f);
+    assert(fabsf(game.marble_orientation.w - start.w) > 0.01f);
+    /* Rolling toward +x turns about +y. */
+    assert(game.marble_angular_velocity.y * game.marble_velocity.x > 0);
+}
+
 int main(void)
 {
     verify_level(NATIVE_ARCADE_PREVIEW_PRACTICE, "practice");
@@ -620,6 +653,7 @@ int main(void)
     verify_practice_bar_collisions();
     verify_practice_arcade_bar_boxes();
     verify_practice_terrain_risers();
+    verify_practice_marble_rolls();
     assert(native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_COUNT) == NULL);
     assert(native_arcade_preview_slug(NATIVE_ARCADE_PREVIEW_COUNT) == NULL);
     assert(native_arcade_preview_known_gaps(NATIVE_ARCADE_PREVIEW_COUNT) == NULL);

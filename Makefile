@@ -54,7 +54,8 @@ ARCADE_PREVIEW_LEVEL_TEST_OBJECTS := $(BUILD)/levels_arcade_preview_test.o \
 	$(BUILD)/levels_arcade_preview.o \
 	$(BUILD)/native_course_arcade_preview_practice.o \
 	$(BUILD)/native_course_arcade_preview_beginner.o \
-	$(BUILD)/native_course.o
+	$(BUILD)/native_game.o $(BUILD)/native_course_dynamic.o \
+	$(BUILD)/arcade_physics.o $(BUILD)/native_course.o
 BEGINNER_STEP_RULE_TEST_OBJECTS := $(BUILD)/beginner_step_rule_test.o \
 	$(BUILD)/levels_arcade_preview.o \
 	$(BUILD)/native_course_arcade_preview_practice.o \

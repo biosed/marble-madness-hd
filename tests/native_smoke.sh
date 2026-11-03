@@ -102,7 +102,7 @@ for preview in practice beginner; do
     case $preview in
         practice)
             printf '%s\n' "$finish" | grep -q ' steps=1596 '
-            printf '%s\n' "$finish" | grep -q 'state_hash=6944207513e49f46'
+            printf '%s\n' "$finish" | grep -q 'state_hash=bbe175fce40a89f1'
             ;;
         beginner)
             printf '%s\n' "$finish" | grep -q ' steps=2358 '

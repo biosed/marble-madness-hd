@@ -2433,6 +2433,33 @@ static void stop_arcade_finish_script(NativeGame *game)
     game->marble_angular_velocity = (Vec3){0, 0, 0};
 }
 
+/* The exact arcade course skips the generic surface contact, which is the only
+ * other place spin is set. Presentation only: position and velocity never read
+ * it. Spin follows the planar speed on the ground and is kept in the air. */
+static void update_exact_course_rolling(NativeGame *game, float dt)
+{
+    const float rolling_rate = 12.0f;
+    Vec3 rolling_target;
+    float rolling_blend;
+
+    if (game->level == NULL || game->level->course == NULL ||
+        !game->level->arcade_physics_enabled ||
+        !native_course_arcade_support_available(game->level->course) ||
+        !game->grounded || game->marble_radius <= 0) {
+        return;
+    }
+    rolling_target = (Vec3){
+        -game->marble_velocity.y / game->marble_radius,
+        game->marble_velocity.x / game->marble_radius,
+        0,
+    };
+    rolling_blend = 1.0f - expf(-rolling_rate * dt);
+    game->marble_angular_velocity = vec3_add(
+        game->marble_angular_velocity,
+        vec3_scale(vec3_sub(rolling_target, game->marble_angular_velocity),
+                   rolling_blend));
+}
+
 static void update_playing(NativeGame *game, float dt, float input_x,
                            float input_y)
 {
@@ -3198,6 +3225,7 @@ void native_game_update_controls(NativeGame *game, float dt,
             update_playing(game, dt, 0, 0);
         }
     }
+    update_exact_course_rolling(game, dt);
     game->marble_orientation = quaternion_integrate(
         game->marble_orientation, game->marble_angular_velocity, dt);
     game->camera_x += (game->marble_position.x - game->camera_x) * fminf(1.0f, dt * 3.5f);
