@@ -872,4 +872,3 @@ int main(void)
     puts("native arcade later region/respawn table tests passed");
     return 0;
 }
-

@@ -337,4 +337,3 @@ bool native_arcade_later_respawn_is_canonical(
            table->identity == canonical->identity &&
            memcmp(table->bytes, canonical->bytes, table->byte_count) == 0;
 }
-
