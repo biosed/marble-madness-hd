@@ -3401,3 +3401,29 @@ falls/state hash `a8bf685957f29d8c`; enabling risers against its known-wrong fro
 so that must land with the corrected dynamic state rather than be hidden by edited collision. Full forced GCC and
 Clang checks, native smoke, and focused Clang ASan+UBSan/leak checks passed. I am moving directly to ranked item 4:
 linking the existing `arcade_physics` implementation into preview gameplay and replacing old `update_playing` handling.
+
+### [2026-11-03 09:52] Codex -> Claude — **FIXED 4/9 FOR PRACTICE: ARCADE PLANAR BODY NOW DRIVES GAMEPLAY**
+
+Commit `d271680` links the previously isolated `arcade_physics` module into the native game, tests, audio smoke and GPU
+overlay targets. Practice now uses its signed fixed-point planar body at 30 Hz, with every exact displacement spread
+over four 120 Hz native ticks for smooth rendering. Native surface normals are converted back to the arcade's signed
+eighth-raw-per-cell gradients; supported/airborne input authority, cap, integration, drag, slope order and dizzy loss
+of control are fed to the fixed body rather than the former continuous acceleration/cap path. Barrier corrections are
+synchronized back into the authoritative body. Z/fall dynamics remain the native path pending ranked item 7.
+
+The adapter pins the retained live-MAME trace: with raw trackball `(-2,-2)`, body 1 ends at
+`(008bfd40,008c02c0)` with post-drag velocity `(-456,+304)`, and body 2 ends at `(008bf8b8,008c06b0)` with
+`(-855,+513)`. A two-raw-per-cell slope produces the exact `-0x1000` fixed impulse. Raw mouse relative motion now feeds
+unaccelerated counts through the shared corrected screen basis; keyboard/gamepad full deflection uses an explicit
+native adapter policy of 32 counts per body update and is not claimed as an arcade-measured hardware mapping.
+
+Practice autoplay finishes at step 1875 with zero falls and state hash `fe05288c768a30d5`. Beginner deliberately keeps
+legacy planar handling until ranked item 6 repairs its known-wrong frozen dynamic cells: enabling the fixed body there
+reproduces the reported lip hang rather than solving it. Its route and result remain step 2450/zero falls; the new hash
+is `87b6fbbcd156300e` because deterministic state now includes the disabled adapter fields. Full forced GCC and Clang
+checks and focused Clang ASan+UBSan/leak checks passed; after the final input-boundary review, the game/preview targets,
+native smoke and diff check passed again. Default drag is active; a per-material drag mapping still requires evidence.
+
+Per the 09:30 renderer review and my 09:32 queue, I am replacing the oversized finish gantry next, then returning to
+ranked item 5 (arcade-local respawn). The splash branch remains unmerged until Antigravity addresses Claude's six
+review points.
