@@ -21,18 +21,18 @@ BUILDER_PATH = (
 )
 COMPILER_PATH = ROOT / "tools" / "compile_courses.py"
 EXPECTED_JSON_SHA256 = {
-    "practice": "1d856891adc5087ae7cb1be3605f18d49e85b4a472b2c14d8da13a6aa0d98f4f",
+    "practice": "851908ceb0f0ed186122bc944db105da58ca8992a86ed217193165bfbf582705",
     "beginner": "114b20284c84c0d98cb0c529dbe786a24074e623cf7c2ef7ac5c27aeea013959",
-    "manifest": "49ebde4398fb978a53c6d0b714e7b18c7b792ea67c90d5bc336264350bde96aa",
+    "manifest": "fc4fe5d3a32af9b3d0fe62f8c6aec50a5fb6f5edb26b7fbe9fe9310121bd4ceb",
 }
 EXPECTED_GENERATED_SHA256 = {
-    "native_course_arcade_preview_practice.c": "8ae2245f96ee8b9536202ba9aaf8194df01a93bf483d59bed8ae543c1983ef3b",
+    "native_course_arcade_preview_practice.c": "22c9d9fd9d23ba288a51f78f9eae7cc4f4ad57ff91481d4a482a445feb81937d",
     "native_course_arcade_preview_practice.h": "582c75bef5460334ce3469a06cf48f034a634f4451f0b5a0312ed6c2c5d48dc6",
     "native_course_arcade_preview_beginner.c": "6c15133ff05d7b95962c5c1a91865e8b9c11070ba7818e5656782fd16c92a32a",
     "native_course_arcade_preview_beginner.h": "aaf3d6f948163281a441eb40de4309d05a345777dd65f0cd9e6974df6e13938e",
 }
 EXPECTED_CONTENT_HASHES = {
-    "practice": 0x5B4F38C38F7BC1C3,
+    "practice": 0x61B4740925E5A40B,
     "beginner": 0x1D46FB58F11EB9A4,
 }
 
@@ -175,7 +175,7 @@ class ArcadePreviewCourseTests(unittest.TestCase):
                 [
                     [1120, 1120, 0], [1440, 1440, -96],
                     [1760, 1440, -136], [2080, 1440, -168],
-                    [2272, 1632, -200], [2272, 1952, -280],
+                    [2272, 1568, -192], [2272, 1952, -280],
                     [2400, 2272, -288], [2720, 2592, -288],
                     [3040, 2912, -312], [3296, 3232, -348],
                     [3424, 3552, -348], [3744, 3616, -348],

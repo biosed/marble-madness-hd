@@ -1379,71 +1379,51 @@ static bool point_inside_exclusive(float value, float minimum, float maximum)
     return value > minimum && value < maximum;
 }
 
-static bool resolve_arcade_wall_box(
+enum {
+    ARCADE_WALL_AXIS_X = 1u << 0,
+    ARCADE_WALL_AXIS_Y = 1u << 1,
+};
+
+static unsigned arcade_wall_box_axes(
     const NativeCourseWall *wall, const NativeCourseWallCollisionBox *box,
-    const NativeCourseVec3 *previous_position, NativeCourseVec3 *position,
-    NativeCourseVec3 *velocity)
+    const NativeCourseVec3 *attempted_position,
+    const NativeCourseVec3 *velocity)
 {
     float min_x = native_course_q_to_float(box->min_x_q);
     float min_y = native_course_q_to_float(box->min_y_q);
     float max_x = native_course_q_to_float(box->max_x_q);
     float max_y = native_course_q_to_float(box->max_y_q);
-    bool current_inside_x = point_inside_exclusive(position->x, min_x, max_x);
-    bool current_inside_y = point_inside_exclusive(position->y, min_y, max_y);
-    bool previous_inside_x;
-    bool previous_inside_y;
-    bool crossed_x;
-    bool crossed_y;
+    float cap_width = native_course_q_to_float(
+        NATIVE_COURSE_V1_CELL_SIZE_Q);
+    bool current_inside_x = point_inside_exclusive(
+        attempted_position->x, min_x, max_x);
+    bool current_inside_y = point_inside_exclusive(
+        attempted_position->y, min_y, max_y);
     bool primary_x;
-    bool two_sided;
+    unsigned axes;
 
-    if (!current_inside_x || !current_inside_y) return false;
-    previous_inside_x = point_inside_exclusive(
-        previous_position->x, min_x, max_x);
-    previous_inside_y = point_inside_exclusive(
-        previous_position->y, min_y, max_y);
-    crossed_x = !previous_inside_x;
-    crossed_y = !previous_inside_y;
-    if (!crossed_x && !crossed_y) return false;
-
+    if (!current_inside_x || !current_inside_y) return 0;
     primary_x = wall->x0_q == wall->x1_q;
-    two_sided = (wall->flags & NATIVE_COURSE_WALL_TWO_SIDED) != 0;
-    if (!two_sided) {
-        bool primary_crossed = primary_x ? crossed_x : crossed_y;
-        if (primary_crossed) {
-            int normal_sign;
-            float previous_primary;
-            float box_minimum;
-            float box_maximum;
-            bool entered_from_front;
-            if (primary_x) {
-                normal_sign = wall->y1_q > wall->y0_q ? 1 : -1;
-                previous_primary = previous_position->x;
-                box_minimum = min_x;
-                box_maximum = max_x;
-            } else {
-                normal_sign = wall->x1_q > wall->x0_q ? -1 : 1;
-                previous_primary = previous_position->y;
-                box_minimum = min_y;
-                box_maximum = max_y;
-            }
-            if (wall->winding != 0) normal_sign = -normal_sign;
-            entered_from_front = normal_sign < 0
-                                     ? previous_primary <= box_minimum
-                                     : previous_primary >= box_maximum;
-            if (!entered_from_front) return false;
-        }
-    }
 
-    if (crossed_x) {
-        position->x = previous_position->x;
-        velocity->x = -velocity->x;
+    /*
+     * Decoded arcade handlers always raise the authored normal-axis flag.
+     * They additionally raise the tangent flag only in the first or last
+     * one-raw-cell cap and only while moving outward through that cap.  Wall
+     * winding and TWO_SIDED do not participate in this exact-box path.
+     */
+    axes = primary_x ? ARCADE_WALL_AXIS_X : ARCADE_WALL_AXIS_Y;
+    if (primary_x) {
+        if ((attempted_position->y < min_y + cap_width && velocity->y < 0.0f) ||
+            (attempted_position->y > max_y - cap_width && velocity->y > 0.0f)) {
+            axes |= ARCADE_WALL_AXIS_Y;
+        }
+    } else if ((attempted_position->x < min_x + cap_width &&
+                velocity->x < 0.0f) ||
+               (attempted_position->x > max_x - cap_width &&
+                velocity->x > 0.0f)) {
+        axes |= ARCADE_WALL_AXIS_X;
     }
-    if (crossed_y) {
-        position->y = previous_position->y;
-        velocity->y = -velocity->y;
-    }
-    return true;
+    return axes;
 }
 
 static bool resolve_sphere_walls_response(const NativeCourseAsset *asset,
@@ -1455,6 +1435,8 @@ static bool resolve_sphere_walls_response(const NativeCourseAsset *asset,
                                           bool ignore_z)
 {
     bool collided = false;
+    NativeCourseVec3 attempted_position;
+    unsigned arcade_axis_mask = 0;
     size_t i;
     if (asset == NULL || position == NULL || velocity == NULL ||
         !isfinite(position->x) || !isfinite(position->y) ||
@@ -1463,6 +1445,7 @@ static bool resolve_sphere_walls_response(const NativeCourseAsset *asset,
         !isfinite(radius) || radius <= 0.0f) {
         return false;
     }
+    attempted_position = *position;
     for (i = 0; i < asset->wall_count; ++i) {
         const NativeCourseWall *wall = &asset->walls[i];
         const NativeCourseWallCollisionBox *box =
@@ -1482,10 +1465,8 @@ static bool resolve_sphere_walls_response(const NativeCourseAsset *asset,
         bool two_sided;
         if ((wall->flags & NATIVE_COURSE_WALL_COLLIDABLE) == 0) continue;
         if (box != NULL) {
-            if (resolve_arcade_wall_box(wall, box, previous_position,
-                                        position, velocity)) {
-                collided = true;
-            }
+            arcade_axis_mask |= arcade_wall_box_axes(
+                wall, box, &attempted_position, velocity);
             continue;
         }
         x0 = native_course_q_to_float(wall->x0_q);
@@ -1580,6 +1561,16 @@ static bool resolve_sphere_walls_response(const NativeCourseAsset *asset,
             velocity->y -= ny * impulse;
             velocity->z -= nz * impulse;
         }
+        collided = true;
+    }
+    if ((arcade_axis_mask & ARCADE_WALL_AXIS_X) != 0) {
+        position->x = previous_position->x;
+        velocity->x = -velocity->x;
+        collided = true;
+    }
+    if ((arcade_axis_mask & ARCADE_WALL_AXIS_Y) != 0) {
+        position->y = previous_position->y;
+        velocity->y = -velocity->y;
         collided = true;
     }
     return collided;

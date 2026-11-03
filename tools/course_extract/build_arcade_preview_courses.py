@@ -171,7 +171,7 @@ BEGINNER_ROUTE_CELL_SECTIONS = (
 # straight start-to-goal segment crossed bar 4. These supported cell centres
 # keep the test controller on the reviewed terrain without weakening a bar.
 PRACTICE_ROUTE_CELLS = (
-    (17, 17), (22, 22), (27, 22), (32, 22), (35, 25), (35, 30),
+    (17, 17), (22, 22), (27, 22), (32, 22), (35, 24), (35, 30),
     (37, 35), (42, 40), (47, 45), (51, 50), (53, 55), (58, 56),
     (61, 61), (64, 65), (69, 65), (74, 65), (75, 65),
 )

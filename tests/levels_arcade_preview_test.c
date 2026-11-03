@@ -108,8 +108,6 @@ static void verify_practice_arcade_bar_boxes(void)
         const NativeCourseWall *wall = &course->walls[index];
         const NativeCourseWallCollisionBox *box = &boxes[index];
         bool primary_x = wall->x0_q == wall->x1_q;
-        bool two_sided =
-            (wall->flags & NATIVE_COURSE_WALL_TWO_SIDED) != 0;
         float min_primary = course_q(
             course, primary_x ? box->min_x_q : box->min_y_q);
         float max_primary = course_q(
@@ -118,51 +116,50 @@ static void verify_practice_arcade_bar_boxes(void)
             course,
             primary_x ? (box->min_y_q + box->max_y_q) / 2
                       : (box->min_x_q + box->max_x_q) / 2);
-        NativeCourseVec3 previous = primary_x
-            ? (NativeCourseVec3){two_sided ? max_primary + 0.02f
-                                           : min_primary - 0.02f,
-                                 tangent, 100.0f}
-            : (NativeCourseVec3){tangent,
-                                 two_sided ? max_primary + 0.02f
-                                           : min_primary - 0.02f,
-                                 100.0f};
-        NativeCourseVec3 position = primary_x
-            ? (NativeCourseVec3){two_sided ? max_primary - 0.01f
-                                           : min_primary + 0.01f,
-                                 tangent, 100.0f}
-            : (NativeCourseVec3){tangent,
-                                 two_sided ? max_primary - 0.01f
-                                           : min_primary + 0.01f,
-                                 100.0f};
-        NativeCourseVec3 velocity = primary_x
-            ? (NativeCourseVec3){two_sided ? -1.0f : 1.0f, 0.25f, 0.5f}
-            : (NativeCourseVec3){0.25f, two_sided ? -1.0f : 1.0f, 0.5f};
         assert(box->min_x_q == expected[index][0]);
         assert(box->min_y_q == expected[index][1]);
         assert(box->max_x_q == expected[index][2]);
         assert(box->max_y_q == expected[index][3]);
-        assert(native_course_resolve_arcade_sphere_barriers_with_overlay(
-            course, NULL, &previous, &position, &velocity,
-            level->marble_radius));
-        if (primary_x) {
-            assert(position.x == previous.x);
-            assert((two_sided && velocity.x > 0.99f) ||
-                   (!two_sided && velocity.x < -0.99f));
-            assert(fabsf(velocity.y - 0.25f) < 0.00001f);
-        } else {
-            assert(position.y == previous.y);
-            assert((two_sided && velocity.y > 0.99f) ||
-                   (!two_sided && velocity.y < -0.99f));
-            assert(fabsf(velocity.x - 0.25f) < 0.00001f);
+        for (int side = 0; side < 2; ++side) {
+            float previous_primary = side == 0 ? min_primary - 0.02f
+                                               : max_primary + 0.02f;
+            float attempted_primary = side == 0 ? min_primary + 0.01f
+                                                : max_primary - 0.01f;
+            float primary_velocity = side == 0 ? 1.0f : -1.0f;
+            NativeCourseVec3 previous = primary_x
+                ? (NativeCourseVec3){previous_primary, tangent, 100.0f}
+                : (NativeCourseVec3){tangent, previous_primary, 100.0f};
+            NativeCourseVec3 position = primary_x
+                ? (NativeCourseVec3){attempted_primary, tangent, 100.0f}
+                : (NativeCourseVec3){tangent, attempted_primary, 100.0f};
+            NativeCourseVec3 velocity = primary_x
+                ? (NativeCourseVec3){primary_velocity, 0.25f, 0.5f}
+                : (NativeCourseVec3){0.25f, primary_velocity, 0.5f};
+            assert(native_course_resolve_arcade_sphere_barriers_with_overlay(
+                course, NULL, &previous, &position, &velocity,
+                level->marble_radius));
+            if (primary_x) {
+                assert(position.x == previous.x);
+                assert(side == 0 ? velocity.x < -0.99f
+                                 : velocity.x > 0.99f);
+                assert(fabsf(velocity.y - 0.25f) < 0.00001f);
+            } else {
+                assert(position.y == previous.y);
+                assert(side == 0 ? velocity.y < -0.99f
+                                 : velocity.y > 0.99f);
+                assert(fabsf(velocity.x - 0.25f) < 0.00001f);
+            }
+            assert(fabsf(velocity.z - 0.5f) < 0.00001f);
         }
-        assert(fabsf(velocity.z - 0.5f) < 0.00001f);
     }
 
     {
         const NativeCourseWallCollisionBox *box = &boxes[8];
         float min_x = course_q(course, box->min_x_q);
         float max_x = course_q(course, box->max_x_q);
+        float min_y = course_q(course, box->min_y_q);
         float max_y = course_q(course, box->max_y_q);
+        float cap_width = course_q(course, NATIVE_COURSE_V1_CELL_SIZE_Q);
         NativeCourseVec3 previous = {min_x - 0.02f, max_y - 0.03f, 100.0f};
         NativeCourseVec3 position = {min_x + 0.01f, max_y - 0.03f, 100.0f};
         NativeCourseVec3 velocity = {1.0f, 0.0f, 0.0f};
@@ -179,7 +176,9 @@ static void verify_practice_arcade_bar_boxes(void)
         assert(native_course_resolve_arcade_sphere_barriers_with_overlay(
             course, NULL, &previous, &position, &velocity,
             level->marble_radius));
-        assert(position.y == previous.y && velocity.y > 0.99f);
+        assert(position.x == previous.x);
+        assert(position.y == max_y - 0.01f);
+        assert(velocity.x < -0.24f && velocity.y < -0.99f);
 
         previous = (NativeCourseVec3){min_x - 0.02f, max_y + 0.02f, 100.0f};
         position = (NativeCourseVec3){min_x + 0.01f, max_y - 0.01f, 100.0f};
@@ -187,12 +186,12 @@ static void verify_practice_arcade_bar_boxes(void)
         assert(native_course_resolve_arcade_sphere_barriers_with_overlay(
             course, NULL, &previous, &position, &velocity,
             level->marble_radius));
-        assert(position.x == previous.x && position.y == previous.y);
-        assert(velocity.x < -0.99f && velocity.y > 0.99f);
+        assert(position.x == previous.x);
+        assert(position.y == max_y - 0.01f);
+        assert(velocity.x < -0.99f && velocity.y < -0.99f);
 
         previous = (NativeCourseVec3){min_x - 0.02f,
-                                      (course_q(course, box->min_y_q) +
-                                       max_y) * 0.5f,
+                                      (min_y + max_y) * 0.5f,
                                       100.0f};
         position = previous;
         position.x = min_x;
@@ -204,9 +203,120 @@ static void verify_practice_arcade_bar_boxes(void)
         previous.x = max_x + 0.02f;
         position.x = max_x - 0.01f;
         velocity.x = -1.0f;
+        assert(native_course_resolve_arcade_sphere_barriers_with_overlay(
+            course, NULL, &previous, &position, &velocity,
+            level->marble_radius));
+        assert(position.x == previous.x && velocity.x > 0.99f);
+
+        previous = (NativeCourseVec3){51.978f * 0.25f,
+                                      48.426f * 0.25f, 100.0f};
+        position = (NativeCourseVec3){52.010f * 0.25f,
+                                      48.447f * 0.25f, 100.0f};
+        velocity = (NativeCourseVec3){1.0f, 1.0f, 0.0f};
+        assert(native_course_resolve_arcade_sphere_barriers_with_overlay(
+            course, NULL, &previous, &position, &velocity,
+            level->marble_radius));
+        assert(position.x == previous.x && position.y == previous.y);
+        assert(velocity.x < -0.99f && velocity.y < -0.99f);
+
+        position = (NativeCourseVec3){52.010f * 0.25f,
+                                      48.447f * 0.25f, 100.0f};
+        velocity = (NativeCourseVec3){1.0f, -1.0f, 0.0f};
+        assert(native_course_resolve_arcade_sphere_barriers_with_overlay(
+            course, NULL, &previous, &position, &velocity,
+            level->marble_radius));
+        assert(position.x == previous.x);
+        assert(position.y == 48.447f * 0.25f);
+        assert(velocity.x < -0.99f && velocity.y < -0.99f);
+
+        previous = (NativeCourseVec3){min_x - 0.02f,
+                                      max_y - cap_width - 0.01f, 100.0f};
+        position = (NativeCourseVec3){min_x + 0.01f,
+                                      max_y - cap_width, 100.0f};
+        velocity = (NativeCourseVec3){1.0f, 1.0f, 0.0f};
+        assert(native_course_resolve_arcade_sphere_barriers_with_overlay(
+            course, NULL, &previous, &position, &velocity,
+            level->marble_radius));
+        assert(position.x == previous.x && position.y == max_y - cap_width);
+        assert(velocity.x < -0.99f && velocity.y > 0.99f);
+
+        previous.y = min_y + cap_width + 0.01f;
+        position = (NativeCourseVec3){min_x + 0.01f,
+                                      min_y + cap_width, 100.0f};
+        velocity = (NativeCourseVec3){1.0f, -1.0f, 0.0f};
+        assert(native_course_resolve_arcade_sphere_barriers_with_overlay(
+            course, NULL, &previous, &position, &velocity,
+            level->marble_radius));
+        assert(position.x == previous.x && position.y == min_y + cap_width);
+        assert(velocity.x < -0.99f && velocity.y < -0.99f);
+
+        previous = position;
+        position.y = max_y;
+        velocity = (NativeCourseVec3){1.0f, 1.0f, 0.0f};
         assert(!native_course_resolve_arcade_sphere_barriers_with_overlay(
             course, NULL, &previous, &position, &velocity,
             level->marble_radius));
+    }
+
+    {
+        NativeCourseVec3 previous = {
+            25.570f * 0.25f, 34.680f * 0.25f, 100.0f,
+        };
+        NativeCourseVec3 position = {
+            25.490f * 0.25f, 34.680f * 0.25f, 100.0f,
+        };
+        NativeCourseVec3 velocity = {-1.0f, 0.0f, 0.5f};
+        assert(native_course_resolve_arcade_sphere_barriers_with_overlay(
+            course, NULL, &previous, &position, &velocity,
+            level->marble_radius));
+        assert(position.x == previous.x && velocity.x > 0.99f);
+        assert(position.y == 34.680f * 0.25f && velocity.y == 0.0f);
+        assert(velocity.z == 0.5f);
+    }
+
+    {
+        NativeCourseVec3 previous = {
+            24.014f * 0.25f, 23.980f * 0.25f, 100.0f,
+        };
+        NativeCourseVec3 position = {
+            24.162f * 0.25f, 24.120f * 0.25f, 100.0f,
+        };
+        NativeCourseVec3 velocity = {1.0f, 1.0f, 0.5f};
+        assert(native_course_resolve_arcade_sphere_barriers_with_overlay(
+            course, NULL, &previous, &position, &velocity,
+            level->marble_radius));
+        assert(position.x == previous.x && position.y == previous.y);
+        assert(velocity.x < -0.99f && velocity.y < -0.99f);
+        assert(velocity.z == 0.5f);
+
+        {
+            NativeCourseWall reversed_walls[10];
+            NativeCourseWallCollisionBox reversed_boxes[10];
+            NativeCourseExtension reversed_extension = *course->extension;
+            NativeCourseAsset reversed_course = *course;
+            NativeCourseWall wall_swap;
+            NativeCourseWallCollisionBox box_swap;
+            memcpy(reversed_walls, course->walls, sizeof(reversed_walls));
+            memcpy(reversed_boxes, boxes, sizeof(reversed_boxes));
+            wall_swap = reversed_walls[4];
+            reversed_walls[4] = reversed_walls[5];
+            reversed_walls[5] = wall_swap;
+            box_swap = reversed_boxes[4];
+            reversed_boxes[4] = reversed_boxes[5];
+            reversed_boxes[5] = box_swap;
+            reversed_extension.wall_collision_boxes = reversed_boxes;
+            reversed_course.walls = reversed_walls;
+            reversed_course.extension = &reversed_extension;
+            position = (NativeCourseVec3){
+                24.162f * 0.25f, 24.120f * 0.25f, 100.0f,
+            };
+            velocity = (NativeCourseVec3){1.0f, 1.0f, 0.5f};
+            assert(native_course_resolve_arcade_sphere_barriers_with_overlay(
+                &reversed_course, NULL, &previous, &position, &velocity,
+                level->marble_radius));
+            assert(position.x == previous.x && position.y == previous.y);
+            assert(velocity.x < -0.99f && velocity.y < -0.99f);
+        }
     }
 }
 
