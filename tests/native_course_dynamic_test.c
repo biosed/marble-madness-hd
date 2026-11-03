@@ -159,7 +159,8 @@ static void test_practice(void)
           memcmp(runtime.words,p0,sizeof(p0))==0,"setup drains P0");
     CHECK(memcmp(runtime.previous_words,p0,sizeof(p0))==0 &&
               runtime.previous_generation==runtime.generation &&
-              runtime.previous_geometry_epoch==runtime.geometry_epoch,
+              runtime.previous_geometry_epoch==runtime.geometry_epoch &&
+              runtime.geometry_epoch==0,
           "setup P0 starts with coherent motion snapshots");
     input.player_position_valid[1]=true;
     input.player_x[1]=17; input.player_y[1]=17;
@@ -179,6 +180,8 @@ static void test_practice(void)
     for(int i=0;i<7 && runtime.owners[0].active;++i) body(&runtime);
     CHECK(!runtime.owners[0].active && runtime.owners[0].applied_state==0,
           "final P0 freezes after deletion");
+    CHECK(runtime.generation>0 && runtime.geometry_epoch==0,
+          "publications with no corner bindings never advance geometry epoch");
 
     native_course_dynamic_power_on(&runtime);
     CHECK(native_course_dynamic_setup(&runtime,&asset,&practice_sidecar,
@@ -388,13 +391,13 @@ static void test_overlay(void)
 }
 
 WORDS(e0,10); WORDS(e1,10); WORDS(e2,11);
-WORDS(e3,12); WORDS(e4,99); WORDS(e5,13);
+WORDS(e3,12); WORDS(e4,99); WORDS(e5,98); WORDS(e6,13);
 static const NativeCourseDynamicStatePatch epoch_states[] = {
     {e0_span,1},{e1_span,1},{e2_span,1},
-    {e3_span,1},{e4_span,1},{e5_span,1},
+    {e3_span,1},{e4_span,1},{e5_span,1},{e6_span,1},
 };
 static const NativeCourseDynamicStep epoch_steps[] = {
-    {.op=NATIVE_COURSE_DYNAMIC_ANIMATE,.first_state=0,.last_state=5,
+    {.op=NATIVE_COURSE_DYNAMIC_ANIMATE,.first_state=0,.last_state=6,
      .rate_bodies=1},
     {.op=NATIVE_COURSE_DYNAMIC_DELETE},
 };
@@ -490,6 +493,12 @@ static void test_geometry_epoch(void)
           "resolved-to-unresolved transition advances geometry epoch");
     body(&a);
     current=native_course_dynamic_overlay_current(&a);
+    CHECK(a.words[0]==98 && a.geometry_epoch==setup_epoch+2 &&
+              current.lookup(current.context,7,0,0,&delta)==
+                  NATIVE_COURSE_CORNER_UNRESOLVED,
+          "unresolved-to-unresolved publication preserves geometry epoch");
+    body(&a);
+    current=native_course_dynamic_overlay_current(&a);
     CHECK(a.words[0]==13 && a.geometry_epoch==setup_epoch+3 &&
               current.lookup(current.context,7,0,0,&delta)==
                   NATIVE_COURSE_CORNER_VALUE && delta==-100,
@@ -501,7 +510,7 @@ static void test_geometry_epoch(void)
               native_course_dynamic_setup(&b,&asset,&distinct,
                                           (NativeCourseDynamicInput){0}),
           "deterministic epoch replay setup");
-    for(int i=0;i<6;++i) body(&b);
+    for(int i=0;i<7;++i) body(&b);
     CHECK(native_course_dynamic_state_hash(&a)==
               native_course_dynamic_state_hash(&b),
           "geometry epochs participate deterministically in state replay hash");

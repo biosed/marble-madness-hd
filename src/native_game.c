@@ -939,16 +939,20 @@ bool native_game_advance_level(NativeGame *game, const NativeLevel *next_level)
     float carried_time;
     uint16_t dynamic_words[NATIVE_COURSE_DYNAMIC_WORD_COUNT];
     uint64_t dynamic_generation;
+    uint64_t dynamic_geometry_epoch;
     if (game->mode != GAME_FINISHED || next_level == NULL) return false;
     carried_time = game->time_remaining;
     memcpy(dynamic_words, game->course_dynamic.words, sizeof(dynamic_words));
     dynamic_generation = game->course_dynamic.generation;
+    dynamic_geometry_epoch = game->course_dynamic.geometry_epoch;
     native_game_init(game, next_level);
     memcpy(game->course_dynamic.words, dynamic_words, sizeof(dynamic_words));
     memcpy(game->course_dynamic.previous_words, dynamic_words,
            sizeof(dynamic_words));
     game->course_dynamic.generation = dynamic_generation;
     game->course_dynamic.previous_generation = dynamic_generation;
+    game->course_dynamic.geometry_epoch = dynamic_geometry_epoch;
+    game->course_dynamic.previous_geometry_epoch = dynamic_geometry_epoch;
     native_game_start_with_carry(game, carried_time);
     return true;
 }

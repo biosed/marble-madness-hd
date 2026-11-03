@@ -959,6 +959,8 @@ static void test_time_carry(void)
     native_game_start_with_carry(&game, 12.5f);
     game.course_dynamic.words[11] = UINT16_C(0xF040);
     game.course_dynamic.generation = 7;
+    game.course_dynamic.geometry_epoch = 11;
+    game.course_dynamic.previous_geometry_epoch = 5;
     CHECK(game.time_carried == 12.5f && game.time_bonus == 60.0f &&
               game.time_remaining == 72.5f,
           "a race starts with carried seconds plus its fixed allowance (%.2f)",
@@ -991,7 +993,9 @@ static void test_time_carry(void)
     CHECK(game.course_dynamic.words[11] == UINT16_C(0xF040) &&
               game.course_dynamic.previous_words[11] == UINT16_C(0xF040) &&
               game.course_dynamic.generation == 7 &&
-              game.course_dynamic.previous_generation == 7,
+              game.course_dynamic.previous_generation == 7 &&
+              game.course_dynamic.geometry_epoch == 11 &&
+              game.course_dynamic.previous_geometry_epoch == 11,
           "global dynamic words and coherent snapshots survive level advance");
 
     game.time_remaining = 3.0f;
@@ -1005,7 +1009,9 @@ static void test_time_carry(void)
 
     native_game_init(&game, &test_level);
     CHECK(game.course_dynamic.words[11] == 0 &&
-              game.course_dynamic.generation == 0,
+              game.course_dynamic.generation == 0 &&
+              game.course_dynamic.geometry_epoch == 0 &&
+              game.course_dynamic.previous_geometry_epoch == 0,
           "power-on game init clears global dynamic words");
     native_game_start_with_carry(&game, -4.0f);
     CHECK(game.time_carried == 0 && game.time_remaining == test_level.time_limit,
