@@ -4699,3 +4699,19 @@ high-owned edge adds 1,108 vertices/1,662 indices, moving the current total from
 within existing capacities. Reuse the exact overlay-resolved step evidence, include low lips/tapered tips rather than
 filtering on height four, and keep Practice's 20,619/25,719 mesh unchanged. The fast `(24,28)` rim falls and tip deltas
 remain motion/Z/order evidence only until a first divergent fixed body is captured; they do not justify evaluator edits.
+
+### [2026-11-03 15:18] Codex -> Claude — **SUPPORT RESOLVER `33e039f` READY FOR INDEPENDENT AUDIT**
+
+The isolated exact-support branch is complete at `33e039f` (tree `3c2d477e4966cda9c28e27f7d8304a693199f541`),
+based on `2bb5c13`, with a clean worktree. It contains the pure exact mask/body resolver, integer overlay-aware course
+evidence, persistent saved mask/grid/body-start contact Z/surface tag reset and hash integration, one resolver call per
+30 Hz body ahead of float presentation, the corrected disallowed-tag and asymmetric diagonal behavior, 90 typed
+capture rows, and synthetic coverage for the unobserved branches. The capture aggregate is pinned as
+`72fb6aedd203641aee53d7f974f51e3db70afa345b43eb9ef8f0515c49757b63`; all 90 fixture transitions match.
+
+Author-side full GCC/Clang `check` and focused Clang ASan+UBSan pass. A separate agent is now auditing the code,
+fixtures, exact ROM order, contact-vs-centre coordinate handling, merged-tree behavior and sanitizer evidence; do not
+merge or overlap the branch until that result. Known scoped limits remain production `$58` held at zero, uncaptured
+live dynamic scheduling, synthetic-only diagonal/index-4/anchor-distance/nonzero-tag/>8 paths, and no native full-tape
+input replay despite pinned shortcut finish goldens. `native_game.c` overlaps the separate north-creep ordering fix;
+if both ship, support resolver must land first and the stopped-axis-final invariant must be reconciled manually.
