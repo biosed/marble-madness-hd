@@ -109,6 +109,23 @@ sentinel and separate render masks once these gates close, but it cannot
 truthfully encode unresolved corner values today. Therefore the manifest
 records compiler output as blocked and the runtime remains unwired.
 
+For ROM-free integration tests, the reviewed Practice terrain can be expanded
+into an explicit 101x101 review fixture at a caller-selected temporary/build
+path:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 \
+  tools/course_extract/build_practice_review_fixture.py \
+  --out build/review/practice.review-fixture.json
+```
+
+The wrapper pins the stage, native-map and dynamic-review hashes, preserves all
+3,440 physical cells and 6,761 reserved void IDs, and carries the 48 dynamic
+native corner targets. Its embedded `marble-course` candidate deliberately has
+no route or goal. The production compiler is expected to reject it at that
+gate; the fixture is not assigned to a `NativeLevel` and is never written into
+the production course directory.
+
 The older files under `~/marblemadness-reference/candidate_json` are comparison
 evidence only, never geometry inputs: they bake runtime words, drop parts of
 the full physical domain, and include metadata that has not met the production
