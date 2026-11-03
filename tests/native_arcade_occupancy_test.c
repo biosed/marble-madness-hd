@@ -381,6 +381,20 @@ static void test_all_presence_masks_and_adapters(void)
         }
 
         expected_count = expected_dense(
+            &snapshot, NATIVE_ARCADE_OCCUPANCY_MOVER_PLAYER, 1, expected_x);
+        count = SIZE_MAX;
+        CHECK(native_arcade_occupancy_dispatch_view(
+                  &snapshot, NATIVE_ARCADE_OCCUPANCY_MOVER_PLAYER, 1,
+                  dispatch, COUNT(dispatch), &count),
+              "mask %02x P1 dispatch", mask);
+        CHECK(count == expected_count, "mask %02x P1 count %zu/%zu", mask,
+              count, expected_count);
+        for (flat = 0; flat < count; ++flat) {
+            CHECK(dispatch[flat].x_word == expected_x[flat],
+                  "mask %02x P1 order %zu", mask, flat);
+        }
+
+        expected_count = expected_dense(
             &snapshot, NATIVE_ARCADE_OCCUPANCY_MOVER_STEELIE, 0, expected_x);
         count = SIZE_MAX;
         CHECK(native_arcade_occupancy_dispatch_view(
@@ -392,6 +406,20 @@ static void test_all_presence_masks_and_adapters(void)
         for (flat = 0; flat < count; ++flat) {
             CHECK(dispatch[flat].x_word == expected_x[flat],
                   "mask %02x B0 order %zu", mask, flat);
+        }
+
+        expected_count = expected_dense(
+            &snapshot, NATIVE_ARCADE_OCCUPANCY_MOVER_STEELIE, 1, expected_x);
+        count = SIZE_MAX;
+        CHECK(native_arcade_occupancy_dispatch_view(
+                  &snapshot, NATIVE_ARCADE_OCCUPANCY_MOVER_STEELIE, 1,
+                  dispatch, COUNT(dispatch), &count),
+              "mask %02x B1 dispatch", mask);
+        CHECK(count == expected_count, "mask %02x B1 count %zu/%zu", mask,
+              count, expected_count);
+        for (flat = 0; flat < count; ++flat) {
+            CHECK(dispatch[flat].x_word == expected_x[flat],
+                  "mask %02x B1 order %zu", mask, flat);
         }
     }
 }
@@ -433,12 +461,27 @@ static void test_capacity_and_failure_atomicity(void)
               output[6].x_word == 17,
           "P0 excluded in fixed order");
     CHECK(native_arcade_occupancy_dispatch_view(
+              &snapshot, NATIVE_ARCADE_OCCUPANCY_MOVER_PLAYER, 1,
+              output, 7, &count) && count == 7,
+          "P1 capacity seven accepted");
+    CHECK(output[0].x_word == 10 && output[1].x_word == 12 &&
+              output[6].x_word == 17,
+          "P1 excluded exactly once at capacity seven");
+    CHECK(native_arcade_occupancy_dispatch_view(
               &snapshot, NATIVE_ARCADE_OCCUPANCY_MOVER_STEELIE, 0,
               output, 7, &count) && count == 7,
           "Steelie view accepted");
     CHECK(output[0].x_word == 10 && output[1].x_word == 11 &&
               output[2].x_word == 13,
           "B0 excluded exactly once");
+    CHECK(native_arcade_occupancy_dispatch_view(
+              &snapshot, NATIVE_ARCADE_OCCUPANCY_MOVER_STEELIE, 1,
+              output, 7, &count) && count == 7,
+          "B1 capacity seven accepted");
+    CHECK(output[0].x_word == 10 && output[1].x_word == 11 &&
+              output[2].x_word == 12 && output[3].x_word == 14 &&
+              output[6].x_word == 17,
+          "B1 excluded exactly once at capacity seven");
 
     memcpy(before, output, sizeof(output));
     count = 77;
