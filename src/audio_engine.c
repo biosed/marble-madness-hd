@@ -2,6 +2,8 @@
 
 #include "audio_arcade_scores.h"
 
+#define ARCADE_PITCH_ONLY 0xFFFFu
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -102,6 +104,7 @@ typedef struct ScoreVoice {
     float off_time;
     float gains[AE_BED_CHANNELS];
     int midi;
+    int bend;
     bool keyed;
 } ScoreVoice;
 
@@ -214,7 +217,7 @@ struct AeEngine {
     ScoreVoice cue_voice[SCORE_CHANNELS];
     const ArcadeSong *cue;
     bool cue_active, cue_loops, song_held;
-    float cue_gain;
+    float cue_gain, drop_time;
     double cue_time;
     int cue_next;
     float score_sine[SCORE_SINE_SIZE];
@@ -561,20 +564,6 @@ static void trigger_bumper(AeEngine *e, const AeEvent *ev)
     voice_start(v, 0.55f * (0.45f + 0.55f * s), 0.42f, ev->position, 18, 9000.0f, 0.2f);
 }
 
-static void trigger_fall(AeEngine *e, const AeEvent *ev)
-{
-    Voice *v = voice_alloc(e);
-    AeVec3 below = ev->position;
-    below.up -= 14.0f;
-    resonator_set(&v->modes[0], 120.0f, 1.0f, 1.0f);
-    resonator_set(&v->modes[1], 210.0f, 0.8f, 0.6f);
-    v->mode_count = 2;
-    v->sub_frequency = 60.0f;
-    v->sub_end_frequency = 28.0f;
-    v->sub_env = 1.0f;
-    v->sub_decay = expf(-1.0f / (0.50f * (float)AE_RATE));
-    voice_start(v, 0.7f, 0.9f, below, 48, 900.0f, 0.0f);
-}
 
 static void start_cue(AeEngine *e, const ArcadeSong *cue, bool loops, float gain)
 {
@@ -665,7 +654,8 @@ void ae_trigger(AeEngine *e, const AeEvent *ev)
         /* The arcade plays nothing here, and it is the benchmark. */
         break;
     case AE_EVENT_FALL:
-        trigger_fall(e, ev);
+        /* In the arcade a drop off the course ends in its crash sound (0x3D). */
+        trigger_shatter(e);
         break;
     case AE_EVENT_FINISH:
         trigger_finish(e);
@@ -1204,7 +1194,7 @@ static bool render_score_voice(AeEngine *e, ScoreVoice *v, float lift)
     static const float dt2[4] = {1.0f, 1.41f, 1.57f, 1.73f};
     const ArcadePatch *p = v->patch;
     const float block_dt = (float)BLOCK / (float)AE_RATE;
-    const float pitch = 440.0f * powf(2.0f, ((float)v->midi + lift - 69.0f) / 12.0f);
+    const float pitch = 440.0f * powf(2.0f, ((float)v->midi + (float)v->bend / 64.0f + lift - 69.0f) / 12.0f);
     const int connection = p->connection & 7;
     const int feedback = (p->connection >> 3) & 7;
     const float feedback_scale = feedback ? 8.0f * powf(2.0f, (float)feedback - 10.0f) : 0;
@@ -1316,8 +1306,14 @@ static void advance_song(AeEngine *e, double rate)
         const ArcadeNote *note = &song->notes[e->song_next++];
         ScoreVoice *v = &e->score_voice[note->channel];
         int o;
+        if (note->patch == ARCADE_PITCH_ONLY) {
+            v->midi = note->midi;
+            v->bend = note->bend;
+            continue;
+        }
         v->patch = &song->patches[note->patch];
         v->midi = note->midi;
+        v->bend = note->bend;
         v->keyed = true;
         v->off_time = note->time + note->duration;
         for (o = 0; o < SCORE_OPERATORS; ++o) v->op[o].stage = OP_ATTACK;
@@ -1354,10 +1350,23 @@ static void advance_song(AeEngine *e, double rate)
 
 static void render_dizzy_cue(AeEngine *e)
 {
-    const ArcadeSong *cue = e->cue;
-    const float gain = e->cue_gain;
+    const ArcadeSong *cue;
+    float gain;
     float pan[AE_BED_CHANNELS];
     int c, n, ch;
+    /* A real drop whistles from when the marble leaves the ground until it lands. */
+    if (e->has_params && e->params.playing && e->params.beat && !e->params.grounded) {
+        e->drop_time += (float)BLOCK / (float)AE_RATE;
+        if (e->drop_time > 0.12f && e->drop_time - (float)BLOCK / (float)AE_RATE <= 0.12f &&
+            !e->song_held && !(e->cue_active && e->cue != &arcade_fall_cue)) {
+            start_cue(e, &arcade_fall_cue, false, 0.22f);
+        }
+    } else {
+        e->drop_time = 0;
+        if (e->cue == &arcade_fall_cue) e->cue_active = false;
+    }
+    cue = e->cue;
+    gain = e->cue_gain;
     if (cue == NULL) return;
     if (e->cue_active) {
         e->cue_time += (double)BLOCK / (double)AE_RATE;
@@ -1388,8 +1397,14 @@ static void render_dizzy_cue(AeEngine *e)
         const ArcadeNote *note = &cue->notes[e->cue_next++];
         ScoreVoice *v = &e->cue_voice[note->channel];
         int o;
+        if (note->patch == ARCADE_PITCH_ONLY) {
+            v->midi = note->midi;
+            v->bend = note->bend;
+            continue;
+        }
         v->patch = &cue->patches[note->patch];
         v->midi = note->midi;
+        v->bend = note->bend;
         v->keyed = true;
         v->off_time = note->time + note->duration;
         for (o = 0; o < SCORE_OPERATORS; ++o) v->op[o].stage = OP_ATTACK;

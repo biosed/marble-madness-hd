@@ -12,11 +12,14 @@ import sys
 
 SONGS = [("PRACTICE", 8), ("BEGINNER", 10), ("INTERMEDIATE", 12),
          ("AERIAL", 14), ("SILLY", 20), ("ULTIMATE", 24)]
+PITCH_ONLY = 0xFFFF
 SEMITONE = [0, 1, 2, 2, 3, 4, 5, 5, 6, 7, 8, 8, 9, 10, 11, 11]
 SECONDS = 240
 ENDINGS = [9, 11, 13, 18, 23, 25]  # Game table at 0x1EF92, by race.
 ENDING_AT = 6.0
 FINISH_TO_ENDING = 100.0 / 60.0
+# Frames after 0x45 at which 0x34 was sent on a real fall, as seconds.
+FALL_REPEATS = [22 / 60, 34 / 60, 42 / 60, 48 / 60, 54 / 60, 58 / 60, 62 / 60]
 ENDING_MAX = 8.0  # Aerial and Silly run on; the arcade moves to its tally.
 MAX_SECONDS = 150
 
@@ -36,7 +39,15 @@ def parse(text):
         if a == 0x14:
             continue
         if a != 8:
+            changed = r[a] != v
             r[a] = v
+            # Pitch moves inside a held note carry slides and vibrato.
+            if changed and t >= 1 and 0x28 <= a <= 0x37 and active[a & 7] is not None:
+                ch = a & 7
+                kc = r[0x28 + ch]
+                notes.append({"t": t - 1, "ch": ch, "dur": 0.0, "patch": PITCH_ONLY,
+                              "midi": 12 * (((kc >> 4) & 7) + 1) + 1 + SEMITONE[kc & 15],
+                              "bend": r[0x30 + ch] >> 2})
             continue
         ch = v & 7
         if active[ch] is not None:
@@ -49,6 +60,7 @@ def parse(text):
                      ops(0xA0), ops(0xC0), ops(0xE0))
             note = {"t": t - 1, "ch": ch, "dur": 0.0,
                     "midi": 12 * (((kc >> 4) & 7) + 1) + 1 + SEMITONE[kc & 15],
+                    "bend": r[0x30 + ch] >> 2,
                     "patch": patches.setdefault(patch, len(patches))}
             notes.append(note)
             active[ch] = note
@@ -57,12 +69,13 @@ def parse(text):
 
 def find_loop(notes):
     """Smallest exact repeat of (channel, pitch), so a song can loop seamlessly."""
-    s = [(n["ch"], n["midi"]) for n in notes]
+    keyed = [n for n in notes if n["patch"] != PITCH_ONLY]
+    s = [(n["ch"], n["midi"]) for n in keyed]
     size = len(s)
     for start in range(0, min(size // 3, 300)):
         for period in range(32, (size - start) // 2):
             if s[start:size - period] == s[start + period:]:
-                return start, period
+                return keyed[start]["t"], keyed[start + period]["t"] - keyed[start]["t"]
     return None
 
 
@@ -72,7 +85,7 @@ def main():
              "#ifndef MARBLE_AUDIO_ARCADE_SCORES_H",
              "#define MARBLE_AUDIO_ARCADE_SCORES_H", "",
              "#include <stdint.h>", "",
-             "typedef struct ArcadeNote { float time, duration; uint8_t channel, midi; uint16_t patch; } ArcadeNote;",
+             "typedef struct ArcadeNote { float time, duration; uint8_t channel, midi, bend; uint16_t patch; } ArcadeNote;",
              "typedef struct ArcadePatch { uint8_t connection; uint8_t dt_mul[4], tl[4], ks_ar[4], d1r[4], dt2_d2r[4], d1l_rr[4]; } ArcadePatch;",
              "typedef struct ArcadeSong { const ArcadeNote *notes; const ArcadePatch *patches; int note_count; float length; int bass_channel; int pulse_channel; float mean_pitch[8]; } ArcadeSong;",
              ""]
@@ -83,10 +96,8 @@ def main():
         notes, patches = parse(text)
         loop = find_loop(notes)
         if loop:
-            start, period = loop
-            base = notes[start]["t"]
-            length = notes[start + period]["t"] - base
-            notes = notes[start:start + period]
+            base, length = loop
+            notes = [n for n in notes if base <= n["t"] < base + length]
         else:
             base = notes[0]["t"]
             notes = [n for n in notes if n["t"] - base < MAX_SECONDS]
@@ -94,6 +105,8 @@ def main():
         counts = [0] * 8
         sums = [0] * 8
         for n in notes:
+            if n["patch"] == PITCH_ONLY:
+                continue
             counts[n["ch"]] += 1
             sums[n["ch"]] += n["midi"]
         means = [sums[c] / counts[c] if counts[c] else 0 for c in range(8)]
@@ -102,7 +115,7 @@ def main():
         pulse = max(used, key=lambda c: counts[c])
         lines.append(f"static const ArcadeNote arcade_notes_{name.lower()}[] = {{")
         for n in notes:
-            lines.append(f"    {{{n['t'] - base:.4f}f, {max(n['dur'], 0.02):.4f}f, {n['ch']}, {n['midi']}, {n['patch']}}},")
+            lines.append(f"    {{{n['t'] - base:.4f}f, {max(n['dur'], 0.02):.4f}f, {n['ch']}, {n['midi']}, {n['bend']}, {n['patch']}}},")
         lines.append("};")
         lines.append(f"static const ArcadePatch arcade_patches_{name.lower()}[] = {{")
         for p in patches:
@@ -117,7 +130,7 @@ def main():
     def cue_lines(name, notes, patches):
         lines.append(f"static const ArcadeNote arcade_notes_{name}[] = {{")
         for n in notes:
-            lines.append(f"    {{{n['t']:.4f}f, {max(n['dur'], 0.02):.4f}f, {n['ch']}, {n['midi']}, {n['patch']}}},")
+            lines.append(f"    {{{n['t']:.4f}f, {max(n['dur'], 0.02):.4f}f, {n['ch']}, {n['midi']}, {n['bend']}, {n['patch']}}},")
         lines.append("};")
         lines.append(f"static const ArcadePatch arcade_patches_{name}[] = {{")
         for p in patches:
@@ -131,10 +144,8 @@ def main():
     notes, patches = parse(text)
     loop = find_loop(notes)
     if loop:
-        start, period = loop
-        base = notes[start]["t"]
-        length = notes[start + period]["t"] - base
-        notes = notes[start:start + period]
+        base, length = loop
+        notes = [n for n in notes if base <= n["t"] < base + length]
     else:
         base = notes[0]["t"]
         notes = [n for n in notes if n["t"] - base < 24]
@@ -159,13 +170,26 @@ def main():
         text = subprocess.run([harness, rom, str(command), "10", "1"],
                               capture_output=True, text=True, check=True).stdout
         notes, patches = parse(text)
-        base = notes[0]["t"]
-        return [dict(n, t=n["t"] - base) for n in notes], patches
+        base = next(n["t"] for n in notes if n["patch"] != PITCH_ONLY)
+        return [dict(n, t=n["t"] - base) for n in notes if n["t"] >= base], patches
 
     def merged(first, first_patches, second, second_patches, offset):
         shift = len(first_patches)
-        notes = list(first) + [dict(n, t=n["t"] + offset, patch=n["patch"] + shift) for n in second]
+        notes = list(first) + [dict(n, t=n["t"] + offset,
+                                    patch=n["patch"] if n["patch"] == PITCH_ONLY else n["patch"] + shift)
+                               for n in second]
         return sorted(notes, key=lambda n: n["t"]), list(first_patches) + list(second_patches)
+
+    # The drop as played in a real run: 0x45 on leaving the ground, then 0x34 repeating.
+    fall, fall_patches = alone(69)
+    fall = [n for n in fall if n["t"] < FALL_REPEATS[0]]
+    whistle, whistle_patches = alone(52)
+    for i, at in enumerate(FALL_REPEATS):
+        until = FALL_REPEATS[i + 1] - at if i + 1 < len(FALL_REPEATS) else 1.0
+        fall, fall_patches = merged(fall, fall_patches,
+                                    [n for n in whistle if n["t"] < until], whistle_patches, at)
+    cue_lines("fall", fall, fall_patches)
+    fall_length = max(n["t"] + n["dur"] for n in fall) + 0.2
 
     shatter, shatter_patches = alone(61)
     cue_lines("shatter", shatter, shatter_patches)
@@ -187,6 +211,7 @@ def main():
             print(f"{name} {kind}: {len(notes)} notes, {length:.1f}s")
     lines += ["static const ArcadeSong arcade_songs[6] = {", *table, "};",
               f"static const ArcadeSong arcade_dizzy_cue = {{arcade_notes_dizzy, arcade_patches_dizzy, (int)(sizeof(arcade_notes_dizzy) / sizeof(arcade_notes_dizzy[0])), {dizzy_length:.4f}f, 0, 0, {{0}}}};",
+              f"static const ArcadeSong arcade_fall_cue = {{arcade_notes_fall, arcade_patches_fall, {len(fall)}, {fall_length:.4f}f, 0, 0, {{0}}}};",
               f"static const ArcadeSong arcade_shatter_cue = {{arcade_notes_shatter, arcade_patches_shatter, {len(shatter)}, {shatter_length:.4f}f, 0, 0, {{0}}}};",
               "static const ArcadeSong arcade_finish_cues[6] = {", *finish, "};",
               "static const ArcadeSong arcade_time_up_cues[6] = {", *timeups, "};",
