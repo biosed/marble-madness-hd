@@ -8,6 +8,7 @@ layout(set = 3, binding = 0) uniform MarbleFragUBO {
     mat4 u_view_proj;
     vec4 u_camera_pos_time;
     vec4 u_marble_pos_radius; /* xyz: center, w: +radius for Hero Blue Glass Marble, -radius for Black Steelie */
+    vec4 u_shape_scale;       /* xyz: transient non-uniform impact squash */
     vec4 u_marble_quat;       /* xyzw: quaternion for Hero Marble, rgb: floor_seg_color for Steelie */
     vec4 u_light_dir_speed;
 };
@@ -65,20 +66,50 @@ float sd_star5(vec2 p, float r, float rf) {
     return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
 }
 
+bool ray_ellipsoid(vec3 ro, vec3 rd, vec3 center, vec3 radii,
+                   out float t_hit, out vec3 hit_pos, out vec3 hit_normal) {
+    vec3 o = (ro - center) / radii;
+    vec3 d = rd / radii;
+    float a = dot(d, d);
+    float b = dot(o, d);
+    float c = dot(o, o) - 1.0;
+    float h = b * b - a * c;
+    if (h < 0.0 || a <= 0.000001) return false;
+    float root = sqrt(h);
+    float near_t = (-b - root) / a;
+    float far_t = (-b + root) / a;
+    t_hit = (near_t > 0.0) ? near_t : far_t;
+    if (t_hit <= 0.0) return false;
+    hit_pos = ro + rd * t_hit;
+    vec3 local = (hit_pos - center) / radii;
+    hit_normal = normalize(local / radii);
+    return true;
+}
+
 void main() {
     vec3 ro = u_camera_pos_time.xyz;
     vec3 rd = normalize(v_world_pos - ro);
     vec3 center = u_marble_pos_radius.xyz;
     float raw_w = u_marble_pos_radius.w;
-    bool is_dizzy_star = (raw_w < 0.0 && raw_w >= -0.45);
-    bool is_steelie    = (raw_w < -0.45 && raw_w > -1.5);
-    bool is_shard      = (raw_w <= -1.5);
-    float radius = is_shard ? (abs(raw_w) - 2.0) : abs(raw_w);
+    bool is_dizzy_sprite = (raw_w < 0.0 && raw_w >= -0.45);
+    bool is_steelie      = (raw_w < -0.45 && raw_w > -1.5);
+    bool is_finish_star  = (raw_w <= -1.5 && raw_w > -2.0);
+    bool is_shard      = (raw_w <= -2.0 && raw_w > -4.0);
+    bool is_muncher    = (raw_w <= -4.0 && raw_w > -6.0);
+    bool is_acid       = (raw_w <= -6.0 && raw_w > -8.0);
+    bool is_popup      = (raw_w <= -8.0 && raw_w > -10.0);
+    float radius = abs(raw_w);
+    if (is_finish_star) radius -= 1.5;
+    if (is_shard) radius -= 2.0;
+    if (is_muncher) radius -= 4.0;
+    if (is_acid) radius -= 6.0;
+    if (is_popup) radius -= 8.0;
 
-    if (is_dizzy_star) {
+    if (is_dizzy_sprite || is_finish_star) {
         /*
-         * Dizzy Orbiting 5-Pointed Tron Neon Star (18:44 backlog item 3):
-         * Billboard plane intersection + 2D 5-pointed star SDF with glowing neon core
+         * Camera-facing analytic sprites.  Finish stars keep the celebratory
+         * five-point silhouette; the arcade stun uses only short streaks and
+         * pin sparks packed close to the marble.
          */
         vec3 cam_dir = normalize(ro - center);
         float denom = dot(rd, -cam_dir);
@@ -92,21 +123,147 @@ void main() {
         vec3 right_v = normalize(vec3(1.0, -1.0, 0.0));
         vec3 up_v    = normalize(cross(right_v, -cam_dir));
         vec2 uv = vec2(dot(rel, right_v), dot(rel, up_v));
-        float spin = u_marble_quat.x;
+        float spin = abs(u_marble_quat.x);
         float cs = cos(spin), sn = sin(spin);
         uv = vec2(uv.x * cs - uv.y * sn, uv.x * sn + uv.y * cs);
 
-        float d_star = sd_star5(uv, 0.78, 0.44);
-        if (d_star > 0.14) discard;
+        float shape_distance;
+        if (is_finish_star) {
+            shape_distance = sd_star5(uv, 0.78, 0.44);
+        } else if (u_marble_quat.x < 0.0) {
+            shape_distance = length(uv) - 0.20;
+        } else {
+            shape_distance = length(vec2(max(abs(uv.x) - 0.58, 0.0), uv.y)) - 0.085;
+        }
+        if (shape_distance > 0.14) discard;
 
         vec4 clip_s = u_view_proj * vec4(p_hit, 1.0);
         gl_FragDepth = clip_s.z / clip_s.w;
 
         vec3 star_tint = u_marble_quat.yzw;
-        float core = 1.0 - smoothstep(-0.18, 0.04, d_star);
-        float rim  = 1.0 - smoothstep(0.0, 0.14, abs(d_star));
-        vec3 star_hdr = mix(star_tint * 4.2, vec3(1.0, 0.98, 0.92) * 6.5, core * 0.75) * max(core, rim * 0.85);
-        out_hdr = vec4(star_hdr, 1.0);
+        float core = 1.0 - smoothstep(-0.16, 0.025, shape_distance);
+        float rim  = 1.0 - smoothstep(0.0, 0.14, abs(shape_distance));
+        float intensity = is_finish_star ? 4.2 : 2.7;
+        vec3 sprite_hdr = mix(star_tint * intensity,
+                              vec3(1.0, 0.98, 0.90) * (intensity + 1.6),
+                              core * 0.68) * max(core, rim * 0.72);
+        out_hdr = vec4(sprite_hdr, 1.0);
+        return;
+    }
+
+    if (is_muncher || is_acid || is_popup) {
+        float phase_t = clamp(u_marble_quat.z, 0.0, 1.0);
+        int phase = int(floor(u_marble_quat.w + 0.5));
+        vec3 radii = vec3(radius);
+        if (is_muncher) radii.z *= 0.90;
+        if (is_acid) radii.z *= 0.32;
+        if (is_popup) radii.z *= 0.86;
+
+        float t_actor;
+        vec3 hit_actor;
+        vec3 N_actor;
+        if (!ray_ellipsoid(ro, rd, center, radii,
+                           t_actor, hit_actor, N_actor)) {
+            discard;
+        }
+        vec4 clip_actor = u_view_proj * vec4(hit_actor, 1.0);
+        gl_FragDepth = clip_actor.z / clip_actor.w;
+
+        vec3 V_actor = -rd;
+        vec3 L_actor = normalize(u_light_dir_speed.xyz);
+        vec3 H_actor = normalize(V_actor + L_actor);
+        float NdotL_actor = max(dot(N_actor, L_actor), 0.0);
+        float NdotV_actor = max(dot(N_actor, V_actor), 0.0);
+        float spec_actor = pow(max(dot(N_actor, H_actor), 0.0),
+                               is_acid ? 72.0 : 150.0);
+        float rim_actor = pow(1.0 - NdotV_actor, is_acid ? 2.2 : 4.2);
+        vec3 actor_color = vec3(0.0);
+
+        if (is_muncher) {
+            /* Obsidian biomechanical tube-maw with a phase-driven iris and teeth. */
+            vec2 facing_xy = u_marble_quat.xy;
+            float facing_len = length(facing_xy);
+            if (facing_len < 0.001) facing_xy = vec2(0.0, 1.0);
+            else facing_xy /= facing_len;
+            vec3 facing = normalize(vec3(facing_xy, 0.12));
+            vec3 right_axis = normalize(vec3(-facing.y, facing.x, 0.0));
+            vec3 up_axis = normalize(cross(right_axis, facing));
+            float front = dot(N_actor, facing);
+            vec2 mouth_uv = vec2(dot(N_actor, right_axis),
+                                 dot(N_actor, up_axis));
+            float mouth_r = length(mouth_uv);
+            float mouth_angle = atan(mouth_uv.y, mouth_uv.x);
+            float opening = 0.14;
+            if (phase == 1) opening = mix(0.20, 1.0, phase_t);
+            else if (phase == 2 || phase == 4) opening = 1.0;
+            else if (phase == 3) opening = 1.0 - 0.72 * phase_t;
+            float aperture = mix(0.25, 0.52, opening);
+            float front_mask = smoothstep(0.18, 0.62, front);
+            float mouth_mask = (1.0 - smoothstep(aperture - 0.055,
+                                                  aperture + 0.035,
+                                                  mouth_r)) * front_mask;
+            float iris_ring = exp(-pow((mouth_r - aperture) / 0.055, 2.0)) *
+                              front_mask;
+            float tooth_ring = exp(-pow((mouth_r - aperture * 0.76) / 0.060, 2.0));
+            float teeth = pow(max(cos(mouth_angle * 6.0), 0.0), 11.0) *
+                          tooth_ring * front_mask;
+            float rib = 0.5 + 0.5 * sin(mouth_angle * 8.0 +
+                                        N_actor.z * 11.0 -
+                                        u_camera_pos_time.w * 1.8);
+            vec3 shell = mix(vec3(0.010, 0.014, 0.022),
+                             vec3(0.045, 0.085, 0.095), rib * 0.46);
+            vec3 throat = mix(vec3(0.02, 0.24, 0.19),
+                              vec3(0.85, 0.02, 0.28), opening);
+            actor_color = shell * (0.20 + 0.80 * NdotL_actor) +
+                          vec3(0.75, 0.92, 1.0) * spec_actor * 2.4 +
+                          mix(vec3(0.08, 1.00, 0.82),
+                              vec3(1.00, 0.10, 0.48), opening) *
+                              (iris_ring * 3.4 + rim_actor * 0.30) +
+                          vec3(1.0, 0.82, 0.38) * teeth * 3.2;
+            actor_color = mix(actor_color,
+                              throat * (0.22 + 4.2 *
+                              (1.0 - mouth_r / max(aperture, 0.001))),
+                              mouth_mask * 0.92);
+        } else if (is_acid) {
+            /* Luminous living acid: low viscous ellipsoid, turbulent skin, hot rim. */
+            vec3 local = (hit_actor - center) / radii;
+            float wave = 0.5 + 0.5 * sin((local.x + local.y * 0.73) * 15.0 +
+                                         u_camera_pos_time.w * 5.2 +
+                                         phase_t * 9.0);
+            float cells = 0.5 + 0.5 * sin(local.x * 19.0 - local.y * 17.0 +
+                                          u_camera_pos_time.w * 2.6);
+            float dissolve = (phase == 5) ? phase_t : 0.0;
+            vec3 acid_base = mix(vec3(0.005, 0.13, 0.045),
+                                 vec3(0.015, 0.30, 0.42),
+                                 0.35 * phase_t + 0.25 * cells);
+            vec3 acid_hot = mix(vec3(0.16, 1.00, 0.42),
+                                vec3(0.12, 0.82, 1.00),
+                                clamp(phase_t + dissolve * 0.35, 0.0, 1.0));
+            actor_color = acid_base * (0.35 + 0.65 * NdotL_actor) +
+                          acid_hot * (0.28 + 0.70 * wave +
+                                      rim_actor * 2.2 + spec_actor * 1.8);
+        } else {
+            /* Mechanical piston creature: segmented gunmetal cap with armed seams. */
+            vec3 local = (hit_actor - center) / radii;
+            float angle = atan(local.y, local.x);
+            float panels = pow(abs(cos(angle * 4.0)), 18.0);
+            float equator = exp(-pow(local.z / 0.12, 2.0));
+            float armed = (phase == 1) ? phase_t :
+                          ((phase == 6) ? 1.0 :
+                          ((phase == 3) ? (1.0 - phase_t) : 0.10));
+            vec3 metal = mix(vec3(0.012, 0.016, 0.024),
+                             vec3(0.08, 0.095, 0.12),
+                             0.25 + panels * 0.35);
+            vec3 warning = mix(vec3(1.00, 0.56, 0.05),
+                               vec3(1.00, 0.08, 0.36), armed);
+            actor_color = metal * (0.25 + 0.75 * NdotL_actor) +
+                          vec3(0.90, 0.96, 1.00) * spec_actor * 2.6 +
+                          warning * (equator * (0.55 + armed * 3.2) +
+                                     panels * armed * 0.38 +
+                                     rim_actor * (0.12 + armed * 0.42));
+        }
+
+        out_hdr = vec4(actor_color, 1.0);
         return;
     }
 
@@ -130,7 +287,7 @@ void main() {
         const float dists[6] = float[6](0.58, 0.58, 0.55, 0.62, 0.62, 0.54);
 
         float t0 = 0.0;
-        float t1 = 100.0;
+        float t1 = 1000000.0;
         vec3 n_enter = vec3(0.0, 0.0, 1.0);
         for (int i = 0; i < 6; ++i) {
             float numer = dists[i] - dot(planes[i], ro_l);
@@ -178,26 +335,29 @@ void main() {
         return;
     }
 
-    vec3 oc = ro - center;
-    float b = dot(oc, rd);
-    float c = dot(oc, oc) - radius * radius;
-    float h = b * b - c;
+    vec3 sphere_radii = vec3(radius) * u_shape_scale.xyz;
+    vec3 oc = (ro - center) / sphere_radii;
+    vec3 scaled_rd = rd / sphere_radii;
+    float a = dot(scaled_rd, scaled_rd);
+    float b = dot(oc, scaled_rd);
+    float c = dot(oc, oc) - 1.0;
+    float h = b * b - a * c;
     if (h < 0.0) discard;
 
     float sqrt_h = sqrt(h);
-    float t_near = -b - sqrt_h;
-    float t_far  = -b + sqrt_h;
+    float t_near = (-b - sqrt_h) / a;
+    float t_far  = (-b + sqrt_h) / a;
     if (t_near < 0.0) discard;
 
     vec3 hit_pos = ro + rd * t_near;
-    vec3 N = normalize((hit_pos - center) / radius);
+    vec3 N = normalize((hit_pos - center) / (sphere_radii * sphere_radii));
     vec3 V = -rd;
     vec3 L = normalize(u_light_dir_speed.xyz);
 
     vec4 clip = u_view_proj * vec4(hit_pos, 1.0);
     gl_FragDepth = clip.z / clip.w;
 
-    float floor_z = center.z - radius;
+    float floor_z = center.z - sphere_radii.z;
     /* Default floor color under sphere on the yellow/amber deck (16..25, 0..8) or active surface */
     vec3 floor_seg_col = vec3(0.84, 0.42, 0.06);
 
@@ -246,7 +406,7 @@ void main() {
     vec3 R_in = refract(rd, N, 1.0 / 1.50);
     float chord = max(t_far - t_near, 0.01);
     vec3 exit_pos = hit_pos + R_in * chord;
-    vec3 N_back = normalize((exit_pos - center) / radius);
+    vec3 N_back = normalize((exit_pos - center) / (sphere_radii * sphere_radii));
     vec3 R_exit = refract(R_in, -N_back, 1.35);
     if (length(R_exit) < 0.01) R_exit = R_in;
 

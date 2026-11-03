@@ -21,6 +21,10 @@ layout(set = 3, binding = 0) uniform SceneFragUBO {
     vec4 u_shockwave_pos_rad[4];
     vec4 u_finish_pos_rad;      /* xyz: finish goal deck pos, w: goal_radius */
     vec4 u_finish_state;        /* x: approach_glow (0..1), y: finish_burst_time, z: dir_x, w: dir_y */
+    vec4 u_hazard_pos_rad[8];   /* xyz: interpolated actor position, w: effective radius */
+    vec4 u_hazard_meta[8];      /* x: type, y: phase, z: normalized phase progress, w: phase-edge pulse */
+    vec4 u_hazard_aux[8];       /* xy: facing/path direction, z: deck height, w: authored base radius */
+    vec4 u_hazard_scene;        /* x: authoritative hazard table count */
 };
 
 const float PI = 3.14159265359;
@@ -505,6 +509,106 @@ void main() {
                 float spill = exp(-max(0.0, d_xy - bp.w) * 1.85);
                 local_spill += bc.rgb * spill * 0.65;
             }
+        }
+    }
+
+    /* --- AAA Hazard Contact Shadows, Telegraphs, Local Light & Living Floor Interaction --- */
+    for (int i = 0; i < 8; ++i) {
+        if (float(i) >= u_hazard_scene.x) break;
+        vec4 hp = u_hazard_pos_rad[i];
+        if (hp.w <= 0.01) continue;
+
+        vec4 hm = u_hazard_meta[i];
+        vec4 ha = u_hazard_aux[i];
+        int hazard_type = int(floor(hm.x + 0.5));
+        int hazard_phase = int(floor(hm.y + 0.5));
+        float phase_t = clamp(hm.z, 0.0, 1.0);
+        float phase_edge = clamp(hm.w, 0.0, 1.0);
+        float base_r = max(ha.w, 0.05);
+        vec2 rel = v_world_pos.xy - hp.xy;
+        float d_xy_sq = dot(rel, rel);
+        float influence_r = base_r * 6.5;
+        float d_deck = abs(v_world_pos.z - ha.z);
+
+        if (N.z <= 0.25 || mat_id > 3 || d_deck > 0.72 ||
+            d_xy_sq > influence_r * influence_r) {
+            continue;
+        }
+        float d_xy = sqrt(d_xy_sq);
+
+        /* Analytic contact/cast footprint so every creature remains grounded in Pass 2A. */
+        if (hazard_type != 1) {
+            float actor_height = max(0.0, hp.z - ha.z - hp.w);
+            float shadow_radius = base_r * (1.05 + 0.22 * clamp(actor_height / base_r, 0.0, 2.0));
+            float shadow_core = exp(-d_xy * d_xy /
+                                    max(0.02, shadow_radius * shadow_radius * 0.58));
+            float height_fade = exp(-actor_height * 0.48);
+            contact_ao *= 1.0 - shadow_core * height_fade *
+                                  ((hazard_type == 0) ? 0.72 : 0.60);
+        }
+
+        if (hazard_type == 0) {
+            /* Biomechanical Muncher: directed suction rings and attack-sector spokes. */
+            float attack = (hazard_phase == 1) ? phase_t :
+                           ((hazard_phase == 2 || hazard_phase == 4) ? 1.0 :
+                           ((hazard_phase == 3) ? (1.0 - phase_t) : 0.12));
+            vec2 facing = normalize(ha.xy + vec2(0.0001, 0.0));
+            vec2 radial = (d_xy > 0.001) ? rel / d_xy : facing;
+            float forward = 0.5 + 0.5 * dot(radial, facing);
+            float wave_r = base_r * (1.45 + 2.2 *
+                           fract(u_camera_pos_time.w * (0.55 + attack) - phase_t));
+            float suction_ring = exp(-pow((d_xy - wave_r) /
+                                          max(0.045, base_r * 0.10), 2.0));
+            float spoke = pow(abs(dot(radial, vec2(-facing.y, facing.x))), 8.0) *
+                          exp(-max(0.0, d_xy - base_r) * 1.35);
+            float edge_flash = phase_edge * exp(-pow((d_xy - base_r * 1.5) /
+                                                     max(0.05, base_r * 0.12), 2.0));
+            vec3 suction_col = mix(vec3(0.08, 0.95, 0.86),
+                                   vec3(1.00, 0.18, 0.62), forward);
+            emissive += suction_col * (suction_ring * (0.28 + 1.35 * attack) +
+                                       spoke * 0.32 * attack + edge_flash * 2.1);
+            local_spill += suction_col * exp(-d_xy * d_xy /
+                                             (base_r * base_r * 5.5)) *
+                           (0.10 + 0.55 * attack);
+        } else if (hazard_type == 1) {
+            /* Living acid: the floor itself becomes the glossy, luminous moving pool. */
+            float pool = 1.0 - smoothstep(hp.w * 0.82, hp.w * 1.12, d_xy);
+            float rim = exp(-pow((d_xy - hp.w * 0.92) /
+                                 max(0.035, hp.w * 0.08), 2.0));
+            float ripple = 0.5 + 0.5 * sin(d_xy * 15.0 -
+                                           u_camera_pos_time.w * 5.5 + phase_t * 8.0);
+            float lethal = (hazard_phase == 0 || hazard_phase == 1 ||
+                            hazard_phase == 3 || hazard_phase == 4) ? 1.0 : 0.72;
+            vec3 acid_dark = vec3(0.002, 0.030, 0.016);
+            vec3 acid_light = mix(vec3(0.08, 1.00, 0.48),
+                                  vec3(0.15, 0.78, 1.00), phase_t);
+            base_color = mix(base_color, acid_dark, pool * 0.88);
+            roughness = mix(roughness, 0.035, pool);
+            metallic = mix(metallic, 0.05, pool);
+            emissive += acid_light * (pool * (0.28 + ripple * 0.32) * lethal +
+                                      rim * (1.45 + phase_edge * 2.0));
+            local_spill += acid_light * exp(-d_xy * d_xy /
+                                            (base_r * base_r * 3.8)) * 0.48;
+        } else if (hazard_type == 2) {
+            /* Mechanical pop-up: readable danger target before the piston clears the deck. */
+            float armed = (hazard_phase == 1) ? phase_t :
+                          ((hazard_phase == 6) ? 1.0 :
+                          ((hazard_phase == 3) ? (1.0 - phase_t) : 0.14));
+            float ring_r = base_r * (1.10 + 0.42 *
+                           sin(u_camera_pos_time.w * (2.0 + armed * 5.0)));
+            float warning_ring = exp(-pow((d_xy - ring_r) /
+                                          max(0.035, base_r * 0.075), 2.0));
+            float crosshair = (exp(-abs(rel.x) * 15.0) +
+                               exp(-abs(rel.y) * 15.0)) *
+                              smoothstep(base_r * 2.1, base_r * 0.55, d_xy);
+            vec3 warning_col = mix(vec3(1.00, 0.56, 0.06),
+                                   vec3(1.00, 0.12, 0.44), armed);
+            emissive += warning_col * (warning_ring * (0.32 + armed * 1.75) +
+                                       crosshair * 0.16 * armed +
+                                       phase_edge * warning_ring * 2.0);
+            local_spill += warning_col * exp(-d_xy * d_xy /
+                                             (base_r * base_r * 3.2)) *
+                           (0.08 + armed * 0.42);
         }
     }
 

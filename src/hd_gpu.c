@@ -50,17 +50,23 @@ typedef struct SceneFragUBO {
     float shockwave_pos_rad[4][4];
     float finish_pos_rad[4];
     float finish_state[4];
+    float hazard_pos_rad[NATIVE_GAME_MAX_HAZARDS][4];
+    float hazard_meta[NATIVE_GAME_MAX_HAZARDS][4];
+    float hazard_aux[NATIVE_GAME_MAX_HAZARDS][4];
+    float hazard_scene[4];
 } SceneFragUBO;
 
 typedef struct MarbleVertUBO {
     float view_proj[16];
     float marble_pos_radius[4];
+    float shape_scale[4];
 } MarbleVertUBO;
 
 typedef struct MarbleFragUBO {
     float view_proj[16];
     float camera_pos_time[4];
     float marble_pos_radius[4];
+    float shape_scale[4];
     float marble_quat[4];
     float light_dir_speed[4];
 } MarbleFragUBO;
@@ -156,6 +162,7 @@ typedef struct HdGpuState {
     uint64_t last_frame_ns;
     float smooth_frame_ms;
     float finish_effect_time;
+    float dizzy_hit_time;
     float anim_clock;
 } HdGpuState;
 
@@ -166,6 +173,114 @@ static HdGpuState g_gpu;
 static float clamp_f(float v, float lo, float hi)
 {
     return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static float hazard_phase_duration(const RenderView *view, size_t index)
+{
+    const NativeHazardState *state;
+    const NativeHazardSpec *spec;
+
+    if (view == NULL || view->level == NULL || view->hazards == NULL ||
+        view->level->hazards == NULL || index >= view->hazard_count ||
+        index >= view->level->hazard_count) {
+        return 0.0f;
+    }
+    state = &view->hazards[index];
+    spec = &view->level->hazards[index];
+    if (state->phase == HAZARD_CAPTURE) {
+        return spec->capture_duration;
+    }
+    if (state->type == HAZARD_MARBLE_MUNCHER) {
+        switch (state->phase) {
+        case HAZARD_WINDUP: return spec->windup_duration;
+        case HAZARD_AIRBORNE: return spec->flight_duration;
+        case HAZARD_RECOVER: return spec->recover_duration;
+        default: return 0.0f;
+        }
+    }
+    if (state->type == HAZARD_ACID_OOZE) {
+        switch (state->phase) {
+        case HAZARD_DORMANT: return spec->hold_duration;
+        case HAZARD_WINDUP: return spec->windup_duration;
+        case HAZARD_DISSOLVE: return spec->dissolve_duration;
+        case HAZARD_MOVING: return spec->flight_duration;
+        case HAZARD_RECOVER: return spec->recover_duration;
+        default: return 0.0f;
+        }
+    }
+    if (state->type == HAZARD_POPUP_BUMPER) {
+        switch (state->phase) {
+        case HAZARD_DORMANT: return spec->hold_duration;
+        case HAZARD_WINDUP: return spec->windup_duration;
+        case HAZARD_MOVING: return spec->flight_duration;
+        case HAZARD_RECOVER: return spec->recover_duration;
+        default: return 0.0f;
+        }
+    }
+    return 0.0f;
+}
+
+static float hazard_phase_progress(const RenderView *view, size_t index)
+{
+    float duration = hazard_phase_duration(view, index);
+    if (duration <= 0.00001f) return 0.0f;
+    if (view->hazards[index].phase == HAZARD_CAPTURE &&
+        view->capturing_hazard == index && view->hazard_capture_duration > 0.00001f) {
+        return clamp_f(1.0f - view->hazard_capture_time /
+                                  view->hazard_capture_duration,
+                       0.0f, 1.0f);
+    }
+    return clamp_f(view->hazards[index].phase_time / duration, 0.0f, 1.0f);
+}
+
+static Vec3 hazard_visual_direction(const RenderView *view, size_t index,
+                                    Vec3 position)
+{
+    const NativeHazardState *state = &view->hazards[index];
+    float dx = state->hop_target.x - state->hop_start.x;
+    float dy = state->hop_target.y - state->hop_start.y;
+    float len;
+
+    if (state->type == HAZARD_MARBLE_MUNCHER &&
+        (state->phase == HAZARD_DORMANT || state->phase == HAZARD_WINDUP ||
+         state->phase == HAZARD_CAPTURE)) {
+        dx = view->marble_position.x - position.x;
+        dy = view->marble_position.y - position.y;
+    }
+    len = hypotf(dx, dy);
+    if (len <= 0.0001f) return (Vec3){0.0f, 1.0f, 0.0f};
+    return (Vec3){dx / len, dy / len, 0.0f};
+}
+
+static float hazard_deck_height(const RenderView *view, size_t index,
+                                Vec3 position)
+{
+    const NativeHazardState *state = &view->hazards[index];
+    const NativeHazardSpec *spec = &view->level->hazards[index];
+    float height = position.z;
+
+    if (native_level_height(view->level, position.x, position.y, &height, NULL)) {
+        return height;
+    }
+    if (state->type == HAZARD_MARBLE_MUNCHER) return position.z - spec->radius;
+    if (state->type == HAZARD_ACID_OOZE) return position.z - 0.03f;
+    if (state->type == HAZARD_POPUP_BUMPER) return spec->path_end.z - spec->radius;
+    return position.z;
+}
+
+static float hazard_phase_pulse(const RenderView *view, size_t index)
+{
+    size_t i;
+    for (i = 0; i < view->event_count; ++i) {
+        const NativeGameEvent *event = &view->events[i];
+        if (event->type == GAME_EVENT_HAZARD_PHASE &&
+            event->actor_index == index &&
+            event->hazard_type == view->hazards[index].type &&
+            event->hazard_phase == view->hazards[index].phase) {
+            return 1.0f;
+        }
+    }
+    return 0.0f;
 }
 
 static void mat4_identity(float m[16])
@@ -3060,6 +3175,13 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
     float marble_radius = view->marble_radius;
     bool look_target_mode = (SDL_getenv("MARBLE_LOOK_TARGET") != NULL);
     const char *finish_preview = SDL_getenv("MARBLE_FINISH_PREVIEW");
+    const char *hazard_preview = SDL_getenv("MARBLE_HAZARD_PREVIEW");
+    bool dizzy_preview_mode = (SDL_getenv("MARBLE_DIZZY_PREVIEW") != NULL);
+    float dizzy_visual_time = dizzy_preview_mode ? 0.8f : view->dizzy_time;
+    bool hazard_preview_mode = false;
+    Vec3 hazard_preview_center = {0.0f, 0.0f, 0.0f};
+    Vec3 hazard_preview_dir = {0.0f, 1.0f, 0.0f};
+    float hazard_preview_radius = 1.0f;
     Vec3 finish_center = {0.0f, 0.0f, 0.0f};
     float finish_rad = 1.15f, finish_dir_x = 0.0f, finish_dir_y = 1.0f, finish_span = 2.5f;
     float approach_glow = 0.0f;
@@ -3079,6 +3201,38 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
     compute_finish_gate_pose(view->level, st->cached_course,
                              &finish_center, &finish_rad,
                              &finish_dir_x, &finish_dir_y, &finish_span);
+
+    /* Developer capture hook: frame the first live authoritative hazard. */
+    if (hazard_preview != NULL && hazard_preview[0] != '\0' &&
+        view->hazards != NULL && view->level->hazards != NULL) {
+        size_t preview_count = view->hazard_count;
+        if (preview_count > view->level->hazard_count) {
+            preview_count = view->level->hazard_count;
+        }
+        if (preview_count > NATIVE_GAME_MAX_HAZARDS) {
+            preview_count = NATIVE_GAME_MAX_HAZARDS;
+        }
+        for (i = 0; i < preview_count; ++i) {
+            if (view->hazards[i].active) {
+                const NativeHazardState *hazard = &view->hazards[i];
+                const NativeHazardSpec *spec = &view->level->hazards[i];
+                hazard_preview_center = lerp_vec3(hazard->previous_position,
+                                                  hazard->position,
+                                                  view->interpolation_alpha);
+                hazard_preview_radius = hazard->effective_radius > 0.01f
+                                            ? hazard->effective_radius
+                                            : spec->radius;
+                hazard_preview_dir = hazard_visual_direction(view, i,
+                                                             hazard_preview_center);
+                if (hazard->type == HAZARD_ACID_OOZE) {
+                    float deck_z = hazard_deck_height(view, i, hazard_preview_center);
+                    hazard_preview_center.z = deck_z + hazard_preview_radius * 0.24f;
+                }
+                hazard_preview_mode = true;
+                break;
+            }
+        }
+    }
 
     now_ns = SDL_GetTicksNS();
     frame_ms = (float)(now_ns - st->last_frame_ns) / 1000000.0f;
@@ -3104,6 +3258,8 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         marble_pos = (Vec3){19.0f, 5.4f, mz + marble_radius};
         marble_quat = (Quaternion){0.0f, 0.0f, 0.0f, 1.0f};
         ground_z = 10.0f;
+    } else if (hazard_preview_mode) {
+        ground_z = hazard_preview_center.z - hazard_preview_radius;
     } else if (finish_preview != NULL && finish_preview[0] != '\0') {
         bool is_burst = (strcmp(finish_preview, "burst") == 0 || strcmp(finish_preview, "1") == 0);
         float offset_f = is_burst ? (-finish_rad * 0.45f) : (-finish_rad * 2.15f);
@@ -3180,8 +3336,13 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                 st->shock_pos[slot] = view->events[i].position;
                 st->shock_radius[slot] = 0.25f;
             }
+        } else if (view->events[i].type == GAME_EVENT_DIZZY) {
+            st->dizzy_hit_time = 0.12f;
         }
     }
+    if (dizzy_preview_mode) st->dizzy_hit_time = 0.06f;
+    st->dizzy_hit_time = fmaxf(0.0f, st->dizzy_hit_time -
+                                      clamp_f(frame_ms * 0.001f, 0.0f, 0.05f));
     st->cam_shake *= 0.86f;
 
     if (look_target_mode) {
@@ -3190,6 +3351,14 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             target.x + 31.0f,
             target.y + 31.0f,
             target.z + 36.5f,
+        };
+    } else if (hazard_preview_mode) {
+        float framing = fmaxf(0.72f, hazard_preview_radius);
+        target = hazard_preview_center;
+        eye = (Vec3){
+            target.x + hazard_preview_dir.x * framing * 15.0f,
+            target.y + hazard_preview_dir.y * framing * 15.0f,
+            target.z + framing * 9.0f,
         };
     } else {
         float look_x = view->camera_x + clamp_f(view->marble_velocity.x * 0.08f, -1.2f, 1.2f);
@@ -3236,7 +3405,9 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         mat4_mul(light_vp, light_proj, light_view);
     }
 
-    ui_vert_count = look_target_mode ? 0u : build_hud_vertices(st, view, width, height);
+    ui_vert_count = (look_target_mode || hazard_preview_mode)
+                        ? 0u
+                        : build_hud_vertices(st, view, width, height);
 
     cmd = (window_cmd != NULL) ? window_cmd : SDL_AcquireGPUCommandBuffer(st->device);
     if (cmd == NULL) return false;
@@ -3383,6 +3554,43 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             sf_ubo.shockwave_pos_rad[i][2] = st->shock_pos[i].z;
             sf_ubo.shockwave_pos_rad[i][3] = st->shock_radius[i];
         }
+        if (view->hazards != NULL && view->level->hazards != NULL) {
+            size_t visible_hazards = view->hazard_count;
+            if (visible_hazards > NATIVE_GAME_MAX_HAZARDS) {
+                visible_hazards = NATIVE_GAME_MAX_HAZARDS;
+            }
+            if (visible_hazards > view->level->hazard_count) {
+                visible_hazards = view->level->hazard_count;
+            }
+            sf_ubo.hazard_scene[0] = (float)visible_hazards;
+            for (i = 0; i < visible_hazards; ++i) {
+                const NativeHazardState *hazard = &view->hazards[i];
+                const NativeHazardSpec *spec = &view->level->hazards[i];
+                Vec3 h_pos;
+                Vec3 h_dir;
+                float h_radius;
+
+                if (!hazard->active) continue;
+                h_pos = lerp_vec3(hazard->previous_position, hazard->position,
+                                  view->interpolation_alpha);
+                h_dir = hazard_visual_direction(view, i, h_pos);
+                h_radius = hazard->effective_radius > 0.01f
+                               ? hazard->effective_radius
+                               : spec->radius;
+                sf_ubo.hazard_pos_rad[i][0] = h_pos.x;
+                sf_ubo.hazard_pos_rad[i][1] = h_pos.y;
+                sf_ubo.hazard_pos_rad[i][2] = h_pos.z;
+                sf_ubo.hazard_pos_rad[i][3] = h_radius;
+                sf_ubo.hazard_meta[i][0] = (float)hazard->type;
+                sf_ubo.hazard_meta[i][1] = (float)hazard->phase;
+                sf_ubo.hazard_meta[i][2] = hazard_phase_progress(view, i);
+                sf_ubo.hazard_meta[i][3] = hazard_phase_pulse(view, i);
+                sf_ubo.hazard_aux[i][0] = h_dir.x;
+                sf_ubo.hazard_aux[i][1] = h_dir.y;
+                sf_ubo.hazard_aux[i][2] = hazard_deck_height(view, i, h_pos);
+                sf_ubo.hazard_aux[i][3] = spec->radius;
+            }
+        }
         sf_ubo.finish_pos_rad[0] = finish_center.x;
         sf_ubo.finish_pos_rad[1] = finish_center.y;
         sf_ubo.finish_pos_rad[2] = finish_center.z;
@@ -3413,6 +3621,9 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         memcpy(mf_ubo.view_proj, view_proj, sizeof(view_proj));
         memcpy(mf_ubo.camera_pos_time, sf_ubo.camera_pos_time, sizeof(mf_ubo.camera_pos_time));
         memcpy(mf_ubo.light_dir_speed, sf_ubo.light_dir_speed, sizeof(mf_ubo.light_dir_speed));
+        mv_ubo.shape_scale[0] = mv_ubo.shape_scale[1] = mv_ubo.shape_scale[2] = 1.0f;
+        mv_ubo.shape_scale[3] = 0.0f;
+        memcpy(mf_ubo.shape_scale, mv_ubo.shape_scale, sizeof(mf_ubo.shape_scale));
 
         if (!look_target_mode && view->shatter_time > 0.0f) {
             /* Shatter Effect (18:44 backlog item 4): 10 flying faceted refractive glass shards */
@@ -3450,7 +3661,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                 mf_ubo.marble_pos_radius[0] = sx;
                 mf_ubo.marble_pos_radius[1] = sy;
                 mf_ubo.marble_pos_radius[2] = sz;
-                mf_ubo.marble_pos_radius[3] = -(2.0f + s_rad); /* <= -1.5 selects glass shard */
+                mf_ubo.marble_pos_radius[3] = -(2.0f + s_rad); /* (-4, -2] selects glass shard */
                 mf_ubo.marble_quat[0] = ax.x * st_a;
                 mf_ubo.marble_quat[1] = ax.y * st_a;
                 mf_ubo.marble_quat[2] = ax.z * st_a;
@@ -3459,20 +3670,24 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                 SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
             }
         } else {
-            /* Intact Hero Blue Glass Marble (with subtle dizzy wobble when dizzy_time > 0) */
-            float wob_x = 0.0f, wob_y = 0.0f;
-            if (!look_target_mode && view->dizzy_time > 0.0f) {
-                float dz_amp = clamp_f(view->dizzy_time / 1.2f, 0.0f, 1.0f) * 0.065f;
-                wob_x = cosf(view->elapsed * 22.0f) * dz_amp;
-                wob_y = sinf(view->elapsed * 22.0f) * dz_amp;
-            }
-            mv_ubo.marble_pos_radius[0] = sf_ubo.marble_pos_radius[0] + wob_x;
-            mv_ubo.marble_pos_radius[1] = sf_ubo.marble_pos_radius[1] + wob_y;
-            mv_ubo.marble_pos_radius[2] = sf_ubo.marble_pos_radius[2];
+            /* The arcade stun holds the marble still; never add presentation jitter. */
+            float squash_phase = st->dizzy_hit_time > 0.0f
+                                     ? sinf((st->dizzy_hit_time / 0.12f) * PI_F)
+                                     : 0.0f;
+            float squash_z = 1.0f - 0.18f * squash_phase;
+            float squash_xy = 1.0f + 0.08f * squash_phase;
+            mv_ubo.marble_pos_radius[0] = sf_ubo.marble_pos_radius[0];
+            mv_ubo.marble_pos_radius[1] = sf_ubo.marble_pos_radius[1];
+            mv_ubo.marble_pos_radius[2] = sf_ubo.marble_pos_radius[2] -
+                                          marble_radius * (1.0f - squash_z);
             mv_ubo.marble_pos_radius[3] = sf_ubo.marble_pos_radius[3];
+            mv_ubo.shape_scale[0] = squash_xy;
+            mv_ubo.shape_scale[1] = squash_xy;
+            mv_ubo.shape_scale[2] = squash_z;
             SDL_PushGPUVertexUniformData(cmd, 0, &mv_ubo, sizeof(mv_ubo));
 
             memcpy(mf_ubo.marble_pos_radius, mv_ubo.marble_pos_radius, sizeof(mf_ubo.marble_pos_radius));
+            memcpy(mf_ubo.shape_scale, mv_ubo.shape_scale, sizeof(mf_ubo.shape_scale));
             mf_ubo.marble_quat[0] = marble_quat.x;
             mf_ubo.marble_quat[1] = marble_quat.y;
             mf_ubo.marble_quat[2] = marble_quat.z;
@@ -3480,39 +3695,45 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
             SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
 
-            /* Dizzy Orbiting Tron-Bright 5-Pointed Neon Stars (18:44 backlog item 3) */
-            if (!look_target_mode && view->dizzy_time > 0.0f) {
-                static const float star_colors[5][3] = {
-                    {1.00f, 0.82f, 0.12f}, /* Tron Gold */
-                    {0.12f, 0.88f, 1.00f}, /* Electric Cyan */
-                    {1.00f, 0.22f, 0.68f}, /* Neon Magenta */
-                    {1.00f, 0.88f, 0.18f}, /* Warm Gold */
-                    {0.25f, 1.00f, 0.58f}, /* Neon Mint */
+            mv_ubo.shape_scale[0] = mv_ubo.shape_scale[1] = mv_ubo.shape_scale[2] = 1.0f;
+            memcpy(mf_ubo.shape_scale, mv_ubo.shape_scale, sizeof(mf_ubo.shape_scale));
+
+            /* Arcade-matched stun: short yellow/red streaks and tight pin sparks. */
+            if (!look_target_mode && dizzy_visual_time > 0.0f) {
+                static const float stun_colors[2][3] = {
+                    {1.00f, 0.78f, 0.08f},
+                    {1.00f, 0.10f, 0.035f},
                 };
-                float dz_fade = clamp_f(view->dizzy_time / 0.25f, 0.0f, 1.0f);
-                float orbit_r = marble_radius * 1.12f;
-                float star_r  = marble_radius * 0.28f * dz_fade;
+                float dz_fade = clamp_f(dizzy_visual_time / 0.12f, 0.0f, 1.0f);
                 int st_i;
-                for (st_i = 0; st_i < 5; ++st_i) {
-                    float theta = view->elapsed * 6.8f + (float)st_i * (TAU_F / 5.0f);
-                    float sx = marble_pos.x + wob_x + cosf(theta) * orbit_r;
-                    float sy = marble_pos.y + wob_y + sinf(theta) * orbit_r;
-                    float sz = marble_pos.z + marble_radius * 0.92f + sinf(theta * 2.0f + view->elapsed * 4.0f) * 0.11f;
+                for (st_i = 0; st_i < 8; ++st_i) {
+                    bool is_spark = st_i >= 5;
+                    float theta = view->elapsed * (is_spark ? -10.5f : 7.8f) +
+                                  (float)st_i * (TAU_F / 8.0f);
+                    float orbit_r = marble_radius * (0.94f +
+                                      0.10f * sinf(theta * 1.7f));
+                    float sprite_r = marble_radius *
+                                     (is_spark ? 0.095f : 0.25f) * dz_fade;
+                    float sx = marble_pos.x + cosf(theta) * orbit_r;
+                    float sy = marble_pos.y + sinf(theta) * orbit_r;
+                    float sz = marble_pos.z + marble_radius * 0.42f +
+                               sinf(theta * 1.6f) * marble_radius * 0.22f;
 
                     mv_ubo.marble_pos_radius[0] = sx;
                     mv_ubo.marble_pos_radius[1] = sy;
                     mv_ubo.marble_pos_radius[2] = sz;
-                    mv_ubo.marble_pos_radius[3] = star_r;
+                    mv_ubo.marble_pos_radius[3] = sprite_r;
                     SDL_PushGPUVertexUniformData(cmd, 0, &mv_ubo, sizeof(mv_ubo));
 
                     mf_ubo.marble_pos_radius[0] = sx;
                     mf_ubo.marble_pos_radius[1] = sy;
                     mf_ubo.marble_pos_radius[2] = sz;
-                    mf_ubo.marble_pos_radius[3] = -star_r; /* in (-0.45, 0) selects 5-pointed Tron star */
-                    mf_ubo.marble_quat[0] = view->elapsed * 5.2f + (float)st_i * 0.8f;
-                    mf_ubo.marble_quat[1] = star_colors[st_i][0];
-                    mf_ubo.marble_quat[2] = star_colors[st_i][1];
-                    mf_ubo.marble_quat[3] = star_colors[st_i][2];
+                    mf_ubo.marble_pos_radius[3] = -sprite_r;
+                    mf_ubo.marble_quat[0] = (is_spark ? -1.0f : 1.0f) *
+                                            (0.01f + fabsf(fmodf(theta, TAU_F)));
+                    mf_ubo.marble_quat[1] = stun_colors[st_i & 1][0];
+                    mf_ubo.marble_quat[2] = stun_colors[st_i & 1][1];
+                    mf_ubo.marble_quat[3] = stun_colors[st_i & 1][2];
                     SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
                     SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
                 }
@@ -3550,7 +3771,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                         mf_ubo.marble_pos_radius[0] = sx;
                         mf_ubo.marble_pos_radius[1] = sy;
                         mf_ubo.marble_pos_radius[2] = sz;
-                        mf_ubo.marble_pos_radius[3] = -star_r;
+                        mf_ubo.marble_pos_radius[3] = -(1.5f + star_r);
                         mf_ubo.marble_quat[0] = finish_burst_time * 6.0f + (float)c_i * 0.9f;
                         mf_ubo.marble_quat[1] = celeb_colors[c_i][0];
                         mf_ubo.marble_quat[2] = celeb_colors[c_i][1];
@@ -3559,6 +3780,69 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                         SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
                     }
                 }
+            }
+        }
+
+        /*
+         * Authoritative hazard actors.  Presentation is derived entirely from
+         * RenderView state; no renderer-side actor simulation survives a
+         * restart, time-up, or level change.
+         */
+        if (!look_target_mode && view->hazards != NULL &&
+            view->level->hazards != NULL) {
+            size_t visible_hazards = view->hazard_count;
+            if (visible_hazards > NATIVE_GAME_MAX_HAZARDS) {
+                visible_hazards = NATIVE_GAME_MAX_HAZARDS;
+            }
+            if (visible_hazards > view->level->hazard_count) {
+                visible_hazards = view->level->hazard_count;
+            }
+            for (i = 0; i < visible_hazards; ++i) {
+                const NativeHazardState *hazard = &view->hazards[i];
+                const NativeHazardSpec *spec = &view->level->hazards[i];
+                Vec3 h_pos;
+                Vec3 h_dir;
+                float h_radius;
+                float visual_bound;
+                float encoded_radius;
+
+                if (!hazard->active) continue;
+                h_pos = lerp_vec3(hazard->previous_position, hazard->position,
+                                  view->interpolation_alpha);
+                h_dir = hazard_visual_direction(view, i, h_pos);
+                h_radius = hazard->effective_radius > 0.01f
+                               ? hazard->effective_radius
+                               : spec->radius;
+                if (hazard->type == HAZARD_ACID_OOZE) {
+                    float deck_z = hazard_deck_height(view, i, h_pos);
+                    h_pos.z = deck_z + h_radius * 0.24f;
+                    visual_bound = h_radius * 1.08f;
+                    encoded_radius = -(6.0f + h_radius);
+                } else if (hazard->type == HAZARD_POPUP_BUMPER) {
+                    visual_bound = h_radius * 1.12f;
+                    encoded_radius = -(8.0f + h_radius);
+                } else {
+                    visual_bound = h_radius * 1.16f;
+                    encoded_radius = -(4.0f + h_radius);
+                }
+
+                mv_ubo.marble_pos_radius[0] = h_pos.x;
+                mv_ubo.marble_pos_radius[1] = h_pos.y;
+                mv_ubo.marble_pos_radius[2] = h_pos.z;
+                mv_ubo.marble_pos_radius[3] = visual_bound;
+                SDL_PushGPUVertexUniformData(cmd, 0, &mv_ubo, sizeof(mv_ubo));
+
+                mf_ubo.marble_pos_radius[0] = h_pos.x;
+                mf_ubo.marble_pos_radius[1] = h_pos.y;
+                mf_ubo.marble_pos_radius[2] = h_pos.z;
+                mf_ubo.marble_pos_radius[3] = encoded_radius;
+                mf_ubo.marble_quat[0] = h_dir.x;
+                mf_ubo.marble_quat[1] = h_dir.y;
+                mf_ubo.marble_quat[2] = hazard_phase_progress(view, i);
+                mf_ubo.marble_quat[3] = (float)hazard->phase;
+                SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
+                SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count,
+                                             1, 0, 0, 0);
             }
         }
 
