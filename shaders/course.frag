@@ -67,23 +67,28 @@ float fbm3d(vec3 p) {
 
 /* Deep Space Nebula & Voronoi Starfield (matches tools/look_target/space.py lines 157-164) */
 vec3 eval_space_nebula_and_stars(vec3 rd, bool include_stars) {
-    vec3 p = rd * 2.3 + vec3(1.2, 0.7, 2.1);
+    /*
+     * Mirror x/y so procedural space coordinates match the arcade-mirrored
+     * screen orientation (where screen-right is (-1, +1, 0)).
+     */
+    vec3 rd_s = vec3(rd.y, rd.x, rd.z);
+    vec3 p = rd_s * 2.3 + vec3(1.2, 0.7, 2.1);
     float d0 = (fbm3d(p * 1.35 + vec3(3.1, 1.7, 0.5)) - 0.45) * 0.75;
     float fac = fbm3d(p + vec3(d0, -d0 * 0.8, d0 * 0.6));
 
     /* Deep indigo / teal / purple space ramp matching practice_space_target_1080p.png */
-    vec3 neb = vec3(0.001, 0.001, 0.004);
-    if (fac > 0.42) {
-        float t1 = clamp((fac - 0.42) / 0.14, 0.0, 1.0);
-        neb = mix(vec3(0.001, 0.001, 0.004), vec3(0.014, 0.018, 0.115), t1);
+    vec3 neb = vec3(0.0008, 0.0010, 0.0035);
+    if (fac > 0.44) {
+        float t1 = clamp((fac - 0.44) / 0.14, 0.0, 1.0);
+        neb = mix(vec3(0.0008, 0.0010, 0.0035), vec3(0.010, 0.014, 0.085), t1);
     }
-    if (fac > 0.56) {
-        float t2 = clamp((fac - 0.56) / 0.11, 0.0, 1.0);
-        neb = mix(neb, vec3(0.022, 0.170, 0.300), t2);
+    if (fac > 0.58) {
+        float t2 = clamp((fac - 0.58) / 0.11, 0.0, 1.0);
+        neb = mix(neb, vec3(0.014, 0.105, 0.190), t2);
     }
-    if (fac > 0.67) {
-        float t3 = clamp((fac - 0.67) / 0.12, 0.0, 1.0);
-        neb = mix(neb, vec3(0.340, 0.050, 0.280), t3);
+    if (fac > 0.69) {
+        float t3 = clamp((fac - 0.69) / 0.12, 0.0, 1.0);
+        neb = mix(neb, vec3(0.240, 0.035, 0.200), t3);
     }
 
     if (!include_stars) {
@@ -91,7 +96,7 @@ vec3 eval_space_nebula_and_stars(vec3 rd, bool include_stars) {
     }
 
     /* Fast 2x2x2 3D Voronoi cellular stars */
-    vec3 sp = rd * 195.0;
+    vec3 sp = rd_s * 195.0;
     vec3 base_cell = floor(sp - 0.5);
     float min_d = 1.0;
     float star_rnd = 0.0;
@@ -122,13 +127,23 @@ vec3 eval_space_nebula_and_stars(vec3 rd, bool include_stars) {
 vec3 eval_space_background(vec3 ro, vec3 rd, vec3 L, bool include_stars) {
     vec3 bg = eval_space_nebula_and_stars(rd, include_stars);
 
-    /* Camera basis matching E = T + (31, 31, 36.5) */
-    vec3 view_dir  = normalize(vec3(-31.0, -31.0, -36.5));
-    vec3 right_dir = normalize(vec3(1.0, -1.0, 0.0));
-    vec3 up_dir    = normalize(cross(view_dir, right_dir)); /* Screen UP (+Z) */
+    /*
+     * Derive camera view basis from the active camera eye-to-marble vector so
+     * the banded gas giant remains anchored in the lower-right frame under
+     * arcade (30-deg), wide, and legacy camera profiles alike.
+     * Note: commit 5c37c3e mirrored mat4_look_at horizontally so screen-right
+     * in world space is normalize(vec3(-1.0, 1.0, 0.0)).
+     */
+    vec3 cam_rel = ro - u_marble_pos_radius.xyz;
+    float cam_xy = max(length(cam_rel.xy), 1.0);
+    float cam_z_ratio = clamp(cam_rel.z / cam_xy, 0.50, 0.90);
+    vec3 view_dir  = normalize(vec3(-0.70710678, -0.70710678, -cam_z_ratio));
+    vec3 right_dir = normalize(vec3(-1.0, 1.0, 0.0));
+    vec3 up_dir    = normalize(cross(right_dir, view_dir)); /* Screen UP (+Z) */
 
     /* Planet center at T + view*900 + right*175 + up*(-112), radius = 115 (space.py line 169) */
-    vec3 p_center = (ro - vec3(31.0, 31.0, 36.5)) + view_dir * 900.0 + right_dir * 175.0 - up_dir * 112.0;
+    vec3 target_origin = ro + view_dir * length(cam_rel);
+    vec3 p_center = target_origin + view_dir * 900.0 + right_dir * 175.0 - up_dir * 112.0;
     float p_rad = 115.0;
 
     vec3 oc = ro - p_center;
@@ -160,11 +175,12 @@ vec3 eval_space_background(vec3 ro, vec3 rd, vec3 L, bool include_stars) {
                 p_col = mix(p_col, vec3(0.380, 0.125, 0.210), clamp((n_fac - 0.48) / 0.22, 0.0, 1.0));
             }
 
-            float ndotl = max(dot(Np, L), 0.0);
+            vec3 L_planet = normalize(vec3(L.y, L.x, L.z));
+            float ndotl = max(dot(Np, L_planet), 0.0);
             float ndotv = max(dot(Np, -rd), 0.0);
             /* Subtle blue atmospheric Fresnel limb glow (space.py line 174) */
             float fresnel_rim = pow(clamp(1.0 - ndotv, 0.0, 1.0), 3.4) * 1.15;
-            vec3 planet_lit = p_col * (0.04 + 0.72 * ndotl) + vec3(0.22, 0.45, 1.0) * fresnel_rim * (0.20 + 0.80 * smoothstep(-0.25, 0.55, dot(Np, L)));
+            vec3 planet_lit = p_col * (0.04 + 0.72 * ndotl) + vec3(0.22, 0.45, 1.0) * fresnel_rim * (0.20 + 0.80 * smoothstep(-0.25, 0.55, dot(Np, L_planet)));
             return planet_lit;
         }
     }
@@ -261,6 +277,8 @@ void main() {
     float clearcoat_roughness = 0.03;
     vec3 emissive = vec3(0.0);
     vec3 local_spill = vec3(0.0);
+    vec3 L_eff = L;
+    float slope_light_mod = 1.0;
 
     if (mat_id <= 3) {
         /*
@@ -272,33 +290,66 @@ void main() {
         vec2 tuv = fract(v_uv);
         vec2 c_dist = abs(tuv - 0.5);
         float min_edge = 0.5 - max(c_dist.x, c_dist.y);
-        const float gap = 0.024;
+        const float gap = 0.028;
         const float ch  = 0.022;
 
         float slope_mag = length(N.xy);
+        float is_sloped = smoothstep(0.045, 0.160, slope_mag);
+        float steep_facet = smoothstep(0.44, 0.68, slope_mag);
         float diag_bank = clamp(abs(N.x) * abs(N.y) * 5.5 + smoothstep(0.56, 0.78, slope_mag), 0.0, 1.0);
         vec2 sub_uv = fract(v_uv * 2.0);
         vec2 sub_dist = abs(sub_uv - 0.5);
         float sub_edge = 0.5 - max(sub_dist.x, sub_dist.y);
+        /* 0.25m (1 arcade source-cell) facet grid for steep pyramids, cones & wave ramps */
+        vec2 cell_uv = fract(v_uv * 4.0);
+        vec2 cell_dist = abs(cell_uv - 0.5);
+        float cell_edge = 0.5 - max(cell_dist.x, cell_dist.y);
+
+        /*
+         * Visual calibration / judgment for slope-directional facet contrast:
+         * On flat and gentle decks, preserve the dark glossy Tron/WipEout
+         * checker panels and hot neon grid lines matching practice_space_target_1080p.png.
+         * On sloped facets (pyramids, cones, wave ramps, banked chute walls),
+         * keep the dark glossy floor aesthetic while shading each facet by its
+         * normalized slope azimuth:
+         *   - lat_aspect: screen-left (+X - Y) vs screen-right (-X + Y) facet azimuth.
+         *   - pitch_aspect: screen-down forward slope (+X + Y) vs uphill back-slope (-X - Y).
+         */
+        float inv_slope    = 1.0 / max(slope_mag, 0.08);
+        float lat_aspect   = clamp((N.x - N.y) * 0.70710678 * inv_slope, -1.0, 1.0);
+        float pitch_aspect = clamp((N.x + N.y) * 0.70710678 * inv_slope, -1.0, 1.0);
+        float arcade_lit   = clamp(0.72 * lat_aspect + 0.42 * pitch_aspect, -1.0, 1.0);
+        float sun_face     = clamp(arcade_lit, 0.0, 1.0);
+        float shadow_face  = clamp(-arcade_lit, 0.0, 1.0);
+        if (mat_id <= 2 && is_sloped > 0.001) {
+            L_eff = normalize(mix(L, vec3(0.58, -0.34, 0.74), is_sloped));
+            slope_light_mod = mix(1.0,
+                                  mix(0.22, 1.25, sun_face) * (1.0 - 0.72 * shadow_face),
+                                  is_sloped);
+        }
 
         vec2 tile_id = floor(v_uv);
         float checker = mod(tile_id.x + tile_id.y, 2.0);
 
         if (min_edge < gap) {
-            /* Recessed glowing Tron Grid Line between tiles (emit = col * 3.2) */
+            /* Recessed glowing Tron Grid Line between tiles (hot neon line contrast) */
             base_color = vec3(0.0);
             roughness = 0.50;
             metallic = 0.0;
             clearcoat = 0.0;
             /* Soft distance falloff across the gap for anti-aliased glowing lines */
-            float core = smoothstep(gap, gap * 0.15, min_edge);
+            float core = 1.0 - smoothstep(gap * 0.15, gap, min_edge);
             vec3 grid_tint = (mat_id == 3)
                                  ? mix(seg_col, vec3(1.00, 0.82, 0.24), 0.35 * u_finish_state.x)
                                  : seg_col;
             float goal_boost = (mat_id == 3) ? (0.85 + 0.55 * u_finish_state.x) : 1.0;
-            emissive = (grid_tint * mix(1.5, 3.0, core) + vec3(0.85) * core * core * core) * goal_boost;
+            float slope_gap_fade = (mat_id <= 2)
+                                       ? mix(1.0, 0.78 + 0.32 * sun_face, is_sloped)
+                                       : 1.0;
+            emissive = (grid_tint * mix(2.50, 4.75, core) + vec3(1.25) * core * core * core) *
+                       goal_boost * slope_gap_fade;
         } else {
-            /* Dark Gloss Checker Panels: panelA (dark) vs panelB (brighter tinted) */
+            /* Dark Gloss Checker Panels: deep obsidian panelA vs dark tinted panelB */
             if (mat_id == 3) {
                 /* High-Contrast Racing Checkered Finish Surface (keep white tiles below bloom threshold 1.0!) */
                 vec2 chk_id = floor(v_uv * 2.0);
@@ -316,53 +367,118 @@ void main() {
                 }
                 clearcoat = 1.0;
             } else {
-                if (checker < 0.5) {
-                    /* panelA: c * 0.05 + 0.003, rough = 0.10, metal = 0.3, emit = c * 0.012 */
-                    base_color = seg_col * 0.05 + vec3(0.003);
-                    roughness = 0.10;
-                    metallic = 0.30;
-                    emissive = seg_col * 0.015;
-                } else {
-                    /* panelB: c * 0.26 + 0.006, rough = 0.13, metal = 0.3, emit = c * 0.05 */
-                    base_color = seg_col * 0.26 + vec3(0.006);
-                    roughness = 0.13;
-                    metallic = 0.30;
-                    emissive = seg_col * 0.055;
+                vec3 panel_a = seg_col * 0.008 + vec3(0.0008, 0.0012, 0.0030);
+                vec3 panel_b = seg_col * 0.028 + vec3(0.0015, 0.0028, 0.0065);
+                vec3 emit_a  = seg_col * 0.002;
+                vec3 emit_b  = seg_col * 0.007;
+                float chk_sel = (checker < 0.5) ? 0.0 : 1.0;
+
+                /* Preserve 1.0m checker on gentle slopes; suppress only on steep facets (pyramids/cones/chute) */
+                float slope_chk = mix(chk_sel, 0.35 + 0.20 * (chk_sel - 0.5), steep_facet);
+                base_color = mix(panel_a, panel_b, slope_chk);
+                roughness  = mix(0.11, 0.15, slope_chk);
+                metallic   = 0.35;
+                emissive   = mix(emit_a, emit_b, slope_chk);
+
+                if (is_sloped > 0.001) {
+                    vec3 slope_mid_base = mix(seg_col * 0.009 + vec3(0.0008, 0.0016, 0.0045),
+                                              seg_col * 0.018 + vec3(0.0015, 0.0032, 0.0080),
+                                              clamp(pitch_aspect * 0.5 + 0.5, 0.0, 1.0));
+                    vec3 slope_sun_base = mix(seg_col * 0.024 + vec3(0.0020, 0.0048, 0.0120),
+                                              vec3(0.042, 0.118, 0.195),
+                                              steep_facet);
+                    vec3 slope_shd_base = vec3(0.0004, 0.0008, 0.0028);
+                    vec3 facet_base = mix(slope_mid_base, slope_sun_base, pow(sun_face, 0.85));
+                    facet_base      = mix(facet_base, slope_shd_base, pow(shadow_face, 0.75));
+
+                    vec3 slope_mid_emit = mix(seg_col * 0.002, seg_col * 0.005,
+                                              clamp(pitch_aspect * 0.5 + 0.5, 0.0, 1.0));
+                    vec3 slope_sun_emit = mix(seg_col * 0.006,
+                                              vec3(0.014, 0.046, 0.078),
+                                              steep_facet);
+                    vec3 slope_shd_emit = vec3(0.0002, 0.0004, 0.0012);
+                    vec3 facet_emit = mix(slope_mid_emit, slope_sun_emit, pow(sun_face, 0.90));
+                    facet_emit      = mix(facet_emit, slope_shd_emit, pow(shadow_face, 0.80));
+
+                    float facet_blend = mix(is_sloped * 0.38, 1.0, steep_facet);
+                    base_color = mix(base_color, facet_base * (0.76 + 0.48 * slope_chk), facet_blend);
+                    emissive   = mix(emissive, facet_emit * (0.80 + 0.40 * slope_chk), facet_blend);
+                    roughness  = mix(roughness, mix(0.22, 0.10, sun_face), steep_facet);
+                    metallic   = mix(metallic, mix(0.25, 0.52, sun_face), steep_facet);
+
+                    /* Crisp 0.25m (1 arcade source-cell) contour lines on steep facets (pyramids, cones, chute banks) */
+                    float cell_line = (1.0 - smoothstep(0.006, 0.024, cell_edge)) * steep_facet;
+                    vec3 cell_line_col = mix(seg_col * 0.38 + vec3(0.02, 0.06, 0.14),
+                                             seg_col * 1.35 + vec3(0.28, 0.68, 0.86),
+                                             sun_face);
+                    emissive += cell_line_col * cell_line * (0.45 + 0.75 * sun_face);
+                    local_spill += mix(vec3(0.0005, 0.0015, 0.005),
+                                       vec3(0.008, 0.024, 0.042) * steep_facet,
+                                       sun_face) * is_sloped;
                 }
-                clearcoat = 1.0;
+                clearcoat = mix(0.85, 0.45 + 0.45 * sun_face, steep_facet);
             }
 
-            /* 3D Chamfered Tile Edge Bevel (ch = 0.03) + Colored Light Spill from Tron Grid Gap */
-            float spill_scale = (mat_id == 3) ? 0.22 : 1.0;
+            /* 3D Chamfered Tile Edge Bevel (ch = 0.022) + Focused Light Spill from Tron Grid Gap */
+            float spill_scale = (mat_id == 3) ? 0.22 : (1.0 - 0.35 * is_sloped);
             if (min_edge < gap + ch) {
                 float bt = clamp((min_edge - gap) / ch, 0.0, 1.0);
                 vec2 bgrad = sign(tuv - 0.5) * smoothstep(0.5 - (gap + ch), 0.5 - gap, c_dist);
-                N = normalize(N + (T * bgrad.x + B * bgrad.y) * (1.0 - bt) * 0.78);
-                local_spill += seg_col * (1.0 - bt) * 0.85 * spill_scale;
+                N = normalize(N + (T * bgrad.x + B * bgrad.y) * (1.0 - bt) * 0.78 * (1.0 - 0.50 * is_sloped));
+                local_spill += seg_col * (1.0 - bt) * 0.42 * spill_scale;
             }
-            /* Subtle glossy radiosity spill from the glowing Tron grid across the tile face */
-            float grid_spill = exp(-(min_edge - gap) * 9.5);
-            local_spill += seg_col * grid_spill * 0.28 * spill_scale;
+            /* Tightly focused neon radiosity spill right beside the glowing Tron grid gap */
+            float grid_spill = exp(-(min_edge - gap) * 24.0);
+            local_spill += seg_col * grid_spill * 0.08 * spill_scale;
 
             /* Banked-corner & funnel 0.5m slope-contour sub-grid + azimuthal bank lighting */
             if (diag_bank > 0.01) {
-                float sub_line = smoothstep(gap * 1.4, gap * 0.25, sub_edge) * diag_bank;
-                emissive += (seg_col * 1.85 + vec3(0.42) * sub_line) * sub_line * 0.75;
-                vec2 bank_dir = N.xy / max(slope_mag, 0.001);
-                float bank_az = 0.5 + 0.5 * dot(bank_dir, normalize(vec2(-0.65, -0.76)));
-                local_spill += (seg_col * 0.38 + vec3(0.12, 0.18, 0.28)) * diag_bank * (0.35 + 0.65 * bank_az);
+                float sub_line = (1.0 - smoothstep(gap * 0.25, gap * 1.2, sub_edge)) * diag_bank;
+                emissive += (seg_col * 0.85 + vec3(0.20) * sub_line) * sub_line * (0.28 + 0.55 * sun_face);
             }
         }
     } else if (mat_id == 4) {
-        /* Bright Neon Perimeter Rail on Open Edges (space.py line 87: emit = col * 5.5) */
-        base_color = vec3(0.02, 0.02, 0.02);
-        roughness = 0.16;
-        metallic = 0.0;
-        clearcoat = 0.5;
-        /* Thin perimeter rails read brighter than the tile grid, with a white-hot center strip. */
-        float rail_center = 1.0 - smoothstep(0.0, 0.42, abs(fract(v_uv.y) - 0.5));
-        float top_mask = smoothstep(0.25, 0.92, N.z);
-        emissive = seg_col * 4.4 + vec3(1.65) * top_mask * (0.45 + 0.55 * rail_center);
+        if (seg_col.r > seg_col.g * 2.5) {
+            /*
+             * Practice Red-Neon / Brushed-Chrome Tubular Obstacle Bar:
+             * Deep crimson-red cylindrical tube with a crisp specular/neon top ridge
+             * and periodic dark-chrome coupler bands along v_uv.x.
+             */
+            float top_mask = smoothstep(-0.15, 0.92, N.z);
+            float ridge = pow(clamp(N.z, 0.0, 1.0), 3.2);
+            float coupler = 1.0 - smoothstep(0.018, 0.055, abs(fract(v_uv.x * 2.0) - 0.5));
+            base_color = mix(vec3(0.42, 0.018, 0.025), vec3(0.08, 0.09, 0.12), coupler);
+            roughness  = mix(0.11, 0.18, coupler);
+            metallic   = mix(0.35, 0.92, coupler);
+            clearcoat  = 1.0;
+            clearcoat_roughness = 0.025;
+            emissive = mix(
+                vec3(1.15, 0.05, 0.07) * (0.28 + 0.72 * top_mask) +
+                vec3(0.62, 0.18, 0.14) * ridge,
+                vec3(0.06, 0.02, 0.02),
+                coupler
+            );
+            local_spill += vec3(0.24, 0.02, 0.03) * (0.35 + 0.65 * top_mask);
+        } else {
+            /*
+             * Dark Obsidian Parapet / Perimeter Rail with Hot Neon Top Rim:
+             * Keep the vertical skirt dark metallic gunmetal so step risers and
+             * parapet side walls read as dark architectural steps with directional
+             * contrast, while lighting the top lip at hot neon intensity.
+             */
+            float wall_az = clamp((N.x - N.y) * 0.70710678 * 0.5 + 0.5, 0.0, 1.0);
+            base_color = mix(vec3(0.004, 0.006, 0.012), vec3(0.016, 0.028, 0.046), wall_az);
+            roughness = 0.18;
+            metallic = 0.88;
+            clearcoat = 0.65;
+            float uv_y = fract(v_uv.y);
+            float top_mask = smoothstep(0.35, 0.92, N.z);
+            float top_wire = (1.0 - smoothstep(0.0, 0.34, min(uv_y, 1.0 - uv_y))) * top_mask;
+            float side_lip = (1.0 - smoothstep(0.0, 0.10, min(uv_y, 1.0 - uv_y))) * (1.0 - top_mask);
+            float rim_wire = max(top_wire, side_lip * 0.55);
+            emissive = seg_col * (0.012 + 0.022 * wall_az + 3.95 * rim_wire) +
+                       vec3(1.25) * pow(top_wire, 2.0);
+        }
     } else if (mat_id == 5) {
         /* Arcade Bumper Glossy Clearcoated Dome (space.py line 129) */
         base_color = seg_col * 0.55;
@@ -372,11 +488,12 @@ void main() {
         clearcoat_roughness = 0.02;
         emissive = seg_col * 0.35;
     } else if (mat_id == 6) {
-        /* Sheer Dark Metallic Hull & Tapered Floating Underside (space.py lines 48, 66, 108) */
-        base_color = vec3(0.018, 0.020, 0.028);
+        /* Sheer Dark Metallic Hull, Step Risers & Tapered Floating Underside */
+        float wall_az = clamp((N.x - N.y) * 0.70710678 * 0.5 + 0.5, 0.0, 1.0);
+        base_color = mix(vec3(0.005, 0.007, 0.014), vec3(0.016, 0.026, 0.042), wall_az);
         roughness = 0.22;
-        metallic = 1.0;
-        clearcoat = 0.50;
+        metallic = 0.92;
+        clearcoat = 0.45;
         /* Colored light spill on the dark metallic hull from the 5 horizontal neon bands */
         float dz = v_uv.y; /* vertical distance below deck lip (0..3), or 3..4 on tapered hull */
         if (dz > 0.0 && dz < 2.98) {
@@ -384,7 +501,7 @@ void main() {
                 min(abs(dz - 0.55), abs(dz - 1.05)),
                 min(min(abs(dz - 1.55), abs(dz - 2.05)), abs(dz - 2.50))
             );
-            local_spill += seg_col * exp(-d_band * 12.0) * 0.55;
+            local_spill += seg_col * exp(-d_band * 14.0) * (0.08 + 0.14 * wall_az);
         } else if (dz >= 2.98) {
             /* Sleek Dark-Metallic Tapered WipEout Underside Hull (space.py line 48: base=(.006,.006,.009), rough=.35, metal=1.0) */
             float t_taper = clamp(dz - 3.0, 0.0, 1.0);
@@ -399,7 +516,7 @@ void main() {
             local_spill += seg_col * exp(-t_taper * 4.5) * 0.08;
             /* Subtle metallic ridge highlight along the tapered facet seam */
             float edge_d = 0.5 - abs(fract(v_uv.x) - 0.5);
-            float seam = smoothstep(0.024, 0.0, edge_d);
+            float seam = 1.0 - smoothstep(0.0, 0.024, edge_d);
             local_spill += (seg_col * 0.16 + vec3(0.04, 0.06, 0.10)) * seam;
             /* Tightly focused thruster engine glow right at the bottom tip (t_taper -> 1.0) */
             float tip_prox = 1.0 - t_taper;
@@ -600,7 +717,7 @@ void main() {
                                           max(0.035, base_r * 0.075), 2.0));
             float crosshair = (exp(-abs(rel.x) * 15.0) +
                                exp(-abs(rel.y) * 15.0)) *
-                              smoothstep(base_r * 2.1, base_r * 0.55, d_xy);
+                              (1.0 - smoothstep(base_r * 0.55, base_r * 2.1, d_xy));
             vec3 warning_col = mix(vec3(1.00, 0.56, 0.06),
                                    vec3(1.00, 0.12, 0.44), armed);
             emissive += warning_col * (warning_ring * (0.32 + armed * 1.75) +
@@ -627,26 +744,26 @@ void main() {
 
         if (d_goal < g_rad * 4.5 && abs(dz_goal) < 3.5) {
             /* 1. Floor Target Bullseye Rings, Threshold Line & Focused Proximity Glow */
-            if (N.z > 0.25 && mat_id == 3 && abs(dz_goal) < 0.35) {
+            if (N.z > 0.25 && mat_id == 3 && abs(dz_goal) < 0.015) {
                 float ring_outer = exp(-pow((d_goal - g_rad) / 0.065, 2.0));
                 float ring_inner = exp(-pow((d_goal - g_rad * 0.48) / 0.055, 2.0));
                 float sonar_p = fract(d_goal / (g_rad * 1.15) + u_camera_pos_time.w * (0.85 + 1.85 * approach_glow));
-                float sonar_r = exp(-pow((sonar_p - 0.5) * 5.5, 2.0)) * smoothstep(g_rad * 1.8, g_rad * 0.15, d_goal);
+                float sonar_r = exp(-pow((sonar_p - 0.5) * 5.5, 2.0)) * (1.0 - smoothstep(g_rad * 0.15, g_rad * 1.8, d_goal));
                 vec3 ring_col = mix(vec3(0.10, 0.95, 0.82), vec3(1.00, 0.78, 0.16), max(ring_inner, 0.50 * approach_glow));
-                emissive += ring_col * (ring_outer * 1.85 + ring_inner * 2.25 + sonar_r * (0.35 + 0.95 * approach_glow)) *
-                            (0.85 + 1.15 * approach_glow);
+                emissive += ring_col * (ring_outer * 0.55 + ring_inner * 0.65 + sonar_r * (0.15 + 0.35 * approach_glow)) *
+                            (0.45 + 0.55 * approach_glow);
 
                 /* Focused Finish Line Threshold Glow directly beneath the 3D Gate Arch */
                 float d_thresh = abs(along_f + g_rad * 0.72);
                 if (d_thresh < 0.42 && abs(across_r) < g_rad * 2.2) {
                     float th_glow = exp(-d_thresh * 8.0);
                     emissive += mix(vec3(0.12, 0.96, 0.84), vec3(1.00, 0.80, 0.18), 0.55 * approach_glow) *
-                                th_glow * (0.25 + 0.75 * approach_glow);
+                                th_glow * (0.15 + 0.35 * approach_glow);
                 }
             }
 
             /* 2. 3D Finish Gate Arch Neon Energy Build-Up (keep dark metal mat_id==6 dark & solid!) */
-            if (dz_goal > 0.03 && d_goal < g_rad * 3.2) {
+            if (dz_goal > 0.05 && d_goal < g_rad * 3.2) {
                 float arch_wave = 0.5 + 0.5 * sin(dz_goal * 5.2 - abs(across_r) * 2.0 -
                                                   u_camera_pos_time.w * (3.2 + 7.5 * approach_glow));
                 if (mat_id == 4 || mat_id == 9) {
@@ -680,6 +797,7 @@ void main() {
     /* --- Cook-Torrance Dual-Lobe (Base + Clearcoat) GGX Direct White Sun Key Light --- */
     vec3 H = normalize(V + L);
     float NdotL = max(dot(N, L), 0.0);
+    float NdotL_diff = max(dot(N, L_eff), 0.0);
     float NdotV = max(dot(N, V), 0.001);
     float NdotH = max(dot(N, H), 0.0);
     float VdotH = max(dot(V, H), 0.0);
@@ -701,7 +819,9 @@ void main() {
     float shadow = sample_shadow_pcf(v_light_clip, N, L) * sphere_shadow;
     /* Crisp white-blue key light (space.py line 177: energy = 2.2, color = (.92, .94, 1.0)) */
     vec3 sun_radiance = vec3(2.15, 2.20, 2.35);
-    vec3 direct = (diffuse + specular * (1.0 - Fc) + vec3(spec_coat)) * sun_radiance * NdotL * shadow;
+    vec3 direct = (diffuse * NdotL_diff * slope_light_mod +
+                   (specular * (1.0 - Fc) + vec3(spec_coat)) * NdotL * 0.45) *
+                  sun_radiance * shadow;
 
     /* --- Deep Space Nebula & Planet Gloss Reflections (IBL) --- */
     vec3 R = reflect(-V, N);
@@ -709,7 +829,7 @@ void main() {
     float Fc_ibl = (0.04 + 0.96 * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0)) * clearcoat;
     vec3 kD_ibl = (vec3(1.0) - F_ibl) * (1.0 - metallic) * (1.0 - Fc_ibl);
 
-    vec3 env_refl = eval_space_background(ro, R, L, false) * ((N.z < -0.1) ? 0.12 : 1.6);
+    vec3 env_refl = eval_space_nebula_and_stars(R, false) * ((N.z < -0.1) ? 0.12 : 0.42);
     float glass_sheen = 0.0;
     if (mat_id <= 3 && N.z > 0.25) {
         /* The floor is polished: it mirrors the marble and the steelie for real. */
@@ -723,11 +843,11 @@ void main() {
                 env_refl = vec3(0.012, 0.012, 0.016);
             }
         }
-        glass_sheen = 0.11;
+        glass_sheen = 0.035;
     }
     vec3 ibl_diff = kD_ibl * base_color * vec3(0.18, 0.20, 0.28);
-    vec3 ibl_spec = env_refl * mix(F_ibl, F0, roughness * 0.4) * (1.0 - Fc_ibl) +
-                    env_refl * max(Fc_ibl, glass_sheen);
+    vec3 ibl_spec = (env_refl * mix(F_ibl, F0, roughness * 0.4) * (1.0 - Fc_ibl) +
+                     env_refl * max(Fc_ibl, glass_sheen)) * slope_light_mod;
 
     vec3 color = (ibl_diff + ibl_spec + local_spill * (base_color * 1.4 + vec3(0.18))) * contact_ao +
                  direct + emissive;

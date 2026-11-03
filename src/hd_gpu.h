@@ -45,12 +45,20 @@ typedef struct HdGpuCourseMeshProbe {
     uint64_t topology_hash;
     uint32_t vertex_count;
     uint32_t index_count;
+    uint32_t vertex_capacity;
+    uint32_t index_capacity;
     uint32_t terrain_vertex_count;
     uint32_t terrain_index_count;
     uint32_t finish_vertex_count;
     uint32_t finish_index_count;
     float finish_height;
     float first_terrain_triangle_z[3];
+    bool all_vertices_finite;
+    bool indices_in_bounds;
+    uint32_t explicit_wall_count;
+    float explicit_wall_endpoints[10][6];
+    float explicit_wall_aabb_min[10][3];
+    float explicit_wall_aabb_max[10][3];
 } HdGpuCourseMeshProbe;
 
 static inline uint32_t hd_gpu_float_bits(float value)
@@ -102,6 +110,37 @@ static inline bool hd_gpu_course_mesh_key_equal(HdGpuCourseMeshKey left,
 /* CPU-only deterministic diagnostic; performs no SDL/GPU operation. */
 bool hd_gpu_probe_course_mesh(const RenderView *view,
                               HdGpuCourseMeshProbe *probe);
+
+typedef struct HdGpuSplashProbe {
+    Vec3 marble_position;
+    float marble_radius;
+    Quaternion marble_orientation;
+    Vec3 camera_target;
+    Vec3 camera_eye;
+    Vec3 camera_eye_offset;
+    float camera_distance_scale;
+    bool steelie_active;
+    Vec3 steelie_position;
+    float steelie_radius;
+    uint32_t active_hazard_count;
+    uint32_t ui_vertex_count;
+    uint32_t ui_vertex_capacity;
+    uint64_t ui_content_hash;
+    float ui_min_x;
+    float ui_min_y;
+    float ui_max_x;
+    float ui_max_y;
+    bool neon_quads_cover_discard;
+    bool echo_quads_cover_discard;
+} HdGpuSplashProbe;
+
+bool hd_gpu_parse_splash_preview_time(const char *text, float *out_seconds);
+bool hd_gpu_probe_splash_scene(const RenderView *view,
+                               HdCameraProfile profile,
+                               float splash_time,
+                               int width,
+                               int height,
+                               HdGpuSplashProbe *probe);
 
 /*
  * Configure HDR10 ST2084 (PQ + BT.2020) output parameters.

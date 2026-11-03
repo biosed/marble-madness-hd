@@ -87,6 +87,45 @@ void main() {
         float arc_mask = 1.0 - smoothstep(prog - 0.01, prog + 0.01, ang);
         rgb = mix(vec3(0.14, 0.17, 0.22), v_color.rgb, arc_mask);
         alpha = v_color.a * cov;
+    } else if (mode == 4) {
+        /* Anti-aliased SDF Neon Laser Tube & Chrome Bevel Stroke (for Hero Splash Logo) */
+        float seg_len = v_params.x;
+        float radius = v_params.y;
+        float halo_scale = max(v_params.z, 1.0);
+        vec2 p = vec2(v_uv.x - clamp(v_uv.x, 0.0, seg_len), v_uv.y);
+        float dist = length(p);
+        float d = dist - radius;
+        float body = 1.0 - smoothstep(-0.75, 0.75, d);
+        float halo = exp(-max(0.0, d) / max(radius * halo_scale, 1.25)) * 0.52;
+        float cov = clamp(body + halo, 0.0, 1.0);
+        if (cov <= 0.002) discard;
+
+        /* Incandescent center filament + upper chrome bevel sheen */
+        float core = exp(- (dist * dist) / max(radius * radius * 0.42, 0.5));
+        float sheen = clamp(0.5 - v_uv.y / max(radius * 2.0, 1.0), 0.0, 1.0);
+        vec3 tube_col = mix(v_color.rgb, vec3(1.0, 0.99, 0.96), clamp(core * 0.62 + sheen * 0.24, 0.0, 0.85));
+        rgb = mix(v_color.rgb * 0.90, tube_col, body);
+        alpha = v_color.a * cov;
+    } else if (mode == 5) {
+        /* Symmetric Arcade Sonic Echo Wave Arc (((( MARBLE )))) */
+        float rad = v_params.x;
+        float thick = v_params.y;
+        float dir_sign = v_params.z >= 0.0 ? 1.0 : -1.0;
+        float half_span = abs(v_params.z);
+        float r = length(v_uv);
+        float d_ring = abs(r - rad) - thick;
+        float ang = atan(v_uv.y, v_uv.x * dir_sign);
+        float ang_over = abs(ang) - half_span;
+        float d_arc = max(d_ring, ang_over * rad * 0.85);
+        float body = 1.0 - smoothstep(-0.8, 0.8, d_arc);
+        float halo = exp(-max(0.0, d_ring) / max(thick * 1.8, 1.5)) *
+                     (1.0 - smoothstep(half_span * 0.85, half_span * 1.18, abs(ang))) * 0.50;
+        float tip_fade = 1.0 - smoothstep(half_span * 0.65, half_span * 1.02, abs(ang));
+        float cov = clamp((body + halo) * tip_fade, 0.0, 1.0);
+        if (cov <= 0.002) discard;
+        float core = exp(- (d_ring * d_ring) / max(thick * thick * 0.45, 0.5));
+        rgb = mix(v_color.rgb, vec3(0.95, 0.99, 1.0), core * body * 0.65);
+        alpha = v_color.a * cov;
     }
 
     if (v_hdr_info.x > 0.5) {

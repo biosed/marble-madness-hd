@@ -1,4 +1,5 @@
 #include "hd_gpu.h"
+#include "levels_arcade_preview.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -293,6 +294,337 @@ int main(void)
           "asset content mismatch fails closed to immutable mesh");
     CHECK(!hd_gpu_probe_course_mesh(NULL, &repeated_probe),
           "null RenderView fails cleanly without GPU work");
+    {
+        static const NativeCourseWall sample_walls[] = {
+            {
+                .id = 1,
+                .patch_id = 17,
+                .type_id = 1,
+                .region_id = 1,
+                .flags = NATIVE_COURSE_WALL_TWO_SIDED |
+                         NATIVE_COURSE_WALL_COLLIDABLE,
+                .x0_q = 64,
+                .y0_q = 128,
+                .x1_q = 192,
+                .y1_q = 128,
+                .bottom0_q = 0,
+                .bottom1_q = 0,
+                .top0_q = 128,
+                .top1_q = 128,
+            },
+        };
+        HdGpuCourseMeshProbe wall_probe_a;
+        HdGpuCourseMeshProbe wall_probe_b;
+        uint32_t saved_features = asset.required_features;
+
+        asset.required_features |= NATIVE_COURSE_FEATURE_EXPLICIT_WALLS;
+        asset.walls = sample_walls;
+        asset.wall_count = 1;
+        asset.content_hash = native_course_content_hash(&asset);
+        CHECK(hd_gpu_probe_course_mesh(&immutable, &wall_probe_a) &&
+                  hd_gpu_probe_course_mesh(&immutable, &wall_probe_b),
+              "explicit-wall tubular bar + end-post mesh probe builds "
+              "without a GPU device");
+        CHECK(wall_probe_a.terrain_vertex_count ==
+                  immutable_probe.terrain_vertex_count + 352 &&
+                  wall_probe_a.terrain_index_count ==
+                      immutable_probe.terrain_index_count + 528 &&
+                  wall_probe_a.finish_vertex_count == 376 &&
+                  wall_probe_a.finish_index_count == 564 &&
+                  wall_probe_a.content_hash == wall_probe_b.content_hash &&
+                  wall_probe_a.topology_hash == wall_probe_b.topology_hash,
+              "explicit-wall tubular bar + two end posts emit deterministic "
+              "+352/+528 vertex/index geometry");
+        asset.required_features = saved_features;
+        asset.walls = NULL;
+        asset.wall_count = 0;
+        asset.content_hash = native_course_content_hash(&asset);
+    }
+    {
+        static const struct {
+            float x0_cells, y0_cells, x1_cells, y1_cells;
+            float z_bot0, z_bot1;
+        } expected_practice_bars[10] = {
+            {24.00f, 12.00f, 24.00f, 16.00f,  0.0000f, -0.1875f},
+            {12.00f, 24.00f, 16.00f, 24.00f,  0.0000f, -0.1875f},
+            {24.00f, 16.00f, 28.00f, 16.00f, -0.1875f, -0.3750f},
+            {16.00f, 24.00f, 16.00f, 28.00f, -0.1875f, -0.3750f},
+            {24.00f, 24.00f, 28.00f, 24.00f, -0.3750f, -0.5625f},
+            {24.00f, 24.00f, 24.00f, 28.00f, -0.3750f, -0.5625f},
+            {30.00f, 24.00f, 34.00f, 24.00f, -0.5625f, -0.7500f},
+            {24.00f, 30.00f, 24.00f, 34.00f, -0.5625f, -0.7500f},
+            {52.00f, 36.50f, 52.00f, 47.00f, -1.1250f, -1.1250f},
+            {36.25f, 51.00f, 48.00f, 51.00f, -1.1250f, -1.1250f},
+        };
+        const NativeLevel *practice_level =
+            native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_PRACTICE);
+        RenderView practice_view = {0};
+        HdGpuCourseMeshProbe practice_probe;
+        HdGpuCourseMeshProbe practice_repeat;
+        bool rails_match = true;
+        uint32_t w;
+
+        practice_view.level = practice_level;
+        CHECK(practice_level != NULL && practice_level->course != NULL &&
+                  practice_level->course->course_id ==
+                      NATIVE_COURSE_ID_PRACTICE &&
+                  practice_level->course->wall_count == 10u &&
+                  hd_gpu_probe_course_mesh(&practice_view, &practice_probe) &&
+                  hd_gpu_probe_course_mesh(&practice_view, &practice_repeat),
+              "production Practice course mesh probe builds deterministically");
+        printf("  probe practice=%016llx/%016llx/%u/%u terrain=%u/%u finish=%u/%u walls=%u\n",
+               (unsigned long long)practice_probe.content_hash,
+               (unsigned long long)practice_probe.topology_hash,
+               practice_probe.vertex_count, practice_probe.index_count,
+               practice_probe.terrain_vertex_count,
+               practice_probe.terrain_index_count,
+               practice_probe.finish_vertex_count,
+               practice_probe.finish_index_count,
+               practice_probe.explicit_wall_count);
+        CHECK(practice_probe.all_vertices_finite &&
+                  practice_probe.indices_in_bounds &&
+                  practice_probe.vertex_count > 0u &&
+                  practice_probe.vertex_count <
+                      practice_probe.vertex_capacity &&
+                  practice_probe.index_count > 0u &&
+                  practice_probe.index_count < practice_probe.index_capacity,
+              "production Practice mesh vertices are finite and within GPU "
+              "buffer capacity");
+        CHECK(practice_probe.vertex_count == 20619u &&
+                  practice_probe.index_count == 25719u &&
+                  practice_probe.terrain_vertex_count == 20243u &&
+                  practice_probe.terrain_index_count == 25155u &&
+                  practice_probe.finish_vertex_count == 376u &&
+                  practice_probe.finish_index_count == 564u &&
+                  fabsf(practice_probe.finish_height - 0.650f) < 0.000001f &&
+                  practice_probe.content_hash ==
+                      UINT64_C(0x5fdca4bed1243f8f) &&
+                  practice_probe.topology_hash ==
+                      UINT64_C(0x9617b870aad2cf3e) &&
+                  practice_probe.content_hash == practice_repeat.content_hash &&
+                  practice_probe.topology_hash ==
+                      practice_repeat.topology_hash,
+              "production Practice mesh vertex/index counts and topology hash "
+              "are pinned");
+        if (practice_probe.explicit_wall_count != 10u) {
+            rails_match = false;
+        }
+        for (w = 0; w < 10u && rails_match; ++w) {
+            const NativeCourseWall *wall = &practice_level->course->walls[w];
+            float h0 = fmaxf(0.08f,
+                             native_course_q_to_float(wall->top0_q) -
+                                 native_course_q_to_float(wall->bottom0_q));
+            float h1 = fmaxf(0.08f,
+                             native_course_q_to_float(wall->top1_q) -
+                                 native_course_q_to_float(wall->bottom1_q));
+            float ex0 = expected_practice_bars[w].x0_cells * 0.25f;
+            float ey0 = expected_practice_bars[w].y0_cells * 0.25f;
+            float ex1 = expected_practice_bars[w].x1_cells * 0.25f;
+            float ey1 = expected_practice_bars[w].y1_cells * 0.25f;
+            float ez0 = expected_practice_bars[w].z_bot0;
+            float ez1 = expected_practice_bars[w].z_bot1;
+            float exp_min_x = fminf(ex0, ex1) - 0.062f;
+            float exp_max_x = fmaxf(ex0, ex1) + 0.062f;
+            float exp_min_y = fminf(ey0, ey1) - 0.062f;
+            float exp_max_y = fmaxf(ey0, ey1) + 0.062f;
+            float exp_min_z = fminf(ez0, ez1);
+            float exp_max_z = fmaxf(ez0 + h0, ez1 + h1);
+            if (fabsf(practice_probe.explicit_wall_endpoints[w][0] - ex0) > 1e-5f ||
+                fabsf(practice_probe.explicit_wall_endpoints[w][1] - ey0) > 1e-5f ||
+                fabsf(practice_probe.explicit_wall_endpoints[w][2] - ez0) > 1e-5f ||
+                fabsf(practice_probe.explicit_wall_endpoints[w][3] - ex1) > 1e-5f ||
+                fabsf(practice_probe.explicit_wall_endpoints[w][4] - ey1) > 1e-5f ||
+                fabsf(practice_probe.explicit_wall_endpoints[w][5] - ez1) > 1e-5f ||
+                fabsf(practice_probe.explicit_wall_aabb_min[w][0] - exp_min_x) > 1e-5f ||
+                fabsf(practice_probe.explicit_wall_aabb_max[w][0] - exp_max_x) > 1e-5f ||
+                fabsf(practice_probe.explicit_wall_aabb_min[w][1] - exp_min_y) > 1e-5f ||
+                fabsf(practice_probe.explicit_wall_aabb_max[w][1] - exp_max_y) > 1e-5f ||
+                fabsf(practice_probe.explicit_wall_aabb_min[w][2] - exp_min_z) > 1e-5f ||
+                fabsf(practice_probe.explicit_wall_aabb_max[w][2] - exp_max_z) > 1e-5f) {
+                rails_match = false;
+            }
+        }
+        CHECK(rails_match,
+              "production Practice 10 tubular rails pin exact endpoints and "
+              "post-collared AABBs");
+    }
+    {
+        float parsed_t = -1.0f;
+        RenderView default_title = {0};
+        RenderView preview_title = {0};
+        RenderView playing_with_hazard = {0};
+        NativeHazardSpec dummy_hazard_spec = {
+            .type = HAZARD_ACID_OOZE,
+            .radius = 0.5f,
+        };
+        NativeHazardState dummy_hazard = {
+            .active = true,
+            .type = HAZARD_ACID_OOZE,
+            .effective_radius = 0.5f,
+        };
+        HdGpuSplashProbe def_arcade, def_arcade_repeat, def_wide, def_legacy;
+        HdGpuSplashProbe prv_arcade, prv_arcade_repeat, prv_wide, prv_legacy;
+        HdGpuSplashProbe playing_probe;
+        static const int viewports[6][2] = {
+            {1280, 720},
+            {1920, 1080},
+            {640, 360},
+            {960, 720},
+            {2560, 1080},
+            {480, 720},
+        };
+        static const float sample_times[4] = {0.0f, 1.25f, 2.5f, 7.3f};
+        bool quats_unit = true;
+        bool viewports_ok = true;
+        size_t v_i, t_i;
+
+        CHECK(hd_gpu_parse_splash_preview_time("0", &parsed_t) &&
+                  parsed_t == 0.0f &&
+                  hd_gpu_parse_splash_preview_time("1.25", &parsed_t) &&
+                  fabsf(parsed_t - 1.25f) < 1e-6f &&
+                  hd_gpu_parse_splash_preview_time("3600", &parsed_t) &&
+                  parsed_t == 3600.0f,
+              "valid MARBLE_SPLASH_PREVIEW timestamps parse cleanly");
+        CHECK(!hd_gpu_parse_splash_preview_time(NULL, &parsed_t) &&
+                  !hd_gpu_parse_splash_preview_time("", &parsed_t) &&
+                  !hd_gpu_parse_splash_preview_time("nan", &parsed_t) &&
+                  !hd_gpu_parse_splash_preview_time("inf", &parsed_t) &&
+                  !hd_gpu_parse_splash_preview_time("-inf", &parsed_t) &&
+                  !hd_gpu_parse_splash_preview_time("-0", &parsed_t) &&
+                  !hd_gpu_parse_splash_preview_time("-0.0", &parsed_t) &&
+                  !hd_gpu_parse_splash_preview_time("+1.25", &parsed_t) &&
+                  !hd_gpu_parse_splash_preview_time("-0.1", &parsed_t) &&
+                  !hd_gpu_parse_splash_preview_time("1.25abc", &parsed_t) &&
+                  !hd_gpu_parse_splash_preview_time(" 1.25", &parsed_t) &&
+                  !hd_gpu_parse_splash_preview_time("1e39", &parsed_t) &&
+                  !hd_gpu_parse_splash_preview_time("3600.1", &parsed_t),
+              "non-finite, negative (including -0), signed, trailing, and "
+              "overflow preview times are rejected");
+
+        level.hazards = &dummy_hazard_spec;
+        level.hazard_count = 1;
+
+        default_title.mode = GAME_TITLE;
+        default_title.level = native_practice_level();
+        default_title.marble_radius = 0.72f;
+        default_title.hazards = &dummy_hazard;
+        default_title.hazard_count = 1;
+
+        preview_title.mode = GAME_TITLE;
+        preview_title.level = &level;
+        preview_title.marble_radius = 0.155f;
+        preview_title.hazards = &dummy_hazard;
+        preview_title.hazard_count = 1;
+
+        playing_with_hazard = preview_title;
+        playing_with_hazard.mode = GAME_PLAYING;
+
+        CHECK(hd_gpu_probe_splash_scene(&default_title, HD_CAMERA_ARCADE,
+                                        1.25f, 1280, 720, &def_arcade) &&
+                  hd_gpu_probe_splash_scene(&default_title, HD_CAMERA_ARCADE,
+                                            1.25f, 1280, 720,
+                                            &def_arcade_repeat) &&
+                  hd_gpu_probe_splash_scene(&default_title, HD_CAMERA_WIDE,
+                                            1.25f, 1280, 720, &def_wide) &&
+                  hd_gpu_probe_splash_scene(&default_title, HD_CAMERA_LEGACY,
+                                            1.25f, 1280, 720, &def_legacy),
+              "default Practice splash probe builds across arcade/wide/legacy");
+        CHECK(hd_gpu_probe_splash_scene(&preview_title, HD_CAMERA_ARCADE,
+                                        1.25f, 1280, 720, &prv_arcade) &&
+                  hd_gpu_probe_splash_scene(&preview_title, HD_CAMERA_ARCADE,
+                                            1.25f, 1280, 720,
+                                            &prv_arcade_repeat) &&
+                  hd_gpu_probe_splash_scene(&preview_title, HD_CAMERA_WIDE,
+                                            1.25f, 1280, 720, &prv_wide) &&
+                  hd_gpu_probe_splash_scene(&preview_title, HD_CAMERA_LEGACY,
+                                            1.25f, 1280, 720, &prv_legacy),
+              "arcade-preview splash probe builds across arcade/wide/legacy");
+
+        CHECK(def_arcade.ui_content_hash == def_arcade_repeat.ui_content_hash &&
+                  prv_arcade.ui_content_hash ==
+                      prv_arcade_repeat.ui_content_hash &&
+                  memcmp(&def_arcade, &def_arcade_repeat, sizeof(def_arcade)) ==
+                      0 &&
+                  memcmp(&prv_arcade, &prv_arcade_repeat, sizeof(prv_arcade)) ==
+                      0,
+              "fixed-time splash pose and UI are deterministic on default "
+              "and arcade-preview Practice");
+
+        CHECK(fabsf(def_wide.camera_distance_scale -
+                    def_arcade.camera_distance_scale * 1.30f) < 1e-5f &&
+                  fabsf(prv_wide.camera_distance_scale -
+                        prv_arcade.camera_distance_scale * 1.30f) < 1e-5f &&
+                  fabsf(def_arcade.camera_eye_offset.z /
+                            hypotf(hypotf(def_arcade.camera_eye_offset.x,
+                                          def_arcade.camera_eye_offset.y),
+                                   def_arcade.camera_eye_offset.z) -
+                        0.5f) < 1e-5f &&
+                  fabsf(def_legacy.camera_eye_offset.x /
+                            def_legacy.camera_distance_scale -
+                        31.0f) < 1e-4f &&
+                  fabsf(def_legacy.camera_eye_offset.z /
+                            def_legacy.camera_distance_scale -
+                        36.5f) < 1e-4f,
+              "splash camera honors arcade/wide/legacy profiles on both "
+              "default and arcade-preview Practice");
+
+        CHECK(hd_gpu_probe_splash_scene(&playing_with_hazard, HD_CAMERA_ARCADE,
+                                        1.25f, 1280, 720, &playing_probe) &&
+                  playing_probe.active_hazard_count == 1u &&
+                  def_arcade.active_hazard_count == 0u &&
+                  prv_arcade.active_hazard_count == 0u,
+              "ordinary authoritative hazards render in gameplay and are "
+              "suppressed by the splash render gate");
+        level.hazards = NULL;
+        level.hazard_count = 0;
+
+        for (t_i = 0; t_i < 4; ++t_i) {
+            HdGpuSplashProbe p_def, p_prv;
+            float n_def, n_prv;
+            if (!hd_gpu_probe_splash_scene(&default_title, HD_CAMERA_ARCADE,
+                                           sample_times[t_i], 1280, 720,
+                                           &p_def) ||
+                !hd_gpu_probe_splash_scene(&preview_title, HD_CAMERA_ARCADE,
+                                           sample_times[t_i], 1280, 720,
+                                           &p_prv)) {
+                quats_unit = false;
+                break;
+            }
+            n_def = p_def.marble_orientation.x * p_def.marble_orientation.x +
+                    p_def.marble_orientation.y * p_def.marble_orientation.y +
+                    p_def.marble_orientation.z * p_def.marble_orientation.z +
+                    p_def.marble_orientation.w * p_def.marble_orientation.w;
+            n_prv = p_prv.marble_orientation.x * p_prv.marble_orientation.x +
+                    p_prv.marble_orientation.y * p_prv.marble_orientation.y +
+                    p_prv.marble_orientation.z * p_prv.marble_orientation.z +
+                    p_prv.marble_orientation.w * p_prv.marble_orientation.w;
+            if (!isfinite(n_def) || !isfinite(n_prv) ||
+                fabsf(n_def - 1.0f) > 1e-5f || fabsf(n_prv - 1.0f) > 1e-5f) {
+                quats_unit = false;
+            }
+        }
+        CHECK(quats_unit,
+              "synthetic splash marble orientation is a finite unit quaternion");
+
+        for (v_i = 0; v_i < 6; ++v_i) {
+            HdGpuSplashProbe vp;
+            int w = viewports[v_i][0];
+            int h = viewports[v_i][1];
+            if (!hd_gpu_probe_splash_scene(&default_title, HD_CAMERA_ARCADE,
+                                           1.25f, w, h, &vp) ||
+                vp.ui_vertex_count == 0 ||
+                vp.ui_vertex_count > vp.ui_vertex_capacity ||
+                !vp.neon_quads_cover_discard ||
+                !vp.echo_quads_cover_discard ||
+                vp.ui_min_x < 0.0f || vp.ui_min_y < 0.0f ||
+                vp.ui_max_x > (float)w || vp.ui_max_y > (float)h) {
+                viewports_ok = false;
+            }
+        }
+        CHECK(viewports_ok,
+              "splash UI respects vertex capacity, discard thresholds, and "
+              "viewport bounds across 720p/1080p/360p/4:3/ultrawide/narrow");
+    }
 
     if (failures != 0) {
         fprintf(stderr, "%d HD GPU overlay test(s) failed\n", failures);

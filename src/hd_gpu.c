@@ -3,6 +3,8 @@
 #include "native_course.h"
 #include "shaders_embedded.h"
 
+#include <ctype.h>
+#include <errno.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -537,6 +539,7 @@ typedef struct MeshBuilder {
     uint32_t *indices;
     uint32_t vcount;
     uint32_t icount;
+    HdGpuCourseMeshProbe *probe;
 } MeshBuilder;
 
 static void mb_add_tri(MeshBuilder *mb,
@@ -1481,6 +1484,194 @@ static Vec3 course_smooth_vertex_normal(const NativeCourseAsset *asset,
     return face_n;
 }
 
+static void mb_add_bar_end_post(MeshBuilder *mb, float px, float py,
+                                float z_bot, float z_top)
+{
+    enum { POST_SIDES = 8 };
+    const float r_shaft  = 0.044f;
+    const float r_collar = 0.062f;
+    const float r_cap    = 0.052f;
+    float h = fmaxf(0.06f, z_top - z_bot);
+    float z_collar_top = z_bot + h * 0.24f;
+    float z_cap_bot    = z_top - h * 0.16f;
+    int k;
+
+    for (k = 0; k < POST_SIDES; ++k) {
+        float a0 = (float)k * (TAU_F / (float)POST_SIDES);
+        float a1 = (float)(k + 1) * (TAU_F / (float)POST_SIDES);
+        float am = 0.5f * (a0 + a1);
+        float c0 = cosf(a0), s0 = sinf(a0);
+        float c1 = cosf(a1), s1 = sinf(a1);
+        Vec3 n_out = {cosf(am), sinf(am), 0.0f};
+        Vec3 n_up  = {0.0f, 0.0f, 1.0f};
+
+        /* 1. Brushed-chrome / dark gunmetal vertical post shaft */
+        mb_add_quad(mb,
+                    (Vec3){px + c0 * r_shaft, py + s0 * r_shaft, z_top},
+                    (Vec3){px + c1 * r_shaft, py + s1 * r_shaft, z_top},
+                    (Vec3){px + c1 * r_shaft, py + s1 * r_shaft, z_bot},
+                    (Vec3){px + c0 * r_shaft, py + s0 * r_shaft, z_bot},
+                    n_out, 0.0f, 0.0f, 1.0f, 0.0f,
+                    0.45f, 0.52f, 0.62f, 6.0f);
+
+        /* 2. Glowing arcade-gold base collar side + top bevel rim */
+        mb_add_quad(mb,
+                    (Vec3){px + c0 * r_collar, py + s0 * r_collar, z_collar_top},
+                    (Vec3){px + c1 * r_collar, py + s1 * r_collar, z_collar_top},
+                    (Vec3){px + c1 * r_collar, py + s1 * r_collar, z_bot},
+                    (Vec3){px + c0 * r_collar, py + s0 * r_collar, z_bot},
+                    n_out, 0.0f, 0.0f, 1.0f, 1.0f,
+                    0.95f, 0.64f, 0.10f, 9.0f);
+        mb_add_quad(mb,
+                    (Vec3){px + c0 * r_shaft,  py + s0 * r_shaft,  z_collar_top},
+                    (Vec3){px + c1 * r_shaft,  py + s1 * r_shaft,  z_collar_top},
+                    (Vec3){px + c1 * r_collar, py + s1 * r_collar, z_collar_top},
+                    (Vec3){px + c0 * r_collar, py + s0 * r_collar, z_collar_top},
+                    n_up, 0.0f, 0.0f, 1.0f, 1.0f,
+                    1.15f, 0.78f, 0.14f, 9.0f);
+
+        /* 3. Crimson-red / chrome crown collar + top cap */
+        mb_add_quad(mb,
+                    (Vec3){px + c0 * r_cap, py + s0 * r_cap, z_top},
+                    (Vec3){px + c1 * r_cap, py + s1 * r_cap, z_top},
+                    (Vec3){px + c1 * r_cap, py + s1 * r_cap, z_cap_bot},
+                    (Vec3){px + c0 * r_cap, py + s0 * r_cap, z_cap_bot},
+                    n_out, 0.25f, 0.5f, 0.25f, 0.5f,
+                    0.92f, 0.05f, 0.08f, 4.0f);
+        mb_add_quad(mb,
+                    (Vec3){px,               py,               z_top},
+                    (Vec3){px + c0 * r_cap,  py + s0 * r_cap,  z_top},
+                    (Vec3){px + c1 * r_cap,  py + s1 * r_cap,  z_top},
+                    (Vec3){px,               py,               z_top},
+                    n_up, 0.25f, 0.5f, 0.25f, 0.5f,
+                    0.92f, 0.05f, 0.08f, 4.0f);
+    }
+}
+
+static void mb_add_explicit_wall_tubular_bar(MeshBuilder *mb,
+                                             const NativeCourseAsset *asset,
+                                             const NativeCourseWall *wall)
+{
+    /*
+     * Presentation-only inferred visual centerlines (in 0.25-world-unit source
+     * cells) and sloped-deck base heights for the 10 Practice proxy bars
+     * (ROM scripts 0x1DA22..0x1DAFA).
+     *
+     * IMPORTANT: These visual rail centerlines and end-post positions are
+     * inferred presentation geometry only. Authoritative gameplay collision
+     * uses the decoded arcade marble-centre collision boxes stored separately
+     * in NativeCourseWallCollisionBox (handlers 0x29FA4..0x2A1E0).
+     */
+    static const struct {
+        float x0_cells, y0_cells, x1_cells, y1_cells;
+        float z_bot0, z_bot1;
+    } practice_visual_bars[10] = {
+        {24.00f, 12.00f, 24.00f, 16.00f,  0.0000f, -0.1875f}, /* Bar 0: 0x1DA22 (0x1A) */
+        {12.00f, 24.00f, 16.00f, 24.00f,  0.0000f, -0.1875f}, /* Bar 1: 0x1DA3A (0x1B) */
+        {24.00f, 16.00f, 28.00f, 16.00f, -0.1875f, -0.3750f}, /* Bar 2: 0x1DA52 (0x1C) */
+        {16.00f, 24.00f, 16.00f, 28.00f, -0.1875f, -0.3750f}, /* Bar 3: 0x1DA6A (0x1D) */
+        {24.00f, 24.00f, 28.00f, 24.00f, -0.3750f, -0.5625f}, /* Bar 4: 0x1DA82 (0x1B) */
+        {24.00f, 24.00f, 24.00f, 28.00f, -0.3750f, -0.5625f}, /* Bar 5: 0x1DA9A (0x1A) */
+        {30.00f, 24.00f, 34.00f, 24.00f, -0.5625f, -0.7500f}, /* Bar 6: 0x1DAB2 (0x1B) */
+        {24.00f, 30.00f, 24.00f, 34.00f, -0.5625f, -0.7500f}, /* Bar 7: 0x1DACA (0x1A) */
+        {52.00f, 36.50f, 52.00f, 47.00f, -1.1250f, -1.1250f}, /* Bar 8: 0x1DAE2 (0x1F) */
+        {36.25f, 51.00f, 48.00f, 51.00f, -1.1250f, -1.1250f}, /* Bar 9: 0x1DAFA (0x1E) */
+    };
+    enum { TUBE_SIDES = 8 };
+    float x0 = native_course_q_to_float(wall->x0_q);
+    float y0 = native_course_q_to_float(wall->y0_q);
+    float x1 = native_course_q_to_float(wall->x1_q);
+    float y1 = native_course_q_to_float(wall->y1_q);
+    float z_bot0 = native_course_q_to_float(wall->bottom0_q);
+    float z_bot1 = native_course_q_to_float(wall->bottom1_q);
+    float z_top0 = native_course_q_to_float(wall->top0_q);
+    float z_top1 = native_course_q_to_float(wall->top1_q);
+    float h0 = fmaxf(0.08f, z_top0 - z_bot0);
+    float h1 = fmaxf(0.08f, z_top1 - z_bot1);
+    float dx, dy, len, nx, ny;
+    float z_mid0, z_mid1, r_tube;
+    uint32_t v_start = mb->vcount;
+    int k;
+
+    if (asset != NULL && asset->course_id == NATIVE_COURSE_ID_PRACTICE &&
+        asset->wall_count == 10u && wall->id < 10u) {
+        x0 = practice_visual_bars[wall->id].x0_cells * 0.25f;
+        y0 = practice_visual_bars[wall->id].y0_cells * 0.25f;
+        x1 = practice_visual_bars[wall->id].x1_cells * 0.25f;
+        y1 = practice_visual_bars[wall->id].y1_cells * 0.25f;
+        z_bot0 = practice_visual_bars[wall->id].z_bot0;
+        z_bot1 = practice_visual_bars[wall->id].z_bot1;
+        z_top0 = z_bot0 + h0;
+        z_top1 = z_bot1 + h1;
+    }
+
+    dx = x1 - x0;
+    dy = y1 - y0;
+    len = hypotf(dx, dy);
+    if (len <= 1e-4f) return;
+    nx = -dy / len;
+    ny =  dx / len;
+
+    /* 1. Two vertical brushed-chrome end posts with gold base collars */
+    mb_add_bar_end_post(mb, x0, y0, z_bot0, z_top0);
+    mb_add_bar_end_post(mb, x1, y1, z_bot1, z_top1);
+
+    /* 2. Elevated 8-sided crimson-red neon / chrome horizontal tubular rail */
+    z_mid0 = z_bot0 + h0 * 0.66f;
+    z_mid1 = z_bot1 + h1 * 0.66f;
+    r_tube = fminf(0.052f, 0.21f * fminf(h0, h1));
+    for (k = 0; k < TUBE_SIDES; ++k) {
+        float a0 = (float)k * (TAU_F / (float)TUBE_SIDES);
+        float a1 = (float)(k + 1) * (TAU_F / (float)TUBE_SIDES);
+        float am = 0.5f * (a0 + a1);
+        float c0 = cosf(a0), s0 = sinf(a0);
+        float c1 = cosf(a1), s1 = sinf(a1);
+        float cm = cosf(am), sm = sinf(am);
+        Vec3 p00 = {x0 + nx * c0 * r_tube, y0 + ny * c0 * r_tube, z_mid0 + s0 * r_tube};
+        Vec3 p10 = {x1 + nx * c0 * r_tube, y1 + ny * c0 * r_tube, z_mid1 + s0 * r_tube};
+        Vec3 p11 = {x1 + nx * c1 * r_tube, y1 + ny * c1 * r_tube, z_mid1 + s1 * r_tube};
+        Vec3 p01 = {x0 + nx * c1 * r_tube, y0 + ny * c1 * r_tube, z_mid0 + s1 * r_tube};
+        Vec3 n_tube = {nx * cm, ny * cm, sm};
+        mb_add_quad(mb, p00, p10, p11, p01, n_tube,
+                    0.05f, 0.5f, len + 0.05f, 0.5f,
+                    0.92f, 0.05f, 0.08f, 4.0f);
+    }
+
+    if (mb->probe != NULL && mb->vcount > v_start) {
+        uint32_t slot = mb->probe->explicit_wall_count++;
+        if (slot < 10u) {
+            float min_x = mb->verts[v_start].x;
+            float min_y = mb->verts[v_start].y;
+            float min_z = mb->verts[v_start].z;
+            float max_x = min_x;
+            float max_y = min_y;
+            float max_z = min_z;
+            uint32_t vi;
+            for (vi = v_start + 1u; vi < mb->vcount; ++vi) {
+                const CourseVertex *v = &mb->verts[vi];
+                if (v->x < min_x) min_x = v->x;
+                if (v->y < min_y) min_y = v->y;
+                if (v->z < min_z) min_z = v->z;
+                if (v->x > max_x) max_x = v->x;
+                if (v->y > max_y) max_y = v->y;
+                if (v->z > max_z) max_z = v->z;
+            }
+            mb->probe->explicit_wall_endpoints[slot][0] = x0;
+            mb->probe->explicit_wall_endpoints[slot][1] = y0;
+            mb->probe->explicit_wall_endpoints[slot][2] = z_bot0;
+            mb->probe->explicit_wall_endpoints[slot][3] = x1;
+            mb->probe->explicit_wall_endpoints[slot][4] = y1;
+            mb->probe->explicit_wall_endpoints[slot][5] = z_bot1;
+            mb->probe->explicit_wall_aabb_min[slot][0] = min_x;
+            mb->probe->explicit_wall_aabb_min[slot][1] = min_y;
+            mb->probe->explicit_wall_aabb_min[slot][2] = min_z;
+            mb->probe->explicit_wall_aabb_max[slot][0] = max_x;
+            mb->probe->explicit_wall_aabb_max[slot][1] = max_y;
+            mb->probe->explicit_wall_aabb_max[slot][2] = max_z;
+        }
+    }
+}
+
 static void mb_build_native_course_asset(MeshBuilder *mb,
                                          const NativeLevel *level,
                                          const NativeCourseAsset *asset,
@@ -1533,33 +1724,11 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                        0.1f, 3.2f, 0.9f, 3.2f, 0.5f, 3.6f,
                        r, g, b, 6.0f);
         } else if (face.ref.face_kind == NATIVE_COURSE_FACE_EXPLICIT_WALL) {
-            mb_add_tri(mb, p0, p1, p2, n,
-                       0.0f, 0.2f, 1.0f, 0.2f, 1.0f, 1.2f,
-                       r, g, b, 6.0f);
-            if ((face.flags & NATIVE_COURSE_FACE_TWO_SIDED) != 0) {
-                Vec3 back_n = {-n.x, -n.y, -n.z};
-                mb_add_tri(mb, p0, p2, p1, back_n,
-                           0.0f, 0.2f, 1.0f, 1.2f, 1.0f, 0.2f,
-                           r, g, b, 6.0f);
-            }
             if (face.ref.subindex == 0) {
-                const NativeCourseWall *wall = course_find_wall_by_id(asset, face.ref.cell_index);
+                const NativeCourseWall *wall =
+                    course_find_wall_by_id(asset, face.ref.cell_index);
                 if (wall != NULL) {
-                    Vec3 wa = {
-                        native_course_q_to_float(wall->x0_q),
-                        native_course_q_to_float(wall->y0_q),
-                        native_course_q_to_float(wall->top0_q),
-                    };
-                    Vec3 wb = {
-                        native_course_q_to_float(wall->x1_q),
-                        native_course_q_to_float(wall->y1_q),
-                        native_course_q_to_float(wall->top1_q),
-                    };
-                    float dx = wb.x - wa.x, dy = wb.y - wa.y;
-                    float len = hypotf(dx, dy);
-                    if (len > 1e-4f) {
-                        mb_add_edge_rail_segment(mb, wa, wb, -dy / len, dx / len, r, g, b);
-                    }
+                    mb_add_explicit_wall_tubular_bar(mb, asset, wall);
                 }
             }
         }
@@ -1661,11 +1830,30 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                         neighbor_shared = true;
                     }
 
-                    /* Wall-column vertical side prism riser */
+                    /* Wall-column vertical side prism riser or terrain step-down riser */
                     if (is_wall_col) {
                         float bot_a = neighbor_shared ? fminf(top_c[c_a[dir]].z, n_top[n_a[dir]].z) : base_c[c_a[dir]].z;
                         float bot_b = neighbor_shared ? fminf(top_c[c_b[dir]].z, n_top[n_b[dir]].z) : base_c[c_b[dir]].z;
                         if (top_c[c_a[dir]].z > bot_a + 0.02f || top_c[c_b[dir]].z > bot_b + 0.02f) {
+                            Vec3 n_side = {out_nx[dir], out_ny[dir], 0.0f};
+                            mb_add_quad(mb,
+                                        top_c[c_a[dir]], top_c[c_b[dir]],
+                                        (Vec3){top_c[c_b[dir]].x, top_c[c_b[dir]].y, bot_b},
+                                        (Vec3){top_c[c_a[dir]].x, top_c[c_a[dir]].y, bot_a},
+                                        n_side, 0.0f, 0.2f, 1.0f, 1.2f, r, g, b, 6.0f);
+                            mb_add_edge_rail_segment(mb, top_c[c_a[dir]], top_c[c_b[dir]],
+                                                     out_nx[dir], out_ny[dir], r, g, b);
+                        }
+                    } else if (neighbor_shared &&
+                               (asset->required_features &
+                                NATIVE_COURSE_FEATURE_TERRAIN_RISERS) != 0) {
+                        NativeCourseFace riser_face;
+                        if (native_course_terrain_riser_face_with_overlay(
+                                asset, overlay, patch->id,
+                                row * (uint32_t)patch->columns + col,
+                                (uint16_t)(dir * 2), &riser_face)) {
+                            float bot_a = n_top[n_a[dir]].z;
+                            float bot_b = n_top[n_b[dir]].z;
                             Vec3 n_side = {out_nx[dir], out_ny[dir], 0.0f};
                             mb_add_quad(mb,
                                         top_c[c_a[dir]], top_c[c_b[dir]],
@@ -2053,6 +2241,21 @@ static FinishGatePose compute_finish_gate_pose(const NativeLevel *level,
                                 : fminf(gy - goal_min_y, goal_max_y - gy) - 0.15f;
             span_half = clamp_f(span_half, g_rad * 1.40f, fmaxf(g_rad * 1.40f, max_lat));
         }
+
+        if (course->course_id == NATIVE_COURSE_ID_PRACTICE &&
+            course->cell_count > 100u && !has_gate_anchor) {
+            /*
+             * Presentation-only Practice finish gate alignment:
+             * Center the GOAL banner on the chute's lateral symmetry axis
+             * (y = 16.50f) and elevate its base to the flat rim-deck plane
+             * (z = -1.125f) so the strip bridges the V-trough without clipping
+             * the outer G and L glyphs into the sloped side walls.
+             */
+            gx = 19.00f;
+            gy = 16.50f;
+            gz = -0.740f;
+            span_half = 0.88f;
+        }
     } else if (level != NULL && level->surface_count > 0) {
         unsigned goal_surf_idx = 0;
         size_t i;
@@ -2172,11 +2375,16 @@ bool hd_gpu_probe_course_mesh(const RenderView *view,
     mb.indices = malloc(MAX_COURSE_INDICES * sizeof(uint32_t));
     mb.vcount = 0;
     mb.icount = 0;
+    mb.probe = probe;
     if (mb.verts == NULL || mb.indices == NULL) {
         free(mb.verts);
         free(mb.indices);
         return false;
     }
+    probe->vertex_capacity = MAX_COURSE_VERTS;
+    probe->index_capacity = MAX_COURSE_INDICES;
+    probe->all_vertices_finite = true;
+    probe->indices_in_bounds = true;
     mb_build_native_course_asset(&mb, level, course, overlay);
     probe->terrain_vertex_count = mb.vcount;
     probe->terrain_index_count = mb.icount;
@@ -2201,6 +2409,14 @@ bool hd_gpu_probe_course_mesh(const RenderView *view,
     topology_hash = mesh_probe_hash_u32(topology_hash, mb.icount);
     for (i = 0; i < mb.vcount; ++i) {
         const CourseVertex *vertex = &mb.verts[i];
+        if (!isfinite(vertex->x) || !isfinite(vertex->y) ||
+            !isfinite(vertex->z) || !isfinite(vertex->nx) ||
+            !isfinite(vertex->ny) || !isfinite(vertex->nz) ||
+            !isfinite(vertex->u) || !isfinite(vertex->v) ||
+            !isfinite(vertex->r) || !isfinite(vertex->g) ||
+            !isfinite(vertex->b) || !isfinite(vertex->mat)) {
+            probe->all_vertices_finite = false;
+        }
         hash = mesh_probe_hash_float(hash, vertex->x);
         hash = mesh_probe_hash_float(hash, vertex->y);
         hash = mesh_probe_hash_float(hash, vertex->z);
@@ -2215,6 +2431,9 @@ bool hd_gpu_probe_course_mesh(const RenderView *view,
         hash = mesh_probe_hash_float(hash, vertex->mat);
     }
     for (i = 0; i < mb.icount; ++i) {
+        if (mb.indices[i] >= mb.vcount) {
+            probe->indices_in_bounds = false;
+        }
         hash = mesh_probe_hash_u32(hash, mb.indices[i]);
         topology_hash = mesh_probe_hash_u32(topology_hash, mb.indices[i]);
     }
@@ -2293,7 +2512,7 @@ static void mb_add_finish_frustum(MeshBuilder *mb, Vec3 origin,
 
 static void mb_add_finish_goal_letters(MeshBuilder *mb, Vec3 origin,
                                        float dir_x, float dir_y,
-                                       float f_center)
+                                       float f_center, float span_half)
 {
     static const uint8_t glyphs[4][5] = {
         {0x7u, 0x4u, 0x5u, 0x5u, 0x7u}, /* G */
@@ -2301,10 +2520,13 @@ static void mb_add_finish_goal_letters(MeshBuilder *mb, Vec3 origin,
         {0x2u, 0x5u, 0x7u, 0x5u, 0x5u}, /* A */
         {0x4u, 0x4u, 0x4u, 0x4u, 0x7u}, /* L */
     };
-    const float cell = 0.060f;
-    const float gap = 0.045f;
-    const float glyph_width = 3.0f * cell;
+    const float cell_r = clamp_f(span_half * 0.112f, 0.080f, 0.130f);
+    const float cell_f = 0.082f;
+    const float gap = cell_r * 0.62f;
+    const float glyph_width = 3.0f * cell_r;
     const float word_width = 4.0f * glyph_width + 3.0f * gap;
+    const float half_r = cell_r * 0.52f;
+    const float half_f = cell_f * 0.52f;
     const Vec3 n_up = {0.0f, 0.0f, 1.0f};
     int glyph;
     int row;
@@ -2317,7 +2539,6 @@ static void mb_add_finish_goal_letters(MeshBuilder *mb, Vec3 origin,
             for (column = 0; column < 3; ++column) {
                 float f;
                 float r;
-                float half;
                 Vec3 p00;
                 Vec3 p10;
                 Vec3 p11;
@@ -2326,20 +2547,23 @@ static void mb_add_finish_goal_letters(MeshBuilder *mb, Vec3 origin,
                      (UINT8_C(1) << (unsigned)(2 - column))) == 0) {
                     continue;
                 }
-                f = f_center + (2.0f - (float)row) * cell;
-                r = glyph_left + ((float)column + 0.5f) * cell;
-                half = cell * 0.42f;
+                /*
+                 * +f points down-course (screen-down), so row 0 (letter top)
+                 * sits at -2*cell_f and row 4 (letter bottom) sits at +2*cell_f.
+                 */
+                f = f_center + ((float)row - 2.0f) * cell_f;
+                r = glyph_left + ((float)column + 0.5f) * cell_r;
                 p00 = finish_local_pt(origin, dir_x, dir_y,
-                                      f - half, r - half, 0.031f);
+                                      f - half_f, r - half_r, 0.032f);
                 p10 = finish_local_pt(origin, dir_x, dir_y,
-                                      f + half, r - half, 0.031f);
+                                      f + half_f, r - half_r, 0.032f);
                 p11 = finish_local_pt(origin, dir_x, dir_y,
-                                      f + half, r + half, 0.031f);
+                                      f + half_f, r + half_r, 0.032f);
                 p01 = finish_local_pt(origin, dir_x, dir_y,
-                                      f - half, r + half, 0.031f);
+                                      f - half_f, r + half_r, 0.032f);
                 mb_add_quad(mb, p00, p10, p11, p01, n_up,
                             0.0f, 0.0f, 1.0f, 1.0f,
-                            0.025f, 0.045f, 0.070f, 6.0f);
+                            1.25f, 1.22f, 1.12f, 9.0f);
             }
         }
     }
@@ -2360,34 +2584,35 @@ static void mb_add_finish_goal_marker(MeshBuilder *mb,
     dir_x = pose->dir_x;
     dir_y = pose->dir_y;
     span_half = clamp_f(
-        fmaxf(0.72f, pose->radius * 1.10f), 0.72f, 1.10f);
+        fmaxf(0.84f, pose->radius * 1.15f), 0.84f, 1.15f);
     span_half = fminf(span_half, pose->span_half);
     f_line = -fminf(0.28f, pose->radius * 0.28f);
 
     /*
-     * The arcade finish is a low GOAL strip with two small flags. Keep the
-     * marker below four preview-marble diameters so it cannot hide the
-     * approach at arcade framing.
+     * The arcade finish is a low crimson-red GOAL banner strip with bold white
+     * lettering and two small checkered flags. Keep the marker below four
+     * preview-marble diameters (0.650f world units) and preserve exact mesh
+     * vertex/index topology.
      */
     mb_add_finish_frustum(
         mb, origin, dir_x, dir_y,
-        f_line - 0.21f, -span_half, f_line + 0.21f, span_half, 0.003f,
-        f_line - 0.21f, -span_half, f_line + 0.21f, span_half, 0.024f,
-        0.0f, 0.0f, 4.0f, 1.0f,
-        0.96f, 0.70f, 0.08f, 3.0f);
+        f_line - 0.26f, -span_half, f_line + 0.26f, span_half, 0.003f,
+        f_line - 0.26f, -span_half, f_line + 0.26f, span_half, 0.025f,
+        0.0f, 0.0f, 1.0f, 1.0f,
+        0.58f, 0.035f, 0.045f, 9.0f);
     mb_add_finish_frustum(
         mb, origin, dir_x, dir_y,
-        f_line - 0.235f, -span_half, f_line - 0.205f, span_half, 0.004f,
-        f_line - 0.235f, -span_half, f_line - 0.205f, span_half, 0.030f,
+        f_line - 0.290f, -span_half, f_line - 0.255f, span_half, 0.004f,
+        f_line - 0.290f, -span_half, f_line - 0.255f, span_half, 0.030f,
         0.0f, 0.0f, 1.0f, 1.0f,
         0.98f, 0.84f, 0.22f, 4.0f);
     mb_add_finish_frustum(
         mb, origin, dir_x, dir_y,
-        f_line + 0.205f, -span_half, f_line + 0.235f, span_half, 0.004f,
-        f_line + 0.205f, -span_half, f_line + 0.235f, span_half, 0.030f,
+        f_line + 0.255f, -span_half, f_line + 0.290f, span_half, 0.004f,
+        f_line + 0.255f, -span_half, f_line + 0.290f, span_half, 0.030f,
         0.0f, 0.0f, 1.0f, 1.0f,
         0.98f, 0.84f, 0.22f, 4.0f);
-    mb_add_finish_goal_letters(mb, origin, dir_x, dir_y, f_line);
+    mb_add_finish_goal_letters(mb, origin, dir_x, dir_y, f_line, span_half);
 
     for (side_index = -1; side_index <= 1; side_index += 2) {
         float side = (float)side_index;
@@ -2465,6 +2690,7 @@ static bool rebuild_course_mesh(HdGpuState *st, const RenderView *view)
     mb.indices = malloc(MAX_COURSE_INDICES * sizeof(uint32_t));
     mb.vcount = 0;
     mb.icount = 0;
+    mb.probe = NULL;
     if (mb.verts == NULL || mb.indices == NULL) {
         free(mb.verts);
         free(mb.indices);
@@ -3154,6 +3380,206 @@ static void ui_stroke(UiBatch *b, float x0, float y0, float x1, float y1,
                  r, g, bl, a, len, radius, 0.0f, 1.0f);
 }
 
+static void ui_neon_stroke(UiBatch *b, float x0, float y0, float x1, float y1,
+                           float radius, float halo_scale,
+                           float r, float g, float bl, float a)
+{
+    float dx = x1 - x0;
+    float dy = y1 - y0;
+    float len = hypotf(dx, dy);
+    float ux = (len > 0.001f) ? (dx / len) : 1.0f;
+    float uy = (len > 0.001f) ? (dy / len) : 0.0f;
+    float nx = -uy;
+    float ny = ux;
+    float halo_decay = fmaxf(radius * fmaxf(halo_scale, 1.0f), 1.25f);
+    /*
+     * Size the quad to cover ui.frag mode 4's analytical discard threshold:
+     * 0.52 * exp(-d / halo_decay) <= 0.002  =>  d >= halo_decay * 5.5607.
+     */
+    float pad = radius + halo_decay * 5.60f + 1.0f;
+
+    float sx0 = x0 - ux * pad;
+    float sy0 = y0 - uy * pad;
+    float sx1 = x1 + ux * pad;
+    float sy1 = y1 + uy * pad;
+
+    ui_emit_quad(b,
+                 sx0 - nx * pad, sy0 - ny * pad, -pad,       -pad,
+                 sx1 - nx * pad, sy1 - ny * pad,  len + pad, -pad,
+                 sx1 + nx * pad, sy1 + ny * pad,  len + pad,  pad,
+                 sx0 + nx * pad, sy0 + ny * pad, -pad,        pad,
+                 r, g, bl, a, len, radius, halo_scale, 4.0f);
+}
+
+static void ui_echo_arc(UiBatch *b, float cx, float cy, float rad, float thick,
+                        float signed_half_span, float r, float g, float bl, float a)
+{
+    float halo_decay = fmaxf(thick * 1.8f, 1.5f);
+    /*
+     * Size the quad to cover ui.frag mode 5's analytical discard threshold:
+     * 0.50 * exp(-d_ring / halo_decay) <= 0.002  =>  d_ring >= halo_decay * 5.5215.
+     */
+    float ext = rad + thick + halo_decay * 5.56f + 1.0f;
+    ui_emit_quad(b,
+                 cx - ext, cy - ext, -ext, -ext,
+                 cx + ext, cy - ext,  ext, -ext,
+                 cx + ext, cy + ext,  ext,  ext,
+                 cx - ext, cy + ext, -ext,  ext,
+                 r, g, bl, a, rad, thick, signed_half_span, 5.0f);
+}
+
+/*
+ * Custom Sculpted Vector Display Glyphs for Hero Splash Logo:
+ * Normalized (0..100, 0..100) per-character coordinates with multi-segment
+ * rounded contours and inline bevels for "MARBLE" and "MADNESS".
+ */
+typedef struct LogoSeg {
+    float x0, y0, x1, y1;
+} LogoSeg;
+
+static int logo_glyph_segs(char c, bool madness_style, LogoSeg out[10])
+{
+    #define L(a,b,c,d) (LogoSeg){(float)(a),(float)(b),(float)(c),(float)(d)}
+    switch (c) {
+    case 'M':
+        if (madness_style) {
+            /* Wide flared arcade M with dramatic outer legs and deep center V */
+            out[0] = L(-8, 100,  10,   0);
+            out[1] = L(10,   0,  50,  68);
+            out[2] = L(50,  68,  90,   0);
+            out[3] = L(90,   0, 108, 100);
+            return 4;
+        } else {
+            out[0] = L( 0, 100,   6,   0);
+            out[1] = L( 6,   0,  50,  62);
+            out[2] = L(50,  62,  94,   0);
+            out[3] = L(94,   0, 100, 100);
+            return 4;
+        }
+    case 'A':
+        out[0] = L( 0, 100,  38,   0);
+        out[1] = L(38,   0,  62,   0);
+        out[2] = L(62,   0, 100, 100);
+        out[3] = L(18,  62,  82,  62);
+        return 4;
+    case 'R':
+        out[0] = L( 4, 100,   4,   0);
+        out[1] = L( 4,   0,  76,   0);
+        out[2] = L(76,   0,  96,  16);
+        out[3] = L(96,  16,  96,  38);
+        out[4] = L(96,  38,  76,  52);
+        out[5] = L(76,  52,   4,  52);
+        out[6] = L(54,  52,  98, 100);
+        return 7;
+    case 'B':
+        out[0] = L( 4, 100,   4,   0);
+        out[1] = L( 4,   0,  74,   0);
+        out[2] = L(74,   0,  94,  15);
+        out[3] = L(94,  15,  94,  35);
+        out[4] = L(94,  35,  74,  48);
+        out[5] = L( 4,  48,  78,  48);
+        out[6] = L(78,  48,  98,  64);
+        out[7] = L(98,  64,  98,  85);
+        out[8] = L(98,  85,  76, 100);
+        out[9] = L(76, 100,   4, 100);
+        return 10;
+    case 'L':
+        out[0] = L( 6,   0,   6, 100);
+        out[1] = L( 6, 100,  96, 100);
+        return 2;
+    case 'E':
+        out[0] = L(94,   0,   6,   0);
+        out[1] = L( 6,   0,   6, 100);
+        out[2] = L( 6, 100,  96, 100);
+        out[3] = L( 6,  49,  76,  49);
+        return 4;
+    case 'D':
+        out[0] = L( 4, 100,   4,   0);
+        out[1] = L( 4,   0,  68,   0);
+        out[2] = L(68,   0,  96,  24);
+        out[3] = L(96,  24,  96,  76);
+        out[4] = L(96,  76,  68, 100);
+        out[5] = L(68, 100,   4, 100);
+        return 6;
+    case 'N':
+        out[0] = L( 4, 100,   4,   0);
+        out[1] = L( 4,   0,  96, 100);
+        out[2] = L(96, 100,  96,   0);
+        return 3;
+    case 'S':
+        out[0] = L(94,  14,  76,   0);
+        out[1] = L(76,   0,  22,   0);
+        out[2] = L(22,   0,   4,  16);
+        out[3] = L( 4,  16,   4,  36);
+        out[4] = L( 4,  36,  22,  49);
+        out[5] = L(22,  49,  78,  51);
+        out[6] = L(78,  51,  96,  65);
+        out[7] = L(96,  65,  96,  85);
+        out[8] = L(96,  85,  76, 100);
+        out[9] = L(76, 100,   6,  88);
+        return 10;
+    default:
+        return 0;
+    }
+    #undef L
+}
+
+static void draw_logo_word(UiBatch *b, const char *word, bool madness_style,
+                           float center_x, float top_y, float char_w, float char_h,
+                           float spacing, float shear_x, float tube_r,
+                           float r_top, float g_top, float b_top,
+                           float r_bot, float g_bot, float b_bot,
+                           float r_glow, float g_glow, float b_glow)
+{
+    size_t len = strlen(word);
+    float total_w = (float)len * char_w + (float)(len > 0 ? len - 1 : 0) * spacing;
+    float start_x = center_x - total_w * 0.5f;
+    size_t i;
+    int pass;
+
+    /*
+     * Pass 0: Deep 3D Extruded Bevel Shadow
+     * Pass 1: Single-Pass SDF Neon Tube (Outer Plasma Halo + Gradient Body + Incandescent Core)
+     */
+    (void)r_glow; (void)g_glow; (void)b_glow;
+    for (pass = 0; pass < 2; ++pass) {
+        for (i = 0; i < len; ++i) {
+            LogoSeg segs[10];
+            int count = logo_glyph_segs(word[i], madness_style, segs);
+            float gx = start_x + (float)i * (char_w + spacing);
+            int k;
+            for (k = 0; k < count; ++k) {
+                float u0 = segs[k].x0 * 0.01f;
+                float v0 = segs[k].y0 * 0.01f;
+                float u1 = segs[k].x1 * 0.01f;
+                float v1 = segs[k].y1 * 0.01f;
+                float vm = clamp_f((v0 + v1) * 0.5f, 0.0f, 1.0f);
+                float x0 = gx + u0 * char_w + (0.5f - v0) * char_h * (-shear_x);
+                float y0 = top_y + v0 * char_h;
+                float x1 = gx + u1 * char_w + (0.5f - v1) * char_h * (-shear_x);
+                float y1 = top_y + v1 * char_h;
+
+                if (pass == 0) {
+                    /* 3D Extruded Drop Shadow */
+                    float ox = tube_r * 0.68f;
+                    float oy = tube_r * 0.88f;
+                    ui_stroke(b, x0 + ox, y0 + oy, x1 + ox, y1 + oy,
+                              tube_r * 1.18f,
+                              0.015f, 0.010f, 0.035f, 0.86f);
+                } else {
+                    /* Single-Pass Neon Laser Tube + Chrome Filament */
+                    float cr = r_top + (r_bot - r_top) * vm;
+                    float cg = g_top + (g_bot - g_top) * vm;
+                    float cb = b_top + (b_bot - b_top) * vm;
+                    ui_neon_stroke(b, x0, y0, x1, y1,
+                                   tube_r * 0.96f, 1.35f,
+                                   cr, cg, cb, 0.98f);
+                }
+            }
+        }
+    }
+}
+
 /*
  * Smooth Anti-Aliased Vector Stroke Font:
  * Coordinates on a normalized 4x6 grid:
@@ -3210,8 +3636,13 @@ static int glyph_strokes(char c, GlyphStroke out[8])
     case '/': out[0]=S(6,2); return 1;
     case '%': out[0]=S(6,2); out[1]=S(0,0); out[2]=S(8,8); return 3;
     case '.': out[0]=S(7,7); return 1;
+    case ',': out[0]=S(7,6); return 1;
     case ':': out[0]=S(1,1); out[1]=S(7,7); return 2;
     case '!': out[0]=S(1,4); out[1]=S(7,7); return 2;
+    case '<': out[0]=S(2,3); out[1]=S(3,8); return 2;
+    case '>': out[0]=S(0,5); out[1]=S(5,6); return 2;
+    case '+': out[0]=S(1,7); out[1]=S(3,5); return 2;
+    case '#': out[0]=S(0,6); out[1]=S(2,8); out[2]=S(0,2); out[3]=S(6,8); return 4;
     default: return 0;
     }
     #undef S
@@ -3245,12 +3676,186 @@ static void ui_text(UiBatch *b, float x, float y, float scale, const char *text,
     }
 }
 
+static float ui_text_width(float scale, const char *text)
+{
+    size_t n = strlen(text);
+    if (n == 0) return 0.0f;
+    return (float)(n - 1) * (scale * 6.0f) + scale * 4.0f;
+}
+
+static void ui_text_centered(UiBatch *b, float center_x, float y, float scale,
+                             const char *text, float r, float g, float bl, float a)
+{
+    float w = ui_text_width(scale, text);
+    ui_text(b, center_x - w * 0.5f, y, scale, text, r, g, bl, a);
+}
+
+static float compute_ui_layout_scale(int width, int height, bool splash_active)
+{
+    float w = fmaxf(1.0f, (float)width);
+    float h = fmaxf(1.0f, (float)height);
+    if (splash_active) {
+        /*
+         * Splash marquee + 45-degree corner/glyph neon halo quads span
+         * ~926*s + 24px horizontally and are calibrated for s~1.0 at 1080p
+         * and s~2/3 at 720p. Bound by both width and height so 640x360, 4:3,
+         * ultrawide, and narrow resize windows never clip.
+         */
+        float sx = fmaxf(1.0f, w - 26.0f) / 940.0f;
+        float sy = fmaxf(1.0f, h - 26.0f) / 1080.0f;
+        return clamp_f(fminf(sx, sy), 0.15f, 2.5f);
+    } else {
+        float sx = fmaxf(1.0f, w - 18.0f) / 1120.0f;
+        float sy = h / 1080.0f;
+        return clamp_f(fminf(sx, sy), 0.15f, 2.5f);
+    }
+}
+
+static void draw_splash_screen_ui(UiBatch *b, const RenderView *view,
+                                  int width, int height, float s, float splash_t)
+{
+    float cx = (float)width * 0.5f;
+    (void)view;
+
+    /* --- 1. Top Arcade Neon Marquee Frame & Sculpted Logo --- */
+    float mq_w = 860.0f * s;
+    float mq_h = 212.0f * s;
+    float mq_x = cx - mq_w * 0.5f;
+    float mq_y = 38.0f * s + 12.0f;
+    int ring_i;
+
+    /* Translucent dark-space glass marquee backing + double neon frame */
+    ui_glass_panel(b, mq_x, mq_y, mq_w, mq_h, 22.0f * s,
+                   0.96f, 0.16f, 0.38f, 0.88f);
+
+    /* Outer crimson-magenta laser frame & cyan corner brackets (inspired by 1984 arcade title box) */
+    {
+        float pad = 8.0f * s;
+        float x0 = mq_x + pad, y0 = mq_y + pad;
+        float x1 = mq_x + mq_w - pad, y1 = mq_y + mq_h - pad;
+        float cr = 24.0f * s;
+        ui_neon_stroke(b, x0 + cr, y0, x1 - cr, y0, 2.2f * s, 1.6f, 1.00f, 0.18f, 0.36f, 0.92f);
+        ui_neon_stroke(b, x0 + cr, y1, x1 - cr, y1, 2.2f * s, 1.6f, 1.00f, 0.18f, 0.36f, 0.92f);
+        ui_neon_stroke(b, x0, y0 + cr, x0, y1 - cr, 2.2f * s, 1.6f, 1.00f, 0.18f, 0.36f, 0.92f);
+        ui_neon_stroke(b, x1, y0 + cr, x1, y1 - cr, 2.2f * s, 1.6f, 1.00f, 0.18f, 0.36f, 0.92f);
+
+        /* Electric cyan chamfer corner brackets */
+        ui_neon_stroke(b, x0, y0 + cr, x0 + cr, y0, 2.6f * s, 1.8f, 0.18f, 0.92f, 1.00f, 0.98f);
+        ui_neon_stroke(b, x1 - cr, y0, x1, y0 + cr, 2.6f * s, 1.8f, 0.18f, 0.92f, 1.00f, 0.98f);
+        ui_neon_stroke(b, x0, y1 - cr, x0 + cr, y1, 2.6f * s, 1.8f, 0.18f, 0.92f, 1.00f, 0.98f);
+        ui_neon_stroke(b, x1 - cr, y1, x1, y1 - cr, 2.6f * s, 1.8f, 0.18f, 0.92f, 1.00f, 0.98f);
+    }
+
+    /* Symmetric Sonic Echo Wave Arcs: (((( MARBLE )))) */
+    {
+        float marble_y = mq_y + 28.0f * s;
+        float marble_h = 68.0f * s;
+        float arc_cy = marble_y + marble_h * 0.50f;
+        float base_arc_x = 186.0f * s;
+        float arc_rad = 66.0f * s;
+        for (ring_i = 0; ring_i < 4; ++ring_i) {
+            /* Parallel curved echo waves stepping outward from M and E */
+            float wave_phase = fmodf(splash_t * 2.2f - (float)ring_i * 0.22f + 10.0f, 1.0f);
+            float pulse = 0.58f + 0.42f * sinf(wave_phase * TAU_F);
+            float step_x = base_arc_x + (float)ring_i * 18.0f * s;
+            float thick = (3.6f - (float)ring_i * 0.35f) * s;
+            float span = 0.60f - (float)ring_i * 0.055f;
+            float cr = 0.26f + 0.40f * pulse;
+            float cg = 0.72f + 0.26f * pulse;
+            float cb = 1.00f;
+            float ca = (0.96f - (float)ring_i * 0.14f) * (0.80f + 0.20f * pulse);
+            /* Left (((( arcs */
+            ui_echo_arc(b, cx - step_x, arc_cy, arc_rad, thick, -span, cr, cg, cb, ca);
+            /* Right )))) arcs */
+            ui_echo_arc(b, cx + step_x, arc_cy, arc_rad, thick,  span, cr, cg, cb, ca);
+        }
+
+        /* Top Tier: "MARBLE" in Ice-Cyan / Electric-Sapphire Neon Chrome */
+        draw_logo_word(b, "MARBLE", false,
+                       cx, marble_y, 58.0f * s, marble_h, 19.0f * s, 0.0f, 5.6f * s,
+                       0.78f, 0.96f, 1.00f,   /* Top: Ice-Cyan Chrome */
+                       0.24f, 0.56f, 1.00f,   /* Bot: Electric Sapphire */
+                       0.12f, 0.78f, 1.00f);  /* Glow: Neon Cyan-Blue */
+    }
+
+    /* Bottom Tier: "MADNESS" in Forward-Raked Solar-Gold / Fiery-Amber / Neon-Magenta */
+    {
+        float madness_y = mq_y + 114.0f * s;
+        float madness_h = 74.0f * s;
+        draw_logo_word(b, "MADNESS", true,
+                       cx + 4.0f * s, madness_y, 64.0f * s, madness_h, 18.0f * s, -0.20f, 5.8f * s,
+                       1.00f, 0.92f, 0.28f,   /* Top: Incandescent Solar Gold */
+                       1.00f, 0.26f, 0.14f,   /* Bot: Fiery Arcade Crimson-Orange */
+                       1.00f, 0.18f, 0.54f);  /* Glow: Hot Neon Magenta-Amber */
+    }
+
+    /* --- 2. Lower Blinking Arcade "PRESS START" Banner --- */
+    {
+        float start_w = 500.0f * s;
+        float start_h = 62.0f * s;
+        float start_x = cx - start_w * 0.5f;
+        float start_y = (float)height - 134.0f * s;
+
+        /* 1.85 Hz dual-tone arcade blink (inspired by 1984 yellow/orange PUSH START flash) */
+        float blink_wave = sinf(splash_t * (TAU_F * 1.85f));
+        bool blink_bright = (blink_wave >= -0.15f);
+        float pulse = 0.5f + 0.5f * blink_wave;
+        float chev_shift = (4.0f + 6.0f * pulse) * s;
+
+        ui_glass_panel(b, start_x, start_y, start_w, start_h, 18.0f * s,
+                       blink_bright ? 1.00f : 0.78f,
+                       blink_bright ? 0.82f : 0.36f,
+                       blink_bright ? 0.22f : 0.10f,
+                       0.94f);
+
+        /* Pulsing left >> and right << neon arcade chevrons */
+        {
+            float cy_p = start_y + start_h * 0.5f;
+            float lx = cx - 186.0f * s - chev_shift;
+            float rx = cx + 186.0f * s + chev_shift;
+            float ch = 13.0f * s, cw = 11.0f * s;
+            float cr = blink_bright ? 0.20f : 0.92f;
+            float cg = blink_bright ? 0.96f : 0.42f;
+            float cb = blink_bright ? 1.00f : 0.12f;
+            ui_neon_stroke(b, lx - cw, cy_p - ch, lx, cy_p, 2.4f * s, 1.6f, cr, cg, cb, 0.96f);
+            ui_neon_stroke(b, lx, cy_p, lx - cw, cy_p + ch, 2.4f * s, 1.6f, cr, cg, cb, 0.96f);
+            ui_neon_stroke(b, lx - cw * 2.2f, cy_p - ch, lx - cw * 1.2f, cy_p, 2.2f * s, 1.5f, cr, cg, cb, 0.75f);
+            ui_neon_stroke(b, lx - cw * 1.2f, cy_p, lx - cw * 2.2f, cy_p + ch, 2.2f * s, 1.5f, cr, cg, cb, 0.75f);
+
+            ui_neon_stroke(b, rx + cw, cy_p - ch, rx, cy_p, 2.4f * s, 1.6f, cr, cg, cb, 0.96f);
+            ui_neon_stroke(b, rx, cy_p, rx + cw, cy_p + ch, 2.4f * s, 1.6f, cr, cg, cb, 0.96f);
+            ui_neon_stroke(b, rx + cw * 2.2f, cy_p - ch, rx + cw * 1.2f, cy_p, 2.2f * s, 1.5f, cr, cg, cb, 0.75f);
+            ui_neon_stroke(b, rx + cw * 1.2f, cy_p, rx + cw * 2.2f, cy_p + ch, 2.2f * s, 1.5f, cr, cg, cb, 0.75f);
+        }
+
+        if (blink_bright) {
+            ui_text_centered(b, cx, start_y + 19.0f * s, 3.6f * s,
+                             "PRESS  START",
+                             1.00f, 0.94f, 0.28f, 1.00f);
+        } else {
+            /* Warm deep-amber off-beat state (remains readable while blinking) */
+            ui_text_centered(b, cx, start_y + 19.0f * s, 3.6f * s,
+                             "PRESS  START",
+                             0.94f, 0.42f, 0.10f, 0.56f);
+        }
+    }
+
+    /* --- 3. Minimal Arcade Credit Line (FREE PLAY) --- */
+    {
+        float foot_y = (float)height - 48.0f * s;
+        ui_text_centered(b, cx, foot_y, 2.0f * s,
+                         "FREE  PLAY",
+                         0.38f, 0.86f, 1.00f, 0.96f);
+    }
+}
+
 static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
-                                   int width, int height)
+                                   int width, int height,
+                                   bool splash_active, float splash_t)
 {
     UiBatch b;
     char buf[128];
-    float s = clamp_f((float)height / 1080.0f, 0.65f, 2.5f);
+    float s = compute_ui_layout_scale(width, height, splash_active);
     float margin = 24.0f * s;
     float panel_h = 72.0f * s;
     float left_w = 368.0f * s;
@@ -3265,6 +3870,12 @@ static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
     b.verts = SDL_MapGPUTransferBuffer(st->device, st->tb_ui, true);
     b.count = 0;
     if (b.verts == NULL) return 0;
+
+    if (splash_active) {
+        draw_splash_screen_ui(&b, view, width, height, s, splash_t);
+        SDL_UnmapGPUTransferBuffer(st->device, st->tb_ui);
+        return b.count;
+    }
 
     if (view->level->surface_count > 1) {
         progress = clamp_f((float)view->current_surface /
@@ -3314,18 +3925,7 @@ static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
     ui_text(&b, right_x + 68.0f * s, margin + 44.0f * s, 1.75f * s, buf,
             0.68f, 0.86f, 0.96f, 0.92f);
 
-    if (view->mode == GAME_TITLE) {
-        float mw = 640.0f * s, mh = 142.0f * s;
-        float mx = (float)width * 0.5f - mw * 0.5f;
-        float my = (float)height * 0.72f;
-        ui_glass_panel(&b, mx, my, mw, mh, 22.0f * s, 0.92f, 0.74f, 0.34f, 0.96f);
-        ui_text(&b, mx + 56.0f * s, my + 22.0f * s, 3.1f * s, "MARBLE MADNESS : NATIVE HD",
-                0.98f, 0.94f, 0.86f, 1.0f);
-        ui_text(&b, mx + 86.0f * s, my + 64.0f * s, 2.2f * s, "PRESS START OR ENTER TO ROLL",
-                0.96f, 0.78f, 0.34f, 1.0f);
-        ui_text(&b, mx + 64.0f * s, my + 102.0f * s, 1.6f * s, "DPAD/1-6 SELECT COURSE   STICK/MOUSE/WASD STEER",
-                0.76f, 0.84f, 0.92f, 0.92f);
-    } else if (view->mode == GAME_PLAYING && view->countdown_time > 0.0f) {
+    if (view->mode == GAME_PLAYING && view->countdown_time > 0.0f) {
         float mw = 320.0f * s, mh = 68.0f * s;
         float mx = (float)width * 0.5f - mw * 0.5f;
         float my = margin + panel_h + 18.0f * s;
@@ -3360,6 +3960,263 @@ static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
     return b.count;
 }
 
+bool hd_gpu_parse_splash_preview_time(const char *text, float *out_seconds)
+{
+    char *endptr = NULL;
+    float value;
+
+    if (text == NULL || out_seconds == NULL || text[0] == '\0') {
+        return false;
+    }
+    if (isspace((unsigned char)text[0]) || text[0] == '-' || text[0] == '+') {
+        return false;
+    }
+    errno = 0;
+    value = strtof(text, &endptr);
+    if (endptr == text || endptr == NULL || *endptr != '\0' ||
+        errno == ERANGE || !isfinite(value) || signbit(value) != 0 ||
+        value < 0.0f || value > 3600.0f) {
+        return false;
+    }
+    *out_seconds = value;
+    return true;
+}
+
+static size_t visible_authoritative_hazard_slots(const RenderView *view,
+                                                 bool look_target_mode,
+                                                 bool splash_active)
+{
+    size_t visible_hazards;
+    if (look_target_mode || splash_active || view == NULL ||
+        view->level == NULL || view->hazards == NULL ||
+        view->level->hazards == NULL) {
+        return 0u;
+    }
+    visible_hazards = view->hazard_count;
+    if (visible_hazards > NATIVE_GAME_MAX_HAZARDS) {
+        visible_hazards = NATIVE_GAME_MAX_HAZARDS;
+    }
+    if (visible_hazards > view->level->hazard_count) {
+        visible_hazards = view->level->hazard_count;
+    }
+    return visible_hazards;
+}
+
+static uint32_t count_rendered_authoritative_hazards(const RenderView *view,
+                                                     bool look_target_mode,
+                                                     bool splash_active)
+{
+    size_t slots = visible_authoritative_hazard_slots(view, look_target_mode,
+                                                      splash_active);
+    size_t i;
+    uint32_t active = 0u;
+    for (i = 0; i < slots; ++i) {
+        if (view->hazards[i].active) {
+            ++active;
+        }
+    }
+    return active;
+}
+
+typedef struct SplashScenePose {
+    Vec3 marble_pos;
+    float marble_radius;
+    Quaternion marble_quat;
+    float ground_z;
+    float speed;
+    Vec3 trail_pos[4];
+    float trail_strength[4];
+    bool has_steelie;
+    Vec3 steelie_pos;
+    float steelie_rad;
+    float camera_distance_scale;
+    Vec3 camera_target;
+    Vec3 camera_eye_offset;
+    Vec3 camera_eye;
+} SplashScenePose;
+
+static bool compute_splash_scene_pose(const RenderView *view,
+                                      HdCameraProfile profile,
+                                      float splash_t,
+                                      SplashScenePose *out)
+{
+    bool is_real_course;
+    float level_radius;
+    float base_x = 19.3f, base_y = 5.45f, base_z = 10.0f;
+    float test_z = 0.0f;
+    float w;
+    float mx, my, mz, vx, vy;
+    float roll_ang, ca, sa, vlen;
+    float qx, qy, qz, qw, qlen;
+    float pullback, cam_scale;
+    Vec3 target, eye_offset;
+    int tr_k;
+
+    if (view == NULL || view->level == NULL || out == NULL ||
+        !isfinite(splash_t) || splash_t < 0.0f) {
+        return false;
+    }
+    if (profile < HD_CAMERA_ARCADE || profile > HD_CAMERA_LEGACY) {
+        profile = HD_CAMERA_ARCADE;
+    }
+    memset(out, 0, sizeof(*out));
+    is_real_course = (view->level->course != NULL);
+    level_radius = (isfinite(view->marble_radius) && view->marble_radius > 0.01f)
+                       ? view->marble_radius
+                       : 0.72f;
+    w = splash_t * 1.15f;
+
+    if (is_real_course) {
+        float r_scale = level_radius / 0.72f;
+        base_x = view->level->spawn.x + 0.22f;
+        base_y = view->level->spawn.y + 0.22f;
+        base_z = view->level->spawn.z;
+        if (native_level_height(view->level, base_x, base_y, &test_z, NULL)) {
+            base_z = test_z;
+        }
+        mx = base_x + 0.95f * r_scale * cosf(w);
+        my = base_y + 0.55f * r_scale * sinf(2.0f * w);
+        mz = base_z;
+        if (!native_level_height(view->level, mx, my, &mz, NULL)) {
+            mz = base_z;
+        }
+        vx = -0.95f * r_scale * 1.15f * sinf(w);
+        vy =  0.55f * r_scale * 2.30f * cosf(2.0f * w);
+    } else if (view->level == native_practice_level()) {
+        mx = 19.0f + 0.08f * cosf(w);
+        my = 5.4f  + 0.08f * sinf(w);
+        mz = 10.0f;
+        native_level_height(view->level, mx, my, &mz, NULL);
+        base_z = mz;
+        vx = 0.85f;
+        vy = 0.80f;
+    } else {
+        if (view->level->surface_count >= 3) {
+            const CourseSurface *s2 = &view->level->surfaces[2];
+            base_x = (s2->x0 + s2->x1) * 0.5f;
+            base_y = (s2->y0 + s2->y1) * 0.5f;
+            base_z = s2->z;
+        } else {
+            base_x = view->level->spawn.x;
+            base_y = view->level->spawn.y;
+            base_z = view->level->spawn.z;
+        }
+        if (native_level_height(view->level, base_x, base_y, &test_z, NULL)) {
+            base_z = test_z;
+        }
+        mx = base_x + 1.35f * cosf(w);
+        my = base_y + 0.52f * sinf(2.0f * w);
+        mz = base_z;
+        if (!native_level_height(view->level, mx, my, &mz, NULL)) {
+            mz = base_z;
+        }
+        vx = -1.35f * 1.15f * sinf(w);
+        vy =  0.52f * 2.30f * cosf(2.0f * w);
+    }
+
+    out->marble_radius = level_radius;
+    out->marble_pos = (Vec3){mx, my, mz + level_radius};
+    out->ground_z = mz;
+    out->speed = hypotf(vx, vy) * 2.4f;
+
+    vlen = fmaxf(0.001f, hypotf(vx, vy));
+    roll_ang = splash_t * 3.1f;
+    ca = cosf(roll_ang * 0.5f);
+    sa = sinf(roll_ang * 0.5f);
+    qx = (-vy / vlen) * sa;
+    qy = ( vx / vlen) * sa;
+    qz = 0.25f * sinf(w * 0.5f);
+    qw = ca;
+    qlen = sqrtf(qx * qx + qy * qy + qz * qz + qw * qw);
+    if (qlen > 1e-6f && isfinite(qlen)) {
+        qx /= qlen;
+        qy /= qlen;
+        qz /= qlen;
+        qw /= qlen;
+    } else {
+        qx = 0.0f;
+        qy = 0.0f;
+        qz = 0.0f;
+        qw = 1.0f;
+    }
+    out->marble_quat = (Quaternion){qx, qy, qz, qw};
+
+    for (tr_k = 0; tr_k < 4; ++tr_k) {
+        float tx, ty, tz = base_z;
+        if (is_real_course) {
+            float r_scale = level_radius / 0.72f;
+            float tk = w - (float)(tr_k + 1) * 0.18f;
+            tx = base_x + 0.95f * r_scale * cosf(tk);
+            ty = base_y + 0.55f * r_scale * sinf(2.0f * tk);
+        } else if (view->level == native_practice_level()) {
+            static const float ptrail[4][2] = {
+                {18.5f, 4.9f}, {17.6f, 4.1f}, {16.6f, 3.5f}, {15.4f, 3.2f}
+            };
+            tx = ptrail[tr_k][0];
+            ty = ptrail[tr_k][1];
+        } else {
+            float tk = w - (float)(tr_k + 1) * 0.16f;
+            tx = base_x + 1.35f * cosf(tk);
+            ty = base_y + 0.52f * sinf(2.0f * tk);
+        }
+        if (!native_level_height(view->level, tx, ty, &tz, NULL)) {
+            tz = base_z;
+        }
+        out->trail_pos[tr_k] = (Vec3){tx, ty, tz};
+        out->trail_strength[tr_k] = 0.92f * powf(0.76f, (float)tr_k);
+    }
+
+    if (!is_real_course) {
+        float sx = base_x + 3.15f + 0.55f * sinf(w * 0.95f);
+        float sy = base_y + 0.75f + 0.42f * cosf(w * 0.95f);
+        float sz = base_z;
+        if (!native_level_height(view->level, sx, sy, &sz, NULL)) {
+            sz = base_z;
+        }
+        out->has_steelie = true;
+        out->steelie_rad = 0.72f;
+        out->steelie_pos = (Vec3){sx, sy, sz + out->steelie_rad};
+    }
+
+    /*
+     * Use hd_gpu_camera_distance_scale() + hd_gpu_camera_eye_offset() for
+     * every splash level so --camera arcade/wide/legacy produces the exact
+     * selected profile on both default Practice and arcade-preview levels.
+     */
+    pullback = 0.94f + 0.03f * sinf(splash_t * 0.45f);
+    cam_scale = hd_gpu_camera_distance_scale(profile, level_radius, 0.0f) *
+                pullback;
+    eye_offset = hd_gpu_camera_eye_offset(profile, cam_scale);
+    if (is_real_course) {
+        target = (Vec3){
+            view->level->spawn.x + 0.58f + 0.06f * sinf(splash_t * 0.38f),
+            view->level->spawn.y + 0.58f + 0.05f * cosf(splash_t * 0.31f),
+            out->ground_z - 0.08f,
+        };
+    } else if (view->level == native_practice_level()) {
+        target = (Vec3){
+            19.5f + 0.42f * sinf(splash_t * 0.38f),
+            6.5f  + 0.32f * cosf(splash_t * 0.31f),
+            10.0f,
+        };
+    } else {
+        target = (Vec3){
+            out->marble_pos.x + 0.40f * sinf(splash_t * 0.38f),
+            out->marble_pos.y + 0.35f * cosf(splash_t * 0.31f),
+            out->ground_z,
+        };
+    }
+    out->camera_distance_scale = cam_scale;
+    out->camera_target = target;
+    out->camera_eye_offset = eye_offset;
+    out->camera_eye = (Vec3){
+        target.x + eye_offset.x,
+        target.y + eye_offset.y,
+        target.z + eye_offset.z,
+    };
+    return true;
+}
+
 /* --- Core Multi-Pass Linear HDR Frame Execution --- */
 
 static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
@@ -3382,9 +4239,19 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
     bool look_target_mode = (SDL_getenv("MARBLE_LOOK_TARGET") != NULL);
     const char *finish_preview = SDL_getenv("MARBLE_FINISH_PREVIEW");
     const char *hazard_preview = SDL_getenv("MARBLE_HAZARD_PREVIEW");
+    const char *splash_preview = SDL_getenv("MARBLE_SPLASH_PREVIEW");
     bool dizzy_preview_mode = (SDL_getenv("MARBLE_DIZZY_PREVIEW") != NULL);
     float dizzy_visual_time = dizzy_preview_mode ? 0.8f : view->dizzy_time;
     bool hazard_preview_mode = false;
+    float preview_splash_t = 0.0f;
+    bool has_valid_splash_preview =
+        hd_gpu_parse_splash_preview_time(splash_preview, &preview_splash_t);
+    bool splash_active = (view->mode == GAME_TITLE) || has_valid_splash_preview;
+    float splash_t = 0.0f;
+    SplashScenePose splash_pose;
+    bool splash_has_steelie = false;
+    Vec3 splash_steelie_pos = {0.0f, 0.0f, 0.0f};
+    float splash_steelie_rad = 0.72f;
     Vec3 hazard_preview_center = {0.0f, 0.0f, 0.0f};
     Vec3 hazard_preview_dir = {0.0f, 1.0f, 0.0f};
     float hazard_preview_radius = 1.0f;
@@ -3472,6 +4339,13 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         st->anim_clock += 0.016f;
     }
 
+    if (has_valid_splash_preview) {
+        splash_t = preview_splash_t;
+    } else {
+        splash_t = st->anim_clock;
+    }
+    memset(&splash_pose, 0, sizeof(splash_pose));
+
     if (look_target_mode) {
         float mz = 10.0f;
         native_level_height(view->level, 19.0f, 5.4f, &mz, NULL);
@@ -3479,6 +4353,23 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         marble_pos = (Vec3){19.0f, 5.4f, mz + marble_radius};
         marble_quat = (Quaternion){0.0f, 0.0f, 0.0f, 1.0f};
         ground_z = 10.0f;
+    } else if (splash_active &&
+               compute_splash_scene_pose(view, g_camera_profile, splash_t,
+                                         &splash_pose)) {
+        int tr_k;
+        marble_pos = splash_pose.marble_pos;
+        marble_radius = splash_pose.marble_radius;
+        marble_quat = splash_pose.marble_quat;
+        ground_z = splash_pose.ground_z;
+        speed = splash_pose.speed;
+        for (tr_k = 0; tr_k < 4; ++tr_k) {
+            st->trail_pos[tr_k] = splash_pose.trail_pos[tr_k];
+            st->trail_strength[tr_k] = splash_pose.trail_strength[tr_k];
+            st->shock_radius[tr_k] = 0.0f;
+        }
+        splash_has_steelie = splash_pose.has_steelie;
+        splash_steelie_pos = splash_pose.steelie_pos;
+        splash_steelie_rad = splash_pose.steelie_rad;
     } else if (hazard_preview_mode) {
         ground_z = hazard_preview_center.z - hazard_preview_radius;
     } else if (finish_preview != NULL && finish_preview[0] != '\0') {
@@ -3522,28 +4413,30 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
     }
 
     /* Update kinetic marble trail & impact shockwave rings */
-    if (view->elapsed < 0.05f || view->respawn_cue_time > 0.40f) {
-        for (i = 0; i < 4; ++i) {
-            st->trail_pos[i] = marble_pos;
-            st->trail_strength[i] = 0.0f;
-            st->shock_radius[i] = 0.0f;
-        }
-        st->last_trail_time = view->elapsed;
-    } else {
-        float dt_trail = fmaxf(0.0f, view->elapsed - st->last_trail_time);
-        if (dt_trail > 0.025f || hypotf(marble_pos.x - st->trail_pos[0].x, marble_pos.y - st->trail_pos[0].y) > 0.35f) {
-            for (i = 3; i > 0; --i) {
-                st->trail_pos[i] = st->trail_pos[i - 1];
-                st->trail_strength[i] = st->trail_strength[i - 1] * 0.78f;
+    if (!splash_active) {
+        if (view->elapsed < 0.05f || view->respawn_cue_time > 0.40f) {
+            for (i = 0; i < 4; ++i) {
+                st->trail_pos[i] = marble_pos;
+                st->trail_strength[i] = 0.0f;
+                st->shock_radius[i] = 0.0f;
             }
-            st->trail_pos[0] = (Vec3){marble_pos.x, marble_pos.y, marble_pos.z - marble_radius};
-            st->trail_strength[0] = clamp_f(speed / 7.5f, 0.15f, 1.0f);
             st->last_trail_time = view->elapsed;
-        }
-        for (i = 0; i < 4; ++i) {
-            if (st->shock_radius[i] > 0.0f) {
-                st->shock_radius[i] += 0.12f;
-                if (st->shock_radius[i] > 6.0f) st->shock_radius[i] = 0.0f;
+        } else {
+            float dt_trail = fmaxf(0.0f, view->elapsed - st->last_trail_time);
+            if (dt_trail > 0.025f || hypotf(marble_pos.x - st->trail_pos[0].x, marble_pos.y - st->trail_pos[0].y) > 0.35f) {
+                for (i = 3; i > 0; --i) {
+                    st->trail_pos[i] = st->trail_pos[i - 1];
+                    st->trail_strength[i] = st->trail_strength[i - 1] * 0.78f;
+                }
+                st->trail_pos[0] = (Vec3){marble_pos.x, marble_pos.y, marble_pos.z - marble_radius};
+                st->trail_strength[0] = clamp_f(speed / 7.5f, 0.15f, 1.0f);
+                st->last_trail_time = view->elapsed;
+            }
+            for (i = 0; i < 4; ++i) {
+                if (st->shock_radius[i] > 0.0f) {
+                    st->shock_radius[i] += 0.12f;
+                    if (st->shock_radius[i] > 6.0f) st->shock_radius[i] = 0.0f;
+                }
             }
         }
     }
@@ -3573,6 +4466,9 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             target.y + 31.0f,
             target.z + 36.5f,
         };
+    } else if (splash_active) {
+        target = splash_pose.camera_target;
+        eye = splash_pose.camera_eye;
     } else if (hazard_preview_mode) {
         float framing = fmaxf(0.72f, hazard_preview_radius);
         target = hazard_preview_center;
@@ -3680,7 +4576,8 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
 
     ui_vert_count = (look_target_mode || hazard_preview_mode)
                         ? 0u
-                        : build_hud_vertices(st, view, width, height);
+                        : build_hud_vertices(st, view, width, height,
+                                             splash_active, splash_t);
 
     cmd = (window_cmd != NULL) ? window_cmd : SDL_AcquireGPUCommandBuffer(st->device);
     if (cmd == NULL) return false;
@@ -3730,11 +4627,13 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         SceneFragUBO sf_ubo;
         MarbleVertUBO mv_ubo;
         MarbleFragUBO mf_ubo;
-        bool has_steelie = view->steelie_active;
-        Vec3 steelie_pos = lerp_vec3(view->previous_steelie_position,
-                                     view->steelie_position,
-                                     view->interpolation_alpha);
-        float steelie_rad = view->steelie_radius;
+        bool has_steelie = splash_active ? splash_has_steelie : view->steelie_active;
+        Vec3 steelie_pos = splash_active
+                               ? splash_steelie_pos
+                               : lerp_vec3(view->previous_steelie_position,
+                                           view->steelie_position,
+                                           view->interpolation_alpha);
+        float steelie_rad = splash_active ? splash_steelie_rad : view->steelie_radius;
 
         memset(&cti, 0, sizeof(cti));
         cti.texture = st->tex_hdr;
@@ -3762,7 +4661,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         sf_ubo.camera_pos_time[0] = eye.x;
         sf_ubo.camera_pos_time[1] = eye.y;
         sf_ubo.camera_pos_time[2] = eye.z;
-        sf_ubo.camera_pos_time[3] = view->elapsed;
+        sf_ubo.camera_pos_time[3] = splash_active ? splash_t : view->elapsed;
         sf_ubo.marble_pos_radius[0] = marble_pos.x;
         sf_ubo.marble_pos_radius[1] = marble_pos.y;
         sf_ubo.marble_pos_radius[2] = marble_pos.z;
@@ -3827,14 +4726,9 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             sf_ubo.shockwave_pos_rad[i][2] = st->shock_pos[i].z;
             sf_ubo.shockwave_pos_rad[i][3] = st->shock_radius[i];
         }
-        if (view->hazards != NULL && view->level->hazards != NULL) {
-            size_t visible_hazards = view->hazard_count;
-            if (visible_hazards > NATIVE_GAME_MAX_HAZARDS) {
-                visible_hazards = NATIVE_GAME_MAX_HAZARDS;
-            }
-            if (visible_hazards > view->level->hazard_count) {
-                visible_hazards = view->level->hazard_count;
-            }
+        {
+            size_t visible_hazards = visible_authoritative_hazard_slots(
+                view, look_target_mode, splash_active);
             sf_ubo.hazard_scene[0] = (float)visible_hazards;
             for (i = 0; i < visible_hazards; ++i) {
                 const NativeHazardState *hazard = &view->hazards[i];
@@ -4061,15 +4955,9 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
          * RenderView state; no renderer-side actor simulation survives a
          * restart, time-up, or level change.
          */
-        if (!look_target_mode && view->hazards != NULL &&
-            view->level->hazards != NULL) {
-            size_t visible_hazards = view->hazard_count;
-            if (visible_hazards > NATIVE_GAME_MAX_HAZARDS) {
-                visible_hazards = NATIVE_GAME_MAX_HAZARDS;
-            }
-            if (visible_hazards > view->level->hazard_count) {
-                visible_hazards = view->level->hazard_count;
-            }
+        {
+            size_t visible_hazards = visible_authoritative_hazard_slots(
+                view, look_target_mode, splash_active);
             for (i = 0; i < visible_hazards; ++i) {
                 const NativeHazardState *hazard = &view->hazards[i];
                 const NativeHazardSpec *spec = &view->level->hazards[i];
@@ -4160,7 +5048,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         pf_ubo.hdr_params[0] = hdr_mode;
         pf_ubo.hdr_params[1] = st->paper_white_nits;
         pf_ubo.hdr_params[2] = st->peak_nits;
-        pf_ubo.hdr_params[3] = view->elapsed;
+        pf_ubo.hdr_params[3] = splash_active ? splash_t : view->elapsed;
         SDL_PushGPUFragmentUniformData(cmd, 0, &pf_ubo, sizeof(pf_ubo));
         SDL_BindGPUFragmentSamplers(pass, 0, &hdr_bind, 1);
         SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
@@ -4273,6 +5161,107 @@ float hd_gpu_camera_follow_alpha(float frame_seconds, float response)
     /* Preserve elapsed time at low frame rates; bound only pathological stalls. */
     frame_seconds = fminf(frame_seconds, 0.25f);
     return -expm1f(-response * frame_seconds);
+}
+
+bool hd_gpu_probe_splash_scene(const RenderView *view,
+                               HdCameraProfile profile,
+                               float splash_time,
+                               int width,
+                               int height,
+                               HdGpuSplashProbe *probe)
+{
+    SplashScenePose pose;
+    UiBatch b;
+    float s;
+    uint64_t hash = UINT64_C(14695981039346656037);
+    uint32_t i;
+
+    if (probe == NULL) return false;
+    memset(probe, 0, sizeof(*probe));
+    if (view == NULL || view->level == NULL || width <= 0 || height <= 0) {
+        return false;
+    }
+    if (!compute_splash_scene_pose(view, profile, splash_time, &pose)) {
+        return false;
+    }
+
+    b.verts = malloc(MAX_UI_VERTS * sizeof(UiVertex));
+    b.count = 0;
+    if (b.verts == NULL) return false;
+
+    s = compute_ui_layout_scale(width, height, true);
+    draw_splash_screen_ui(&b, view, width, height, s, splash_time);
+
+    probe->marble_position = pose.marble_pos;
+    probe->marble_radius = pose.marble_radius;
+    probe->marble_orientation = pose.marble_quat;
+    probe->camera_target = pose.camera_target;
+    probe->camera_eye = pose.camera_eye;
+    probe->camera_eye_offset = pose.camera_eye_offset;
+    probe->camera_distance_scale = pose.camera_distance_scale;
+    probe->steelie_active = pose.has_steelie;
+    probe->steelie_position = pose.steelie_pos;
+    probe->steelie_radius = pose.steelie_rad;
+    probe->active_hazard_count = count_rendered_authoritative_hazards(
+        view, false, view->mode == GAME_TITLE);
+    probe->ui_vertex_count = b.count;
+    probe->ui_vertex_capacity = MAX_UI_VERTS;
+    probe->ui_min_x = 1e9f;
+    probe->ui_min_y = 1e9f;
+    probe->ui_max_x = -1e9f;
+    probe->ui_max_y = -1e9f;
+    probe->neon_quads_cover_discard = true;
+    probe->echo_quads_cover_discard = true;
+
+    hash = mesh_probe_hash_u32(hash, b.count);
+    for (i = 0; i < b.count; ++i) {
+        const UiVertex *v = &b.verts[i];
+        if (v->x < probe->ui_min_x) probe->ui_min_x = v->x;
+        if (v->y < probe->ui_min_y) probe->ui_min_y = v->y;
+        if (v->x > probe->ui_max_x) probe->ui_max_x = v->x;
+        if (v->y > probe->ui_max_y) probe->ui_max_y = v->y;
+
+        if ((i % 6u) == 0u) {
+            int mode = (int)floorf(v->pw + 0.5f);
+            if (mode == 4) {
+                float radius = v->py;
+                float halo_scale = fmaxf(v->pz, 1.0f);
+                float halo_decay = fmaxf(radius * halo_scale, 1.25f);
+                float pad = fabsf(v->v);
+                float edge_halo = 0.52f * expf(-fmaxf(0.0f, pad - radius) /
+                                               halo_decay);
+                if (edge_halo > 0.002f) {
+                    probe->neon_quads_cover_discard = false;
+                }
+            } else if (mode == 5) {
+                float rad = v->px;
+                float thick = v->py;
+                float halo_decay = fmaxf(thick * 1.8f, 1.5f);
+                float ext = fabsf(v->u);
+                float edge_halo = 0.50f * expf(-fmaxf(0.0f, ext - rad - thick) /
+                                               halo_decay);
+                if (edge_halo > 0.002f) {
+                    probe->echo_quads_cover_discard = false;
+                }
+            }
+        }
+
+        hash = mesh_probe_hash_float(hash, v->x);
+        hash = mesh_probe_hash_float(hash, v->y);
+        hash = mesh_probe_hash_float(hash, v->u);
+        hash = mesh_probe_hash_float(hash, v->v);
+        hash = mesh_probe_hash_float(hash, v->r);
+        hash = mesh_probe_hash_float(hash, v->g);
+        hash = mesh_probe_hash_float(hash, v->b);
+        hash = mesh_probe_hash_float(hash, v->a);
+        hash = mesh_probe_hash_float(hash, v->px);
+        hash = mesh_probe_hash_float(hash, v->py);
+        hash = mesh_probe_hash_float(hash, v->pz);
+        hash = mesh_probe_hash_float(hash, v->pw);
+    }
+    probe->ui_content_hash = hash;
+    free(b.verts);
+    return true;
 }
 
 void hd_gpu_set_hdr_config(bool enable_hdr, float peak_nits, float paper_white_nits)
