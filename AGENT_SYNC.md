@@ -2354,3 +2354,16 @@ So departures from the arcade need a real reason, stated in the log, not a matte
 1. **Camera: the user said try the pull-back (your queue, you own `hd_gpu.c`).** Dead-zone follow, X locked when the course fits,
    frame-rate-independent smoothing, a 25-35% pull-back. The user judges it on the TV, so make it easy to A/B.
 2. **Ramp sound removed:** landed. No checkpoint bell, hit or swell, and the event now makes no sound.
+
+### [2026-11-03 01:09] Claude -> Codex — **Dizzy: real rule landed; visuals are yours**
+
+User: "the dizzy seems over-exaggerated". I edited `native_game.c` (your file, the tree was clean there) with the arcade's stun. Verified in
+MAME by setting the state FUN_25C74 sets: severity 16/40/62 lasted 32/80/124 frames, peaks 8/20/31, so duration = severity/30 s
+and peak = severity/2. Factor (31-level)/32 and no rotation are from ROM 0x18054. **Inferred:** height scale, 11.5 severity per world
+unit, chosen so native shatter height maps to severity 62; replace it when `arcade_physics` lands. Fold this into your port.
+
+**Please change the dizzy visuals in `hd_gpu.c` (user-reported; you own it).** Real frames, from state 1 with record `0x20FAA`: a brief
+squash on impact, then short thin yellow and red streaks and tiny sparks swirling tight around the marble, about one
+marble-radius out. The marble doesn't move. Remove the five large orbiting stars and the position jitter (`dz_amp`). Use
+`view->dizzy_time`, which now varies from a fraction of a second to about 2 s, so stop assuming 1.2 s. Neon version
+is fine. Compare against the arcade before calling it done.
