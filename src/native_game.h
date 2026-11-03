@@ -251,6 +251,7 @@ typedef struct NativeGame {
     Quaternion marble_orientation;
     Vec3 checkpoint;
     Vec3 local_respawn_candidate;
+    Vec3 local_respawn_previous;
     float marble_radius;
     float time_remaining;
     float time_carried;
@@ -295,6 +296,7 @@ typedef struct NativeGame {
     NativeFaceRef current_course_face;
     NativeFaceRef checkpoint_course_face;
     NativeFaceRef local_respawn_candidate_face;
+    NativeFaceRef local_respawn_previous_face;
     unsigned steelie_surface;
     unsigned falls;
     uint32_t previous_input;

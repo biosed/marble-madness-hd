@@ -143,6 +143,8 @@ static const float dizzy_max_severity = 62.0f;
 static const float real_fall_height = 2.8f;
 static const float real_flight_clearance = 3.6f;
 static const float shatter_duration = 0.65f;
+static const float respawn_cue_duration = 0.45f;
+static const float arcade_respawn_cue_duration = 1.6f;
 static const float shatter_impact_speed = 14.0f;
 static const float shatter_min_downward_speed = 12.0f;
 static const float shatter_min_air_time = 0.65f;
@@ -1174,9 +1176,12 @@ void native_game_start_with_carry(NativeGame *game, float carried_time)
     game->previous_marble_orientation = game->marble_orientation;
     game->checkpoint = game->level->spawn;
     game->local_respawn_candidate = game->level->spawn;
+    game->local_respawn_previous = game->level->spawn;
     game->current_course_face = native_course_invalid_face_ref();
     game->checkpoint_course_face = native_course_invalid_face_ref();
     game->local_respawn_candidate_face =
+        native_course_invalid_face_ref();
+    game->local_respawn_previous_face =
         native_course_invalid_face_ref();
     game->time_carried = carried_time;
     game->time_bonus = fmaxf(0, game->level->time_limit);
@@ -1223,6 +1228,8 @@ void native_game_start_with_carry(NativeGame *game, float carried_time)
         if (local_respawn_position(
                 game, &start_sample, &game->local_respawn_candidate)) {
             game->local_respawn_candidate_face = start_sample.course_face;
+            game->local_respawn_previous = game->local_respawn_candidate;
+            game->local_respawn_previous_face = start_sample.course_face;
         }
     } else {
         game->grounded = false;
@@ -1256,9 +1263,12 @@ void native_game_init(NativeGame *game, const NativeLevel *level)
     game->previous_marble_orientation = game->marble_orientation;
     game->checkpoint = level->spawn;
     game->local_respawn_candidate = level->spawn;
+    game->local_respawn_previous = level->spawn;
     game->current_course_face = native_course_invalid_face_ref();
     game->checkpoint_course_face = native_course_invalid_face_ref();
     game->local_respawn_candidate_face =
+        native_course_invalid_face_ref();
+    game->local_respawn_previous_face =
         native_course_invalid_face_ref();
     game->camera_x = level->spawn.x;
     game->camera_y = level->spawn.y;
@@ -1340,6 +1350,8 @@ static void respawn(NativeGame *game, bool emit_fall)
     if (game->level->local_respawn_enabled) {
         game->local_respawn_candidate = game->marble_position;
         game->local_respawn_candidate_face = game->current_course_face;
+        game->local_respawn_previous = game->marble_position;
+        game->local_respawn_previous_face = game->current_course_face;
     }
     game->marble_velocity = (Vec3){0, 0, 0};
     game->marble_angular_velocity = (Vec3){0, 0, 0};
@@ -1348,7 +1360,9 @@ static void respawn(NativeGame *game, bool emit_fall)
     game->dizzy_time = 0;
     game->shatter_time = 0;
     game->fall_time = 0;
-    game->respawn_cue_time = 0.45f;
+    game->respawn_cue_time = game->level->arcade_physics_enabled
+                                 ? arcade_respawn_cue_duration
+                                 : respawn_cue_duration;
     reset_steelie(game);
     reset_hazards(game);
     reset_wave_ramps(game);
@@ -2503,15 +2517,19 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                     if (local_respawn_position(
                             game, &sample, &next_candidate)) {
                         if (native_course_face_ref_valid(
-                                game->local_respawn_candidate_face) &&
+                                game->local_respawn_previous_face) &&
                             !course_faces_share_cell(
-                                game->local_respawn_candidate_face,
+                                game->local_respawn_previous_face,
                                 sample.course_face)) {
                             game->checkpoint =
-                                game->local_respawn_candidate;
+                                game->local_respawn_previous;
                             game->checkpoint_course_face =
-                                game->local_respawn_candidate_face;
+                                game->local_respawn_previous_face;
                         }
+                        game->local_respawn_previous =
+                            game->local_respawn_candidate;
+                        game->local_respawn_previous_face =
+                            game->local_respawn_candidate_face;
                         game->local_respawn_candidate = next_candidate;
                         game->local_respawn_candidate_face =
                             sample.course_face;
@@ -2640,9 +2658,13 @@ void native_game_update_controls(NativeGame *game, float dt,
         }
     } else if (game->mode == GAME_PLAYING) {
         if (game->respawn_cue_time > 0) {
-            game->respawn_cue_time = fmaxf(0, game->respawn_cue_time - dt);
-        }
-        if (game->countdown_time > 0) {
+            if (game->respawn_cue_time > dt) {
+                game->respawn_cue_time -= dt;
+            } else {
+                game->respawn_cue_time = 0;
+            }
+            advance_race_clock(game, dt);
+        } else if (game->countdown_time > 0) {
             if (game->countdown_time > dt) {
                 game->countdown_time -= dt;
             } else {
@@ -2754,6 +2776,8 @@ uint64_t native_game_state_hash(const NativeGame *game)
     hash = hash_bytes(hash, &game->checkpoint, sizeof(game->checkpoint));
     hash = hash_bytes(hash, &game->local_respawn_candidate,
                       sizeof(game->local_respawn_candidate));
+    hash = hash_bytes(hash, &game->local_respawn_previous,
+                      sizeof(game->local_respawn_previous));
     hash = hash_bytes(hash, &game->time_remaining, sizeof(game->time_remaining));
     hash = hash_bytes(hash, &game->time_carried, sizeof(game->time_carried));
     hash = hash_bytes(hash, &game->time_bonus, sizeof(game->time_bonus));
@@ -2787,6 +2811,8 @@ uint64_t native_game_state_hash(const NativeGame *game)
                       sizeof(game->checkpoint_course_face));
     hash = hash_bytes(hash, &game->local_respawn_candidate_face,
                       sizeof(game->local_respawn_candidate_face));
+    hash = hash_bytes(hash, &game->local_respawn_previous_face,
+                      sizeof(game->local_respawn_previous_face));
     hash = hash_bytes(hash, &game->grounded, sizeof(game->grounded));
     hash = hash_bytes(hash, &game->arcade_vertical_airborne,
                       sizeof(game->arcade_vertical_airborne));

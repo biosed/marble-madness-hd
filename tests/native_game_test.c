@@ -204,6 +204,61 @@ static const NativeCourseAsset course_level_asset = {
     .route = NULL, .route_count = 0,
 };
 
+/* Five consecutive safe cells pin the arcade local-respawn history depth. */
+static const int16_t respawn_course_heights[] = {
+    0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0,
+};
+
+static const NativeCourseCell respawn_course_cells[] = {
+    {.region_id = 1, .type_id = 1,
+     .flags = NATIVE_COURSE_CELL_CHECKPOINT_SAFE,
+     .triangle_mask = 3, .diagonal = 0},
+    {.region_id = 1, .type_id = 1,
+     .flags = NATIVE_COURSE_CELL_CHECKPOINT_SAFE,
+     .triangle_mask = 3, .diagonal = 0},
+    {.region_id = 1, .type_id = 1,
+     .flags = NATIVE_COURSE_CELL_CHECKPOINT_SAFE,
+     .triangle_mask = 3, .diagonal = 0},
+    {.region_id = 1, .type_id = 1,
+     .flags = NATIVE_COURSE_CELL_CHECKPOINT_SAFE,
+     .triangle_mask = 3, .diagonal = 0},
+    {.region_id = 1, .type_id = 1,
+     .flags = NATIVE_COURSE_CELL_CHECKPOINT_SAFE,
+     .triangle_mask = 3, .diagonal = 0},
+};
+
+static const NativeCoursePatch respawn_course_patches[] = {{
+    .id = 40, .layer = 0, .columns = 5, .rows = 1,
+    .cell_size_q = 64, .deck_thickness_q = 32,
+    .style_id = 1, .flags = 0,
+    .origin_x_q = 0, .origin_y_q = 0, .origin_z_q = 0,
+    .height_offset = 0, .height_count = 12,
+    .cell_offset = 0, .cell_count = 5,
+}};
+
+static const NativeCourseAsset respawn_course_asset = {
+    .magic = NATIVE_COURSE_MAGIC,
+    .version_major = NATIVE_COURSE_VERSION_MAJOR,
+    .version_minor = NATIVE_COURSE_VERSION_MINOR,
+    .q_shift = NATIVE_COURSE_Q_SHIFT,
+    .region_count = 1,
+    .required_features = 0,
+    .course_id = NATIVE_COURSE_ID_PRACTICE,
+    .content_hash = 0,
+    .name = "RESPAWN HISTORY TEST",
+    .name_length = 20,
+    .bounds_min_x_q = 0, .bounds_min_y_q = 0, .bounds_min_z_q = 0,
+    .bounds_max_x_q = 320, .bounds_max_y_q = 64, .bounds_max_z_q = 0,
+    .types = course_level_types, .type_count = 2,
+    .patches = respawn_course_patches, .patch_count = 1,
+    .height_deltas_q = respawn_course_heights, .height_delta_count = 12,
+    .cells = respawn_course_cells, .cell_count = 5,
+    .walls = NULL, .wall_count = 0,
+    .anchors = NULL, .anchor_count = 0,
+    .route = NULL, .route_count = 0,
+};
+
 static const NativeLevel course_test_level = {
     .name = "COURSE-V1 GAME TEST",
     .surfaces = NULL,
@@ -2510,35 +2565,63 @@ static void test_course_v1_gameplay_support(void)
                                 (NativeControls){0, 0, 0});
     CHECK(game.current_surface == 1 && game.marble_position.z < 1.0f &&
               game.current_course_face.patch_id == 10 &&
-              game.current_course_face.cell_index == 1,
+              game.current_course_face.cell_index == 1 &&
+              fabsf(game.respawn_cue_time - 0.45f) < 0.0001f,
           "respawn keeps the checkpoint on its authored face and lower layer");
     {
         NativeLevel local_level = course_test_level;
         NativeGame local_game;
-        const Vec3 fall_position = {0.51f, 0.125f, -20.0f};
+        const Vec3 fall_position = {1.26f, 0.125f, -20.0f};
+        Vec3 frozen_position;
+        float frozen_elapsed;
         float respawn_cells;
+        unsigned cell;
+        unsigned frozen_ticks = 0;
+        bool moved_while_frozen = false;
 
+        local_level.course = &respawn_course_asset;
+        local_level.spawn = (Vec3){0.125f, 0.125f, 0.155f};
+        local_level.goal = (Vec3){20.0f, 20.0f, 0.155f};
         local_level.marble_radius = 0.155f;
         local_level.local_respawn_enabled = true;
+        local_level.arcade_physics_enabled = true;
         native_game_init(&local_game, &local_level);
         native_game_start(&local_game);
         local_game.countdown_time = 0;
-        local_game.marble_position = (Vec3){0.375f, 0.125f, 0.155f};
-        local_game.previous_marble_position = local_game.marble_position;
-        local_game.marble_velocity = (Vec3){0, 0, 0};
-        native_game_update_controls(&local_game, 1.0f / 120.0f,
-                                    (NativeControls){0});
-        CHECK(local_game.checkpoint_course_face.cell_index == 0 &&
-                  local_game.local_respawn_candidate_face.cell_index == 1 &&
-                  (fabsf(local_game.checkpoint.x - local_level.spawn.x) >
-                       0.0001f ||
-                   fabsf(local_game.checkpoint.y - local_level.spawn.y) >
-                       0.0001f),
-              "local respawn lags the live marble by one static course cell");
+        for (cell = 1; cell < 5; ++cell) {
+            local_game.marble_position =
+                (Vec3){((float)cell + 0.5f) * 0.25f, 0.125f, 0.155f};
+            local_game.previous_marble_position = local_game.marble_position;
+            local_game.marble_velocity = (Vec3){0, 0, 0};
+            local_game.arcade_planar_body.position_x = (int32_t)llround(
+                local_game.marble_position.x * 4.0 *
+                (double)(UINT32_C(1) << ARCADE_PHYSICS_XY_SHIFT));
+            local_game.arcade_planar_body.position_y = (int32_t)llround(
+                local_game.marble_position.y * 4.0 *
+                (double)(UINT32_C(1) << ARCADE_PHYSICS_XY_SHIFT));
+            local_game.arcade_planar_body.velocity_x = 0;
+            local_game.arcade_planar_body.velocity_y = 0;
+            local_game.arcade_body_time = 0;
+            native_game_update_controls(&local_game, 1.0f / 120.0f,
+                                        (NativeControls){0});
+        }
+        CHECK(local_game.checkpoint_course_face.cell_index == 2 &&
+                  local_game.local_respawn_previous_face.cell_index == 3 &&
+                  local_game.local_respawn_candidate_face.cell_index == 4,
+              "local respawn retains two completed static cells behind the marble");
 
         local_game.marble_position = fall_position;
         local_game.previous_marble_position = fall_position;
         local_game.marble_velocity = (Vec3){0, 0, 0};
+        local_game.arcade_planar_body.position_x = (int32_t)llround(
+            fall_position.x * 4.0 *
+            (double)(UINT32_C(1) << ARCADE_PHYSICS_XY_SHIFT));
+        local_game.arcade_planar_body.position_y = (int32_t)llround(
+            fall_position.y * 4.0 *
+            (double)(UINT32_C(1) << ARCADE_PHYSICS_XY_SHIFT));
+        local_game.arcade_planar_body.velocity_x = 0;
+        local_game.arcade_planar_body.velocity_y = 0;
+        local_game.arcade_body_time = 0.02f;
         local_game.grounded = false;
         local_game.fall_time = 1.11f;
         native_game_update_controls(&local_game, 1.0f / 120.0f,
@@ -2546,11 +2629,40 @@ static void test_course_v1_gameplay_support(void)
         respawn_cells = hypotf(
             fall_position.x - local_game.marble_position.x,
             fall_position.y - local_game.marble_position.y) / 0.25f;
-        CHECK(local_game.falls == 1 && respawn_cells >= 1.0f &&
-                  respawn_cells <= 3.0f &&
-                  local_game.current_course_face.cell_index == 0,
-              "course fall respawns %.2f source cells away on the lagged face",
+        CHECK(local_game.falls == 1 && respawn_cells >= 2.0f &&
+                  respawn_cells <= 3.5f &&
+                  local_game.current_course_face.cell_index == 2 &&
+                  fabsf(local_game.respawn_cue_time - 1.6f) < 0.0001f,
+              "arcade course fall respawns %.2f cells back and starts a 1.6 s hold",
               respawn_cells);
+
+        frozen_position = local_game.marble_position;
+        frozen_elapsed = local_game.elapsed;
+        while (local_game.respawn_cue_time > 0 && frozen_ticks < 240) {
+            native_game_update_controls(&local_game, 1.0f / 120.0f,
+                                        (NativeControls){1, 0, 0});
+            moved_while_frozen = moved_while_frozen ||
+                fabsf(local_game.marble_position.x - frozen_position.x) >
+                    0.000001f ||
+                fabsf(local_game.marble_position.y - frozen_position.y) >
+                    0.000001f;
+            ++frozen_ticks;
+        }
+        CHECK(!moved_while_frozen && frozen_ticks >= 192 &&
+                  frozen_ticks <= 193 &&
+                  fabsf((local_game.elapsed - frozen_elapsed) -
+                        (float)frozen_ticks / 120.0f) < 0.0002f,
+              "arcade respawn holds controls for %.3f s while the race clock runs",
+              (float)frozen_ticks / 120.0f);
+        for (unsigned tick = 0; tick < 4; ++tick) {
+            native_game_update_controls(&local_game, 1.0f / 120.0f,
+                                        (NativeControls){1, 0, 0});
+        }
+        CHECK(fabsf(local_game.marble_position.x - frozen_position.x) >
+                  0.000001f ||
+                  fabsf(local_game.marble_position.y - frozen_position.y) >
+                  0.000001f,
+              "arcade controls resume on the first body after the respawn hold");
     }
     {
         NativeCourseAsset alternate_asset = course_level_asset;
@@ -2574,6 +2686,17 @@ static void test_course_v1_gameplay_support(void)
         (NativeFaceRef){10, 1, NATIVE_COURSE_FACE_TOP, 0};
     CHECK(native_game_state_hash(&game) != native_game_state_hash(&twin),
           "gameplay state identity includes the checkpoint course face");
+    native_game_init(&game, &course_test_level);
+    native_game_init(&twin, &course_test_level);
+    twin.local_respawn_previous.x += 0.25f;
+    CHECK(native_game_state_hash(&game) != native_game_state_hash(&twin),
+          "gameplay state identity includes local respawn position history");
+    native_game_init(&game, &course_test_level);
+    native_game_init(&twin, &course_test_level);
+    twin.local_respawn_previous_face =
+        (NativeFaceRef){10, 1, NATIVE_COURSE_FACE_TOP, 0};
+    CHECK(native_game_state_hash(&game) != native_game_state_hash(&twin),
+          "gameplay state identity includes local respawn face history");
 }
 
 static bool bind_overlay_course(NativeGame *game)
