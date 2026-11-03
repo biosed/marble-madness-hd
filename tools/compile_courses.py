@@ -31,8 +31,10 @@ MIN_UNDERPASS_CLEARANCE_Q = 384
 FEATURE_LAYERED_PATCHES = 1 << 0
 FEATURE_EXPLICIT_WALLS = 1 << 1
 FEATURE_SOLID_UNDERSIDE = 1 << 2
+FEATURE_CELL_CORNERS = 1 << 3
 KNOWN_FEATURES = (
-    FEATURE_LAYERED_PATCHES | FEATURE_EXPLICIT_WALLS | FEATURE_SOLID_UNDERSIDE
+    FEATURE_LAYERED_PATCHES | FEATURE_EXPLICIT_WALLS |
+    FEATURE_SOLID_UNDERSIDE | FEATURE_CELL_CORNERS
 )
 
 TYPE_RENDER_TOP = 1 << 0
@@ -71,7 +73,8 @@ KNOWN_CELL_FLAGS = (
 
 PATCH_SOLID_UNDERSIDE = 1 << 0
 PATCH_NO_FASCIA = 1 << 1
-KNOWN_PATCH_FLAGS = PATCH_SOLID_UNDERSIDE | PATCH_NO_FASCIA
+PATCH_CELL_CORNERS = 1 << 2
+KNOWN_PATCH_FLAGS = PATCH_SOLID_UNDERSIDE | PATCH_NO_FASCIA | PATCH_CELL_CORNERS
 
 WALL_TWO_SIDED = 1 << 0
 WALL_COLLIDABLE = 1 << 1
@@ -97,6 +100,7 @@ MAX_PATCHES = 64
 MAX_PATCH_DIMENSION = 512
 MAX_TOTAL_CELLS = 262_144
 MAX_TOTAL_HEIGHTS = 300_000
+MAX_TOTAL_CORNER_HEIGHTS = MAX_TOTAL_CELLS * 4
 MAX_TYPES = 256
 MAX_WALLS = 4_096
 MAX_ANCHORS = 512
@@ -253,6 +257,7 @@ class TypeRecord:
 
 @dataclass
 class PatchRecord:
+    cell_height_rows_q: list[list[tuple[int, int, int, int]]] | None
     cell_rows: list[list[tuple[int, int, int, int]]]
     cell_size_q: int
     columns: int
@@ -265,6 +270,7 @@ class PatchRecord:
     rows: int
     style_id: int
     height_offset: int = 0
+    corner_height_offset: int = 0
     cell_offset: int = 0
 
     @property
@@ -440,6 +446,19 @@ def validate_triangle_slope(
         fail(path, "enabled triangle exceeds the native 1.5 walkable-slope limit")
 
 
+def patch_cell_heights(
+    patch: PatchRecord, row: int, column: int
+) -> tuple[int, int, int, int]:
+    if patch.cell_height_rows_q is not None:
+        return patch.cell_height_rows_q[row][column]
+    return (
+        patch.height_rows_q[row][column],
+        patch.height_rows_q[row][column + 1],
+        patch.height_rows_q[row + 1][column],
+        patch.height_rows_q[row + 1][column + 1],
+    )
+
+
 def parse_patches(
     values: Any,
     bounds: tuple[int, int, int, int, int, int],
@@ -449,11 +468,13 @@ def parse_patches(
     seen: set[int] = set()
     total_cells = 0
     total_heights = 0
+    total_corner_heights = 0
     for index, raw in enumerate(expect_list(values, "$.patches", MAX_PATCHES)):
         path = f"$.patches[{index}]"
-        item = expect_keys(
-            raw,
+        has_cell_heights = isinstance(raw, dict) and "cell_height_rows_q" in raw
+        keys = (
             (
+                "cell_height_rows_q",
                 "cell_rows",
                 "cell_size_q",
                 "columns",
@@ -465,7 +486,25 @@ def parse_patches(
                 "origin_q",
                 "rows",
                 "style_id",
-            ),
+            )
+            if has_cell_heights
+            else (
+                "cell_rows",
+                "cell_size_q",
+                "columns",
+                "deck_thickness_q",
+                "flags",
+                "height_rows_q",
+                "id",
+                "layer",
+                "origin_q",
+                "rows",
+                "style_id",
+            )
+        )
+        item = expect_keys(
+            raw,
+            keys,
             path,
         )
         columns = expect_int(item["columns"], f"{path}.columns", 1, MAX_PATCH_DIMENSION)
@@ -480,6 +519,11 @@ def parse_patches(
         flags = expect_int(item["flags"], f"{path}.flags", 0, 0xFFFF)
         if flags & ~KNOWN_PATCH_FLAGS:
             fail(f"{path}.flags", "contains unknown v1 patch flag bits")
+        if bool(flags & PATCH_CELL_CORNERS) != has_cell_heights:
+            fail(
+                path,
+                "PATCH_CELL_CORNERS must exactly match cell_height_rows_q presence",
+            )
         thickness = expect_int(
             item["deck_thickness_q"], f"{path}.deck_thickness_q", 0, 0xFFFF
         )
@@ -523,7 +567,34 @@ def parse_patches(
                 ]
             )
 
+        cell_height_rows: list[list[tuple[int, int, int, int]]] | None = None
+        if has_cell_heights:
+            raw_corner_rows = expect_list(
+                item["cell_height_rows_q"], f"{path}.cell_height_rows_q"
+            )
+            if len(raw_corner_rows) != rows:
+                fail(f"{path}.cell_height_rows_q", f"expected {rows} rows")
+            cell_height_rows = []
+            for row_index, raw_row in enumerate(raw_corner_rows):
+                row_path = f"{path}.cell_height_rows_q[{row_index}]"
+                values_row = expect_list(raw_row, row_path)
+                if len(values_row) != columns:
+                    fail(row_path, f"expected {columns} cells")
+                cell_height_rows.append(
+                    [
+                        int_vector(
+                            value,
+                            4,
+                            f"{row_path}[{column}]",
+                            -32768,
+                            32767,
+                        )
+                        for column, value in enumerate(values_row)
+                    ]
+                )
+
         patch = PatchRecord(
+            cell_height_rows_q=cell_height_rows,
             cell_rows=cell_rows,
             cell_size_q=cell_size_q,
             columns=columns,
@@ -547,12 +618,20 @@ def parse_patches(
                     fail(f"{path}.height_rows_q[{row_index}][{column}]", "underside lies below Z bounds")
         for row_index, row_cells in enumerate(cell_rows):
             for column, cell in enumerate(row_cells):
-                corners = (
-                    height_rows[row_index][column],
-                    height_rows[row_index][column + 1],
-                    height_rows[row_index + 1][column],
-                    height_rows[row_index + 1][column + 1],
-                )
+                corners = patch_cell_heights(patch, row_index, column)
+                for corner_index, delta_q in enumerate(corners):
+                    top_z = origin[2] + delta_q
+                    if top_z < bounds[2] or top_z > bounds[5]:
+                        fail(
+                            f"{path}.cell_rows[{row_index}][{column}]",
+                            f"corner {corner_index} lies outside Z bounds",
+                        )
+                    if (flags & PATCH_SOLID_UNDERSIDE and
+                            top_z - thickness < bounds[2]):
+                        fail(
+                            f"{path}.cell_rows[{row_index}][{column}]",
+                            f"corner {corner_index} underside lies below Z bounds",
+                        )
                 triangles = cell[2] & 3
                 diagonal = 1 if cell[2] & TOPO_DIAGONAL_1 else 0
                 for subindex in range(2):
@@ -568,21 +647,32 @@ def parse_patches(
                     fail(f"{path}.cell_rows[{row_index}][{column}]", "wall-column top exceeds Z bounds")
         cell_count = columns * rows
         height_count = (columns + 1) * (rows + 1)
+        corner_height_count = cell_count * 4 if has_cell_heights else 0
         total_cells += cell_count
         total_heights += height_count
+        total_corner_heights += corner_height_count
         if total_cells > MAX_TOTAL_CELLS:
             fail("$.patches", f"total cell count exceeds {MAX_TOTAL_CELLS}")
         if total_heights > MAX_TOTAL_HEIGHTS:
             fail("$.patches", f"total height count exceeds {MAX_TOTAL_HEIGHTS}")
+        if total_corner_heights > MAX_TOTAL_CORNER_HEIGHTS:
+            fail(
+                "$.patches",
+                f"total independent corner height count exceeds {MAX_TOTAL_CORNER_HEIGHTS}",
+            )
         patches.append(patch)
     if not patches:
         fail("$.patches", "at least one sparse patch is required")
     height_offset = 0
+    corner_height_offset = 0
     cell_offset = 0
     for patch in patches:
         patch.height_offset = height_offset
+        patch.corner_height_offset = corner_height_offset
         patch.cell_offset = cell_offset
         height_offset += (patch.columns + 1) * (patch.rows + 1)
+        if patch.cell_height_rows_q is not None:
+            corner_height_offset += patch.columns * patch.rows * 4
         cell_offset += patch.columns * patch.rows
     return patches
 
@@ -605,11 +695,9 @@ def cell_height_range(
         if types[cell[1]].flags & TYPE_WALL_COLUMN
         else 0
     )
-    values = (
-        patch.origin_q[2] + patch.height_rows_q[row][column] + raise_q,
-        patch.origin_q[2] + patch.height_rows_q[row][column + 1] + raise_q,
-        patch.origin_q[2] + patch.height_rows_q[row + 1][column] + raise_q,
-        patch.origin_q[2] + patch.height_rows_q[row + 1][column + 1] + raise_q,
+    values = tuple(
+        patch.origin_q[2] + height + raise_q
+        for height in patch_cell_heights(patch, row, column)
     )
     return min(values), max(values)
 
@@ -708,11 +796,12 @@ def point_subindices(topology: int, local_x: int, local_y: int) -> list[int]:
 def point_height(
     patch: PatchRecord, row: int, column: int, local_x: int, local_y: int, subindex: int
 ) -> Fraction:
+    heights = patch_cell_heights(patch, row, column)
     points = (
-        (0, 0, patch.height_rows_q[row][column]),
-        (CELL_SIZE_Q, 0, patch.height_rows_q[row][column + 1]),
-        (0, CELL_SIZE_Q, patch.height_rows_q[row + 1][column]),
-        (CELL_SIZE_Q, CELL_SIZE_Q, patch.height_rows_q[row + 1][column + 1]),
+        (0, 0, heights[0]),
+        (CELL_SIZE_Q, 0, heights[1]),
+        (0, CELL_SIZE_Q, heights[2]),
+        (CELL_SIZE_Q, CELL_SIZE_Q, heights[3]),
     )
     diagonal = 1 if patch.cell_rows[row][column][2] & TOPO_DIAGONAL_1 else 0
     i0, i1, i2 = triangle_indices(diagonal, subindex)
@@ -968,6 +1057,8 @@ def parse_course(source: dict[str, Any]) -> Course:
         required |= FEATURE_EXPLICIT_WALLS
     if any(patch.flags & PATCH_SOLID_UNDERSIDE for patch in patches):
         required |= FEATURE_SOLID_UNDERSIDE
+    if any(patch.flags & PATCH_CELL_CORNERS for patch in patches):
+        required |= FEATURE_CELL_CORNERS
     if feature_flags != required:
         fail("$.feature_flags", f"must be the exact required feature mask {required}")
     name = expect_ascii(root["name"], "$.name")
@@ -1036,6 +1127,16 @@ def native_content_hash(course: Course) -> int:
         (len(course.route), 8),
     ):
         value = hash_unsigned(value, item, width)
+    if course.feature_flags & FEATURE_CELL_CORNERS:
+        value = hash_unsigned(
+            value,
+            sum(
+                patch.columns * patch.rows * 4
+                for patch in course.patches
+                if patch.cell_height_rows_q is not None
+            ),
+            8,
+        )
     for record in course.types:
         for item, width in (
             (record.id, 2),
@@ -1060,6 +1161,16 @@ def native_content_hash(course: Course) -> int:
             (patch.origin_q[2] & 0xFFFFFFFF, 4),
             (patch.height_offset, 4),
             ((patch.columns + 1) * (patch.rows + 1), 4),
+        ):
+            value = hash_unsigned(value, item, width)
+        if course.feature_flags & FEATURE_CELL_CORNERS:
+            for item, width in (
+                (patch.corner_height_offset, 4),
+                (patch.columns * patch.rows * 4
+                 if patch.cell_height_rows_q is not None else 0, 4),
+            ):
+                value = hash_unsigned(value, item, width)
+        for item, width in (
             (patch.cell_offset, 4),
             (patch.columns * patch.rows, 4),
         ):
@@ -1068,6 +1179,14 @@ def native_content_hash(course: Course) -> int:
         for row in patch.height_rows_q:
             for height in row:
                 value = hash_unsigned(value, height & 0xFFFF, 2)
+    if course.feature_flags & FEATURE_CELL_CORNERS:
+        for patch in course.patches:
+            if patch.cell_height_rows_q is None:
+                continue
+            for row in patch.cell_height_rows_q:
+                for corners in row:
+                    for height in corners:
+                        value = hash_unsigned(value, height & 0xFFFF, 2)
     for patch in course.patches:
         for row in patch.cell_rows:
             for region_id, type_id, topology, flags in row:
@@ -1157,6 +1276,14 @@ def pointer_or_null(name: str, count: int) -> str:
 def generated_source(course: Course, header_name: str) -> str:
     prefix = f"native_course_{course.symbol}"
     heights = [v for patch in course.patches for row in patch.height_rows_q for v in row]
+    corner_heights = [
+        value
+        for patch in course.patches
+        if patch.cell_height_rows_q is not None
+        for row in patch.cell_height_rows_q
+        for corners in row
+        for value in corners
+    ]
     cells = [v for patch in course.patches for row in patch.cell_rows for v in row]
     lines = [
         "/* Generated by tools/compile_courses.py; do not edit. */",
@@ -1176,7 +1303,12 @@ def generated_source(course: Course, header_name: str) -> str:
         )
     lines.extend(("};", "", f"static const int16_t {prefix}_heights[] = {{"))
     lines.extend(format_int_rows(heights))
-    lines.extend(("};", "", f"static const NativeCourseCell {prefix}_cells[] = {{"))
+    lines.extend(("};", ""))
+    if corner_heights:
+        lines.append(f"static const int16_t {prefix}_cell_corner_heights[] = {{")
+        lines.extend(format_int_rows(corner_heights))
+        lines.extend(("};", ""))
+    lines.append(f"static const NativeCourseCell {prefix}_cells[] = {{")
     for region_id, type_id, topology, flags in cells:
         lines.append(
             "    {"
@@ -1194,6 +1326,7 @@ def generated_source(course: Course, header_name: str) -> str:
                 f"        .deck_thickness_q = {patch.deck_thickness_q}, .style_id = {patch.style_id}, .flags = {patch.flags},",
                 f"        .origin_x_q = {patch.origin_q[0]}, .origin_y_q = {patch.origin_q[1]}, .origin_z_q = {patch.origin_q[2]},",
                 f"        .height_offset = {patch.height_offset}u, .height_count = {(patch.columns + 1) * (patch.rows + 1)}u,",
+                f"        .corner_height_offset = {patch.corner_height_offset}u, .corner_height_count = {patch.columns * patch.rows * 4 if patch.cell_height_rows_q is not None else 0}u,",
                 f"        .cell_offset = {patch.cell_offset}u, .cell_count = {patch.columns * patch.rows}u,",
                 "    },",
             )
@@ -1256,6 +1389,7 @@ def generated_source(course: Course, header_name: str) -> str:
             f"    .types = {prefix}_types, .type_count = {len(course.types)}u,",
             f"    .patches = {prefix}_patches, .patch_count = {len(course.patches)}u,",
             f"    .height_deltas_q = {prefix}_heights, .height_delta_count = {len(heights)}u,",
+            f"    .cell_corner_deltas_q = {pointer_or_null(prefix + '_cell_corner_heights', len(corner_heights))}, .cell_corner_delta_count = {len(corner_heights)}u,",
             f"    .cells = {prefix}_cells, .cell_count = {len(cells)}u,",
             f"    .walls = {pointer_or_null(prefix + '_walls', len(course.walls))}, .wall_count = {len(course.walls)}u,",
             f"    .anchors = {pointer_or_null(prefix + '_anchors', len(course.anchors))}, .anchor_count = {len(course.anchors)}u,",

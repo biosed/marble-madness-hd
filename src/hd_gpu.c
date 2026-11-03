@@ -1315,11 +1315,25 @@ static bool course_patch_cell_corners(const NativeCourseAsset *asset,
 
     for (i = 0; i < 4; ++i) {
         int32_t z_q;
-        if (h_idx[i] >= patch->height_count ||
-            (uint64_t)patch->height_offset + h_idx[i] >= asset->height_delta_count) {
-            return false;
+        if ((patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS) != 0) {
+            uint64_t local = (uint64_t)cell_idx * 4u + (uint64_t)i;
+            uint64_t global = (uint64_t)patch->corner_height_offset + local;
+            if (local >= patch->corner_height_count ||
+                global >= asset->cell_corner_delta_count) {
+                return false;
+            }
+            z_q = patch->origin_z_q +
+                  (int32_t)asset->cell_corner_deltas_q[global];
+        } else {
+            if (h_idx[i] >= patch->height_count ||
+                (uint64_t)patch->height_offset + h_idx[i] >=
+                    asset->height_delta_count) {
+                return false;
+            }
+            z_q = patch->origin_z_q +
+                  (int32_t)asset->height_deltas_q[
+                      patch->height_offset + h_idx[i]];
         }
-        z_q = patch->origin_z_q + (int32_t)asset->height_deltas_q[patch->height_offset + h_idx[i]];
         base_corners[i].z = native_course_q_to_float(z_q);
         top_corners[i] = base_corners[i];
         top_corners[i].z += wall_h;
@@ -1683,14 +1697,24 @@ static const NativeCourseAsset *get_demo_course_asset(void)
         types[6] = (NativeCourseType){6, 3, 3, 0, NATIVE_COURSE_TYPE_RENDER_TOP | NATIVE_COURSE_TYPE_TOP_COLLISION};
 
         patches[0] = (NativeCoursePatch){
-            10, 0, P0_COLS, P0_ROWS, 64, 48, 1, 0,
-            14 * 256, 1 * 256, 10 * 256,
-            0, P0_HCOUNT, 0, P0_CCOUNT,
+            .id = 10, .layer = 0, .columns = P0_COLS, .rows = P0_ROWS,
+            .cell_size_q = 64, .deck_thickness_q = 48,
+            .style_id = 1, .flags = 0,
+            .origin_x_q = 14 * 256, .origin_y_q = 1 * 256,
+            .origin_z_q = 10 * 256,
+            .height_offset = 0, .height_count = P0_HCOUNT,
+            .corner_height_offset = 0, .corner_height_count = 0,
+            .cell_offset = 0, .cell_count = P0_CCOUNT,
         };
         patches[1] = (NativeCoursePatch){
-            20, 1, P1_COLS, P1_ROWS, 64, 64, 3, NATIVE_COURSE_PATCH_SOLID_UNDERSIDE,
-            18 * 256, 2 * 256, 12 * 256 + 128,
-            P0_HCOUNT, P1_HCOUNT, P0_CCOUNT, P1_CCOUNT,
+            .id = 20, .layer = 1, .columns = P1_COLS, .rows = P1_ROWS,
+            .cell_size_q = 64, .deck_thickness_q = 64,
+            .style_id = 3, .flags = NATIVE_COURSE_PATCH_SOLID_UNDERSIDE,
+            .origin_x_q = 18 * 256, .origin_y_q = 2 * 256,
+            .origin_z_q = 12 * 256 + 128,
+            .height_offset = P0_HCOUNT, .height_count = P1_HCOUNT,
+            .corner_height_offset = 0, .corner_height_count = 0,
+            .cell_offset = P0_CCOUNT, .cell_count = P1_CCOUNT,
         };
 
         /* Populate Patch 0 height field with a sweeping banked curve / funnel bowl */

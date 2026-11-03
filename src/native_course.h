@@ -42,12 +42,14 @@ typedef enum NativeCourseFeature {
     NATIVE_COURSE_FEATURE_LAYERED_PATCHES = UINT32_C(1) << 0,
     NATIVE_COURSE_FEATURE_EXPLICIT_WALLS  = UINT32_C(1) << 1,
     NATIVE_COURSE_FEATURE_SOLID_UNDERSIDE = UINT32_C(1) << 2,
+    NATIVE_COURSE_FEATURE_CELL_CORNERS    = UINT32_C(1) << 3,
 } NativeCourseFeature;
 
 #define NATIVE_COURSE_SUPPORTED_FEATURES                                 \
     (NATIVE_COURSE_FEATURE_LAYERED_PATCHES |                              \
      NATIVE_COURSE_FEATURE_EXPLICIT_WALLS |                               \
-     NATIVE_COURSE_FEATURE_SOLID_UNDERSIDE)
+     NATIVE_COURSE_FEATURE_SOLID_UNDERSIDE |                              \
+     NATIVE_COURSE_FEATURE_CELL_CORNERS)
 
 typedef enum NativeCourseTypeFlag {
     NATIVE_COURSE_TYPE_RENDER_TOP     = UINT32_C(1) << 0,
@@ -84,11 +86,13 @@ typedef enum NativeCourseCellFlag {
 typedef enum NativeCoursePatchFlag {
     NATIVE_COURSE_PATCH_SOLID_UNDERSIDE = UINT16_C(1) << 0,
     NATIVE_COURSE_PATCH_NO_FASCIA       = UINT16_C(1) << 1,
+    /* Four independent int16 deltas per cell override the shared grid. */
+    NATIVE_COURSE_PATCH_CELL_CORNERS    = UINT16_C(1) << 2,
 } NativeCoursePatchFlag;
 
 #define NATIVE_COURSE_PATCH_FLAG_MASK                                    \
     (NATIVE_COURSE_PATCH_SOLID_UNDERSIDE |                                \
-     NATIVE_COURSE_PATCH_NO_FASCIA)
+     NATIVE_COURSE_PATCH_NO_FASCIA | NATIVE_COURSE_PATCH_CELL_CORNERS)
 
 typedef enum NativeCourseWallFlag {
     NATIVE_COURSE_WALL_TWO_SIDED = UINT16_C(1) << 0,
@@ -182,6 +186,8 @@ typedef struct NativeCoursePatch {
     int32_t origin_z_q;
     uint32_t height_offset;
     uint32_t height_count;
+    uint32_t corner_height_offset;
+    uint32_t corner_height_count;
     uint32_t cell_offset;
     uint32_t cell_count;
 } NativeCoursePatch;
@@ -254,6 +260,9 @@ typedef struct NativeCourseAsset {
     size_t patch_count;
     const int16_t *height_deltas_q;
     size_t height_delta_count;
+    /* Present only for FEATURE_CELL_CORNERS; order is cell-major 00,10,01,11. */
+    const int16_t *cell_corner_deltas_q;
+    size_t cell_corner_delta_count;
     const NativeCourseCell *cells;
     size_t cell_count;
     const NativeCourseWall *walls;

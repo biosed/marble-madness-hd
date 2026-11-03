@@ -249,6 +249,59 @@ static void test_layered_support(void)
     }
 }
 
+static void test_independent_cell_corners(void)
+{
+    NativeCourseAsset exact = native_course_fixture;
+    NativeCoursePatch patches[2];
+    int16_t corners[48];
+    NativeCourseTopSample shared_sample;
+    NativeCourseTopSample exact_sample;
+    NativeCourseValidationResult result;
+    const NativeCoursePatch *source = &native_course_fixture.patches[0];
+    size_t cursor = 0;
+
+    puts("independent per-cell corner heights");
+    memcpy(patches, native_course_fixture.patches, sizeof(patches));
+    for (uint32_t row = 0; row < source->rows; ++row) {
+        for (uint32_t column = 0; column < source->columns; ++column) {
+            uint32_t first = row * (source->columns + 1u) + column;
+            uint32_t indices[4] = {
+                first, first + 1u,
+                first + source->columns + 1u,
+                first + source->columns + 2u,
+            };
+            for (int corner = 0; corner < 4; ++corner) {
+                corners[cursor++] = native_course_fixture.height_deltas_q[
+                    source->height_offset + indices[corner]];
+            }
+        }
+    }
+    for (int corner = 0; corner < 4; ++corner) corners[4 + corner] += 8;
+    patches[0].flags |= NATIVE_COURSE_PATCH_CELL_CORNERS;
+    patches[0].corner_height_offset = 0;
+    patches[0].corner_height_count = 48;
+    exact.required_features |= NATIVE_COURSE_FEATURE_CELL_CORNERS;
+    exact.patches = patches;
+    exact.cell_corner_deltas_q = corners;
+    exact.cell_corner_delta_count = 48;
+    exact.content_hash = native_course_content_hash(&exact);
+
+    CHECK(native_course_validate(&exact, &result),
+          "an exact-corner asset validates (code %u)", result.code);
+    CHECK(native_course_sample_top(
+              &native_course_fixture,
+              (NativeFaceRef){10, 1, NATIVE_COURSE_FACE_TOP, 0},
+              0.375, 0.125, &shared_sample) &&
+          native_course_sample_top(
+              &exact,
+              (NativeFaceRef){10, 1, NATIVE_COURSE_FACE_TOP, 0},
+              0.375, 0.125, &exact_sample),
+          "shared and exact representations both sample the same cell");
+    CHECK(near(exact_sample.height - shared_sample.height,
+               8.0 / 256.0, 0.000001),
+          "the runtime uses the cell's authoritative corners, not the shared grid");
+}
+
 static void test_explicit_wall_collision(void)
 {
     NativeCourseVec3 position = {0.625f, 0.15f, 0.65f};
@@ -336,6 +389,7 @@ int main(void)
     test_face_iteration();
     test_triangle_sampling();
     test_layered_support();
+    test_independent_cell_corners();
     test_explicit_wall_collision();
     test_malformed_data();
     if (failures != 0) {

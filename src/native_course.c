@@ -183,6 +183,53 @@ static bool patch_height(const NativeCourseAsset *asset,
                        height_q);
 }
 
+static bool patch_cell_heights(const NativeCourseAsset *asset,
+                               const NativeCoursePatch *patch,
+                               uint32_t cell_index,
+                               int32_t heights_q[4])
+{
+    uint32_t column;
+    uint32_t row;
+    uint32_t stride;
+    uint32_t first;
+    if (asset == NULL || patch == NULL || heights_q == NULL ||
+        cell_index >= patch->cell_count) {
+        return false;
+    }
+    if ((patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS) != 0) {
+        uint64_t local = (uint64_t)cell_index * 4;
+        uint64_t global = (uint64_t)patch->corner_height_offset + local;
+        if (local + 4 > patch->corner_height_count ||
+            global + 4 > asset->cell_corner_delta_count) {
+            return false;
+        }
+        for (int i = 0; i < 4; ++i) {
+            if (!add_i32_i16(patch->origin_z_q,
+                             asset->cell_corner_deltas_q[global + (uint64_t)i],
+                             &heights_q[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    column = cell_index % patch->columns;
+    row = cell_index / patch->columns;
+    if (row >= patch->rows) return false;
+    stride = (uint32_t)patch->columns + 1;
+    first = row * stride + column;
+    {
+        const uint32_t indices[4] = {
+            first, first + 1, first + stride, first + stride + 1,
+        };
+        for (int i = 0; i < 4; ++i) {
+            if (!patch_height(asset, patch, indices[i], &heights_q[i])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static uint32_t face_flags_for(const NativeCourseType *type,
                                const NativeCourseCell *cell)
 {
@@ -212,8 +259,7 @@ static bool top_face(const NativeCourseAsset *asset,
     NativeCoursePointQ corners[4];
     uint32_t column;
     uint32_t row;
-    uint32_t stride;
-    uint32_t height_indices[4];
+    int32_t heights_q[4];
     int indices[3];
     int32_t x0;
     int32_t x1;
@@ -239,11 +285,6 @@ static bool top_face(const NativeCourseAsset *asset,
     column = cell_index % patch->columns;
     row = cell_index / patch->columns;
     if (row >= patch->rows) return false;
-    stride = (uint32_t)patch->columns + 1;
-    height_indices[0] = row * stride + column;
-    height_indices[1] = height_indices[0] + 1;
-    height_indices[2] = height_indices[0] + stride;
-    height_indices[3] = height_indices[2] + 1;
     if (!add_i32_u32(patch->origin_x_q,
                      (uint64_t)column * patch->cell_size_q, &x0) ||
         !add_i32_u32(patch->origin_x_q,
@@ -258,11 +299,10 @@ static bool top_face(const NativeCourseAsset *asset,
     corners[1].x = x1; corners[1].y = y0;
     corners[2].x = x0; corners[2].y = y1;
     corners[3].x = x1; corners[3].y = y1;
+    if (!patch_cell_heights(asset, patch, cell_index, heights_q)) return false;
     for (int i = 0; i < 4; ++i) {
-        int32_t base;
         int64_t raised;
-        if (!patch_height(asset, patch, height_indices[i], &base)) return false;
-        raised = (int64_t)base + wall_height;
+        raised = (int64_t)heights_q[i] + wall_height;
         if (raised < INT32_MIN || raised > INT32_MAX) return false;
         corners[i].z = (int32_t)raised;
     }
@@ -748,6 +788,9 @@ uint64_t native_course_content_hash(const NativeCourseAsset *asset)
     hash_count(&hash, asset->wall_count);
     hash_count(&hash, asset->anchor_count);
     hash_count(&hash, asset->route_count);
+    if ((asset->required_features & NATIVE_COURSE_FEATURE_CELL_CORNERS) != 0) {
+        hash_count(&hash, asset->cell_corner_delta_count);
+    }
     for (size_t i = 0; i < asset->type_count; ++i) {
         const NativeCourseType *value = &asset->types[i];
         hash_u16(&hash, value->id);
@@ -771,11 +814,21 @@ uint64_t native_course_content_hash(const NativeCourseAsset *asset)
         hash_u32(&hash, (uint32_t)value->origin_z_q);
         hash_u32(&hash, value->height_offset);
         hash_u32(&hash, value->height_count);
+        if ((asset->required_features &
+             NATIVE_COURSE_FEATURE_CELL_CORNERS) != 0) {
+            hash_u32(&hash, value->corner_height_offset);
+            hash_u32(&hash, value->corner_height_count);
+        }
         hash_u32(&hash, value->cell_offset);
         hash_u32(&hash, value->cell_count);
     }
     for (size_t i = 0; i < asset->height_delta_count; ++i) {
         hash_u16(&hash, (uint16_t)asset->height_deltas_q[i]);
+    }
+    if ((asset->required_features & NATIVE_COURSE_FEATURE_CELL_CORNERS) != 0) {
+        for (size_t i = 0; i < asset->cell_corner_delta_count; ++i) {
+            hash_u16(&hash, (uint16_t)asset->cell_corner_deltas_q[i]);
+        }
     }
     for (size_t i = 0; i < asset->cell_count; ++i) {
         const NativeCourseCell *value = &asset->cells[i];
@@ -901,10 +954,7 @@ static bool cell_height_range(const NativeCourseAsset *asset,
 {
     const NativeCourseCell *cell;
     const NativeCourseType *type;
-    uint32_t column;
-    uint32_t row;
-    uint32_t stride;
-    uint32_t first;
+    int32_t heights_q[4];
     int32_t low = INT32_MAX;
     int32_t high = INT32_MIN;
     int32_t raise = 0;
@@ -917,24 +967,14 @@ static bool cell_height_range(const NativeCourseAsset *asset,
     if ((type->flags & NATIVE_COURSE_TYPE_WALL_COLUMN) != 0) {
         raise = type->wall_height_q;
     }
-    column = cell_index % patch->columns;
-    row = cell_index / patch->columns;
-    stride = (uint32_t)patch->columns + 1;
-    first = row * stride + column;
-    {
-        const uint32_t indices[4] = {
-            first, first + 1, first + stride, first + stride + 1,
-        };
-        for (int i = 0; i < 4; ++i) {
-            int32_t value;
-            int64_t raised;
-            if (!patch_height(asset, patch, indices[i], &value)) return false;
-            raised = (int64_t)value + raise;
-            if (raised < INT32_MIN || raised > INT32_MAX) return false;
-            value = (int32_t)raised;
-            if (value < low) low = value;
-            if (value > high) high = value;
-        }
+    if (!patch_cell_heights(asset, patch, cell_index, heights_q)) return false;
+    for (int i = 0; i < 4; ++i) {
+        int32_t value;
+        int64_t raised = (int64_t)heights_q[i] + raise;
+        if (raised < INT32_MIN || raised > INT32_MAX) return false;
+        value = (int32_t)raised;
+        if (value < low) low = value;
+        if (value > high) high = value;
     }
     *minimum = low;
     *maximum = high;
@@ -1021,6 +1061,7 @@ bool native_course_validate(const NativeCourseAsset *asset,
                             NativeCourseValidationResult *result)
 {
     bool found_goal = false;
+    bool found_cell_corners = false;
     if (result != NULL) *result = (NativeCourseValidationResult){0, 0, 0};
     if (asset == NULL) {
         validation_result(result, NATIVE_COURSE_INVALID_NULL, 0, 0);
@@ -1060,6 +1101,8 @@ bool native_course_validate(const NativeCourseAsset *asset,
     if (!array_present(asset->types, asset->type_count) ||
         !array_present(asset->patches, asset->patch_count) ||
         !array_present(asset->height_deltas_q, asset->height_delta_count) ||
+        !array_present(asset->cell_corner_deltas_q,
+                       asset->cell_corner_delta_count) ||
         !array_present(asset->cells, asset->cell_count) ||
         !array_present(asset->walls, asset->wall_count) ||
         !array_present(asset->anchors, asset->anchor_count) ||
@@ -1069,7 +1112,9 @@ bool native_course_validate(const NativeCourseAsset *asset,
         asset->patch_count > NATIVE_COURSE_MAX_PATCHES ||
         asset->cell_count > NATIVE_COURSE_MAX_CELLS ||
         asset->anchor_count > NATIVE_COURSE_MAX_ANCHORS ||
-        asset->route_count < 2) {
+        asset->route_count < 2 ||
+        (((asset->required_features & NATIVE_COURSE_FEATURE_CELL_CORNERS) != 0) !=
+         (asset->cell_corner_delta_count != 0))) {
         validation_result(result, NATIVE_COURSE_INVALID_ARRAY, 0, 0);
         return false;
     }
@@ -1097,6 +1142,10 @@ bool native_course_validate(const NativeCourseAsset *asset,
         uint64_t expected_heights =
             ((uint64_t)patch->columns + 1) * ((uint64_t)patch->rows + 1);
         uint64_t expected_cells = (uint64_t)patch->columns * patch->rows;
+        uint64_t expected_corner_heights =
+            (patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS) != 0
+                ? expected_cells * 4
+                : 0;
         int32_t max_x;
         int32_t max_y;
         if (patch->id == NATIVE_COURSE_INVALID_ID ||
@@ -1108,10 +1157,15 @@ bool native_course_validate(const NativeCourseAsset *asset,
             (patch->origin_y_q % patch->cell_size_q) != 0 ||
             (patch->flags & ~NATIVE_COURSE_PATCH_FLAG_MASK) != 0 ||
             expected_heights > UINT32_MAX || expected_cells > UINT32_MAX ||
+            expected_corner_heights > UINT32_MAX ||
             patch->height_count != expected_heights ||
+            patch->corner_height_count != expected_corner_heights ||
             patch->cell_count != expected_cells ||
             !range_present(patch->height_offset, patch->height_count,
                            asset->height_delta_count) ||
+            !range_present(patch->corner_height_offset,
+                           patch->corner_height_count,
+                           asset->cell_corner_delta_count) ||
             !range_present(patch->cell_offset, patch->cell_count,
                            asset->cell_count) ||
             !patch_bounds(patch, &max_x, &max_y) ||
@@ -1128,10 +1182,15 @@ bool native_course_validate(const NativeCourseAsset *asset,
               NATIVE_COURSE_FEATURE_LAYERED_PATCHES) == 0) ||
             ((patch->flags & NATIVE_COURSE_PATCH_SOLID_UNDERSIDE) != 0 &&
              (asset->required_features &
-              NATIVE_COURSE_FEATURE_SOLID_UNDERSIDE) == 0)) {
+              NATIVE_COURSE_FEATURE_SOLID_UNDERSIDE) == 0) ||
+            ((patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS) != 0 &&
+             (asset->required_features &
+              NATIVE_COURSE_FEATURE_CELL_CORNERS) == 0)) {
             validation_result(result, NATIVE_COURSE_INVALID_FEATURES, i, 0);
             return false;
         }
+        found_cell_corners = found_cell_corners ||
+            (patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS) != 0;
         for (size_t j = 0; j < i; ++j) {
             int32_t other_max_x;
             int32_t other_max_y;
@@ -1140,6 +1199,12 @@ bool native_course_validate(const NativeCourseAsset *asset,
                 (!patch_bounds(other, &other_max_x, &other_max_y)) ||
                 ranges_overlap(patch->height_offset, patch->height_count,
                                other->height_offset, other->height_count) ||
+                (patch->corner_height_count != 0 &&
+                 other->corner_height_count != 0 &&
+                 ranges_overlap(patch->corner_height_offset,
+                                patch->corner_height_count,
+                                other->corner_height_offset,
+                                other->corner_height_count)) ||
                 ranges_overlap(patch->cell_offset, patch->cell_count,
                                other->cell_offset, other->cell_count)) {
                 validation_result(result, NATIVE_COURSE_INVALID_PATCH, i, j);
@@ -1171,7 +1236,9 @@ bool native_course_validate(const NativeCourseAsset *asset,
         for (uint32_t c = 0; c < patch->cell_count; ++c) {
             const NativeCourseCell *cell;
             const NativeCourseType *type;
+            int32_t corner_heights[4];
             if (!patch_cell(asset, patch, c, &cell) ||
+                !patch_cell_heights(asset, patch, c, corner_heights) ||
                 cell->region_id >= asset->region_count ||
                 cell->type_id >= asset->type_count ||
                 (cell->flags & ~NATIVE_COURSE_CELL_FLAG_MASK) != 0 ||
@@ -1179,6 +1246,18 @@ bool native_course_validate(const NativeCourseAsset *asset,
                 cell->diagonal > 1) {
                 validation_result(result, NATIVE_COURSE_INVALID_CELL, i, c);
                 return false;
+            }
+            for (int corner = 0; corner < 4; ++corner) {
+                if (corner_heights[corner] < asset->bounds_min_z_q ||
+                    corner_heights[corner] > asset->bounds_max_z_q ||
+                    ((patch->flags &
+                      NATIVE_COURSE_PATCH_SOLID_UNDERSIDE) != 0 &&
+                     (int64_t)corner_heights[corner] -
+                         patch->deck_thickness_q < asset->bounds_min_z_q)) {
+                    validation_result(result, NATIVE_COURSE_INVALID_HEIGHT,
+                                      i, c);
+                    return false;
+                }
             }
             type = &asset->types[cell->type_id];
             if ((cell->type_id == 0 &&
@@ -1214,6 +1293,12 @@ bool native_course_validate(const NativeCourseAsset *asset,
                 }
             }
         }
+    }
+    if (found_cell_corners !=
+        ((asset->required_features & NATIVE_COURSE_FEATURE_CELL_CORNERS) != 0)) {
+        validation_result(result, NATIVE_COURSE_INVALID_FEATURES, 0,
+                          NATIVE_COURSE_FEATURE_CELL_CORNERS);
+        return false;
     }
     for (size_t i = 0; i < asset->wall_count; ++i) {
         const NativeCourseWall *wall = &asset->walls[i];
