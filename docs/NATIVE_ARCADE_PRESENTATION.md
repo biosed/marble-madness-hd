@@ -40,13 +40,20 @@ it does not manufacture a visual state.
 
 `native_arcade_presentation_capture` atomically copies one completed body
 transaction into fixed order `P0, P1, B0, B1, S0..S3`. A captured candidate
-has canonical generation zero; callers cannot nominate a publication number.
-It keeps X/Y in Q19 cells and Z in signed 16.16 arcade height. A future
-renderer-facing adapter, not this module, owns conversion into world space.
+has canonical publication generation zero and canonical zero spawn generation
+in every entity; callers cannot nominate either number. It keeps X/Y in Q19
+cells and Z in signed 16.16 arcade height. A future renderer-facing adapter,
+not this module, owns conversion into world space.
 
 The dispatcher/transaction owner captures only after the actor pool,
 caller-owned bodies, and `$59` timers are coherent. The receiving timeline is
-the sole owner of the nonzero monotonically increasing publication generation.
+the sole owner of the nonzero monotonically increasing publication generation
+and every per-slot spawn generation. A render identity is exactly
+`{kind, slot, spawn_generation}`. The timeline retains a counter for all eight
+fixed slots even while one is absent. It allocates a new incarnation on
+absent-to-live, direct source-changing reuse, and reset/level epoch; ordinary
+movement and state changes retain it.
+
 It must receive every completed body publication without coalescing across an
 actor lifecycle edge; that makes even same-source slot reuse observable as
 live-to-absent-to-live.
@@ -58,13 +65,19 @@ are excluded.
 The timeline owns previous and current snapshots. An ordinary publication
 accepts only an unnumbered candidate for the same race and player count, moves
 the exact old current value to previous, and assigns current the next
-generation. Generation wrap fails atomically. Race/level changes and
-player-count changes use reset, which advances the generation and makes
-previous and current the same publication. Interpolation is permitted only
-when both slots are present, visible, and retain the same instance source
-(player slot, Steelie graph record, or Slinky path record). Spawn, despawn,
-hide/unhide, swallow/respawn visibility changes, and slot reuse snap to the
-current pose.
+generation. Publication or needed per-slot allocation wrap fails atomically.
+Race/level changes and player-count changes use reset, which advances the
+publication generation, gives every present entity a new spawn generation,
+and makes previous/current the same publication. Interpolation is permitted
+only when both slots are present, visible, and have the same full render
+identity. Spawn, despawn, hide/unhide, swallow/respawn visibility changes, and
+slot reuse snap to the current pose.
+
+The snapshot records the state-7 player's hidden result and the state-5
+Slinky's visible result, but does not publish `NativeArcadeSlinky.target`.
+Proving that the swallowed player is the Slinky's selected target remains
+delegated to the coherent per-body transaction owner and is a live-integration
+HOLD, not an inference made here.
 
 Actor events are intentionally not copied into this boundary. Event routing
 and audio ownership remain separate; this module neither consumes nor emits a
@@ -76,6 +89,8 @@ sound command.
   until the reviewed per-body transaction owner can capture one coherent
   candidate with its fresh occupancy and `$59` values, then publish it through
   the owning timeline without coalescing lifecycle edges.
+- Do not claim swallowed-player/Slinky-target coherence until the transaction
+  owner proves it at the capture boundary.
 - Do not map the exact actor pools onto the mutable legacy hazard/singleton
   Steelie fields.
 - Do not choose meshes, sprite tiles, orientation, materials, world-space

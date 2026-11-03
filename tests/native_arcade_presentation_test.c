@@ -20,6 +20,7 @@ enum {
     STEELIE_0 = NATIVE_ARCADE_PLAYER_SLOTS,
     STEELIE_1 = NATIVE_ARCADE_PLAYER_SLOTS + 1,
     SLINKY_0 = NATIVE_ARCADE_PLAYER_SLOTS + NATIVE_ARCADE_STEELIE_SLOTS,
+    SLINKY_1 = SLINKY_0 + 1,
     SLINKY_2 = SLINKY_0 + 2,
     SLINKY_3 = NATIVE_ARCADE_PRESENTATION_ENTITY_COUNT - 1,
 };
@@ -82,8 +83,10 @@ static void reseal(NativeArcadePresentationSnapshot *snapshot)
 static void copy_entity_fields(NativeArcadePresentationEntity *target,
                                const NativeArcadePresentationEntity *source)
 {
-    target->kind = source->kind;
-    target->slot = source->slot;
+    target->render_identity.kind = source->render_identity.kind;
+    target->render_identity.slot = source->render_identity.slot;
+    target->render_identity.spawn_generation =
+        source->render_identity.spawn_generation;
     target->present = source->present;
     target->visible = source->visible;
     target->mode = source->mode;
@@ -223,9 +226,9 @@ static void test_actor_visibility_and_slots(void)
           "spawned Steelie occupies fixed slot 1");
     CHECK(snapshot.entities[SLINKY_3].present == 1 &&
               snapshot.entities[SLINKY_3].visible == 1 &&
-              snapshot.entities[SLINKY_3].slot == 3 &&
+              snapshot.entities[SLINKY_3].render_identity.slot == 3 &&
               snapshot.entities[SLINKY_3].source == 0 &&
-              snapshot.entities[SLINKY_2].slot == 2 &&
+              snapshot.entities[SLINKY_2].render_identity.slot == 2 &&
               snapshot.entities[SLINKY_2].source == 1,
           "physical Slinky slots remain distinct from path sources");
     CHECK(snapshot.entities[STEELIE_0].present == 0 &&
@@ -302,7 +305,7 @@ static void test_identity_and_validation(void)
           "identity capture");
     CHECK(native_arcade_presentation_snapshot_valid(&snapshot),
           "captured snapshot validates");
-    CHECK(snapshot.identity == UINT64_C(0x2b97d1eead28773e),
+    CHECK(snapshot.identity == UINT64_C(0x50d468117d3020ca),
           "candidate field-wise identity golden");
 
     CHECK_HASH_FIELD(changed.generation ^= 1, "generation");
@@ -310,8 +313,13 @@ static void test_identity_and_validation(void)
     CHECK_HASH_FIELD(changed.schema_minor ^= 1, "schema minor");
     CHECK_HASH_FIELD(changed.race ^= 1, "race");
     CHECK_HASH_FIELD(changed.player_count ^= 1, "player count");
-    CHECK_HASH_FIELD(changed.entities[PLAYER_0].kind ^= 1, "kind");
-    CHECK_HASH_FIELD(changed.entities[PLAYER_0].slot ^= 1, "slot");
+    CHECK_HASH_FIELD(changed.entities[PLAYER_0].render_identity.kind ^= 1,
+                     "kind");
+    CHECK_HASH_FIELD(changed.entities[PLAYER_0].render_identity.slot ^= 1,
+                     "slot");
+    CHECK_HASH_FIELD(
+        changed.entities[PLAYER_0].render_identity.spawn_generation ^= 1,
+        "spawn generation");
     CHECK_HASH_FIELD(changed.entities[PLAYER_0].present ^= 1, "present");
     CHECK_HASH_FIELD(changed.entities[PLAYER_0].visible ^= 1, "visible");
     CHECK_HASH_FIELD(changed.entities[PLAYER_0].mode ^= 1, "mode");
@@ -359,12 +367,18 @@ static void test_identity_and_validation(void)
           "validation ignores object padding");
 
     invalid = snapshot;
+    invalid.entities[PLAYER_0].render_identity.spawn_generation = 1;
+    reseal(&invalid);
+    CHECK(!native_arcade_presentation_snapshot_valid(&invalid),
+          "mixed candidate/publication spawn generations rejected");
+    invalid = snapshot;
     invalid.entities[STEELIE_0].x = 1;
     reseal(&invalid);
     CHECK(!native_arcade_presentation_snapshot_valid(&invalid),
           "absent payload rejected");
     invalid = snapshot;
-    invalid.entities[PLAYER_0].kind = NATIVE_ARCADE_PRESENTATION_SLINKY;
+    invalid.entities[PLAYER_0].render_identity.kind =
+        NATIVE_ARCADE_PRESENTATION_SLINKY;
     reseal(&invalid);
     CHECK(!native_arcade_presentation_snapshot_valid(&invalid),
           "wrong fixed-slot kind rejected");
@@ -444,6 +458,19 @@ static void test_capture_failures_are_atomic(void)
 #undef CHECK_CAPTURE_FAIL
 }
 
+static bool pose_equal(const NativeArcadePresentationPose *first,
+                       const NativeArcadePresentationPose *second)
+{
+    return first->render_identity.kind == second->render_identity.kind &&
+           first->render_identity.slot == second->render_identity.slot &&
+           first->render_identity.spawn_generation ==
+               second->render_identity.spawn_generation &&
+           first->present == second->present &&
+           first->visible == second->visible && first->mode == second->mode &&
+           first->source == second->source && first->x == second->x &&
+           first->y == second->y && first->z == second->z;
+}
+
 static void check_pair(const NativeArcadePresentationTimeline *timeline,
                        NativeArcadePresentationKind kind,
                        uint8_t slot,
@@ -455,8 +482,7 @@ static void check_pair(const NativeArcadePresentationTimeline *timeline,
           "%s pair", name);
     CHECK(pair.continuous == continuous, "%s continuity", name);
     if (!continuous) {
-        CHECK(memcmp(&pair.previous, &pair.current,
-                     sizeof(pair.previous)) == 0,
+        CHECK(pose_equal(&pair.previous, &pair.current),
               "%s snaps previous to current", name);
     }
 }
@@ -467,12 +493,18 @@ static bool publish_and_pin(
     const char *name)
 {
     NativeArcadePresentationTimeline before = *timeline;
+    size_t slot;
     bool published = native_arcade_presentation_timeline_publish(timeline,
                                                                   candidate);
     CHECK(published, "%s publication", name);
     if (!published) return false;
     CHECK(candidate->generation == 0,
           "%s leaves candidate generation unowned", name);
+    for (slot = 0; slot < NATIVE_ARCADE_PRESENTATION_ENTITY_COUNT; ++slot) {
+        CHECK(candidate->entities[slot].render_identity.spawn_generation == 0,
+              "%s leaves candidate slot %zu spawn generation zero", name,
+              slot);
+    }
     CHECK(timeline->previous.identity == before.current.identity &&
               timeline->previous.generation == before.current.generation,
           "%s moves exact old current to previous", name);
@@ -505,6 +537,8 @@ static void test_timeline_transitions(void)
     NativeArcadePresentationTimeline wrapped;
     NativeArcadePresentationPosePair pair;
     uint64_t generation_before_reset;
+    uint64_t player_spawn;
+    uint64_t steelie_spawn;
 
     CHECK(fixture(&actors, players, &timers), "timeline fixture");
     CHECK(capture(players, 1, &actors, &timers, &absent),
@@ -520,6 +554,14 @@ static void test_timeline_transitions(void)
               timeline.current.generation == 1 &&
               timeline.previous.identity == timeline.current.identity,
           "first reset publishes generation 1 into both owned values");
+    player_spawn = timeline.current.entities[PLAYER_0]
+                       .render_identity.spawn_generation;
+    CHECK(player_spawn == 1 && timeline.spawn_counters[PLAYER_0] == 1,
+          "first present player receives timeline-owned spawn generation 1");
+    CHECK(timeline.current.entities[STEELIE_1]
+                  .render_identity.spawn_generation == 0 &&
+              timeline.spawn_counters[STEELIE_1] == 0,
+          "absent Steelie starts with canonical zero identity and counter");
     check_pair(&timeline, NATIVE_ARCADE_PRESENTATION_PLAYER, 0, true,
                "reset live player");
     check_pair(&timeline, NATIVE_ARCADE_PRESENTATION_STEELIE, 1, false,
@@ -531,6 +573,12 @@ static void test_timeline_transitions(void)
           "capture spawned generation");
     CHECK(publish_and_pin(&timeline, &spawned, "spawn"),
           "spawn publish helper");
+    steelie_spawn = timeline.current.entities[STEELIE_1]
+                        .render_identity.spawn_generation;
+    CHECK(steelie_spawn == 1 && timeline.spawn_counters[STEELIE_1] == 1 &&
+              timeline.current.entities[PLAYER_0]
+                      .render_identity.spawn_generation == player_spawn,
+          "absent-to-live allocates only the spawned Steelie identity");
     check_pair(&timeline, NATIVE_ARCADE_PRESENTATION_STEELIE, 1, false,
                "spawn discontinuity");
 
@@ -539,6 +587,10 @@ static void test_timeline_transitions(void)
           "capture moved generation");
     CHECK(publish_and_pin(&timeline, &moved, "movement"),
           "movement publish helper");
+    CHECK(timeline.current.entities[STEELIE_1]
+                  .render_identity.spawn_generation == steelie_spawn &&
+              timeline.spawn_counters[STEELIE_1] == steelie_spawn,
+          "movement retains a stable Steelie lifetime identity");
     check_pair(&timeline, NATIVE_ARCADE_PRESENTATION_STEELIE, 1, true,
                "same-instance movement");
 
@@ -549,6 +601,9 @@ static void test_timeline_transitions(void)
           "capture hidden generation");
     CHECK(publish_and_pin(&timeline, &hidden, "hide"),
           "hide publish helper");
+    CHECK(timeline.current.entities[PLAYER_0]
+                  .render_identity.spawn_generation == player_spawn,
+          "hidden state retains the player lifetime identity");
     check_pair(&timeline, NATIVE_ARCADE_PRESENTATION_PLAYER, 0, false,
                "hide discontinuity");
 
@@ -557,6 +612,9 @@ static void test_timeline_transitions(void)
           "capture unhidden generation");
     CHECK(publish_and_pin(&timeline, &unhidden, "unhide"),
           "unhide publish helper");
+    CHECK(timeline.current.entities[PLAYER_0]
+                  .render_identity.spawn_generation == player_spawn,
+          "unhide retains the player lifetime identity");
     check_pair(&timeline, NATIVE_ARCADE_PRESENTATION_PLAYER, 0, false,
                "unhide discontinuity");
 
@@ -565,6 +623,9 @@ static void test_timeline_transitions(void)
           "capture swallowed generation");
     CHECK(publish_and_pin(&timeline, &swallowed, "swallow"),
           "swallow publish helper");
+    CHECK(timeline.current.entities[PLAYER_0]
+                  .render_identity.spawn_generation == player_spawn,
+          "swallowed visibility retains the player lifetime identity");
     check_pair(&timeline, NATIVE_ARCADE_PRESENTATION_PLAYER, 0, false,
                "swallow discontinuity");
 
@@ -573,6 +634,9 @@ static void test_timeline_transitions(void)
           "capture respawned generation");
     CHECK(publish_and_pin(&timeline, &respawned, "respawn"),
           "respawn publish helper");
+    CHECK(timeline.current.entities[PLAYER_0]
+                  .render_identity.spawn_generation == player_spawn,
+          "state-only respawn retains the same player lifetime identity");
     check_pair(&timeline, NATIVE_ARCADE_PRESENTATION_PLAYER, 0, false,
                "respawn discontinuity");
 
@@ -581,6 +645,11 @@ static void test_timeline_transitions(void)
           "capture reused slot generation");
     CHECK(publish_and_pin(&timeline, &reused, "slot reuse"),
           "slot reuse publish helper");
+    ++steelie_spawn;
+    CHECK(timeline.current.entities[STEELIE_1]
+                  .render_identity.spawn_generation == steelie_spawn &&
+              timeline.spawn_counters[STEELIE_1] == steelie_spawn,
+          "direct source-changing reuse allocates a new identity");
     check_pair(&timeline, NATIVE_ARCADE_PRESENTATION_STEELIE, 1, false,
                "source change discontinuity");
 
@@ -589,6 +658,10 @@ static void test_timeline_transitions(void)
           "capture despawned generation");
     CHECK(publish_and_pin(&timeline, &despawned, "despawn"),
           "despawn publish helper");
+    CHECK(timeline.current.entities[STEELIE_1]
+                  .render_identity.spawn_generation == 0 &&
+              timeline.spawn_counters[STEELIE_1] == steelie_spawn,
+          "absence clears render identity but retains the slot counter");
     check_pair(&timeline, NATIVE_ARCADE_PRESENTATION_STEELIE, 1, false,
                "despawn discontinuity");
 
@@ -599,6 +672,11 @@ static void test_timeline_transitions(void)
     CHECK(publish_and_pin(&timeline, &same_source_respawn,
                           "same-source respawn"),
           "same-source respawn publish helper");
+    ++steelie_spawn;
+    CHECK(timeline.current.entities[STEELIE_1]
+                  .render_identity.spawn_generation == steelie_spawn &&
+              timeline.spawn_counters[STEELIE_1] == steelie_spawn,
+          "same-source absent-to-live allocates a fresh identity");
     check_pair(&timeline, NATIVE_ARCADE_PRESENTATION_STEELIE, 1, false,
                "same-source absent-to-live discontinuity");
 
@@ -633,6 +711,14 @@ static void test_timeline_transitions(void)
               timeline.previous.generation == timeline.current.generation &&
               timeline.previous.identity == timeline.current.identity,
           "level reset advances and owns identical previous/current values");
+    ++player_spawn;
+    CHECK(timeline.current.entities[PLAYER_0]
+                  .render_identity.spawn_generation == player_spawn &&
+              timeline.spawn_counters[PLAYER_0] == player_spawn &&
+              timeline.current.entities[STEELIE_1]
+                      .render_identity.spawn_generation == 0 &&
+              timeline.spawn_counters[STEELIE_1] == steelie_spawn,
+          "level reset allocates present identities and retains absent counters");
     check_pair(&timeline, NATIVE_ARCADE_PRESENTATION_PLAYER, 0, true,
                "post-level-reset player");
 
@@ -659,6 +745,156 @@ static void test_timeline_transitions(void)
           "generation wrap reset is atomic");
 }
 
+static void test_all_slot_spawn_generations_and_padding(void)
+{
+    NativeArcadeActors actors;
+    NativeArcadeBody players[NATIVE_ARCADE_PLAYER_SLOTS];
+    NativeArcadePresentationTimers timers;
+    NativeArcadePresentationSnapshot candidate;
+    NativeArcadePresentationSnapshot moved;
+    NativeArcadePresentationSnapshot relocated;
+    NativeArcadePresentationSnapshot poisoned;
+    NativeArcadePresentationSnapshot spawn_candidate;
+    NativeArcadePresentationTimeline timeline;
+    NativeArcadePresentationTimeline before;
+    NativeArcadePresentationTimeline reset_wrapped;
+    NativeArcadePresentationPosePair pair;
+    uint64_t stable[NATIVE_ARCADE_PRESENTATION_ENTITY_COUNT];
+    size_t slot;
+
+    CHECK(fixture(&actors, players, &timers), "all-slot fixture");
+    CHECK(native_arcade_actors_stream(&actors, -1, 0, NULL),
+          "all-slot graph 0 spawn");
+    CHECK(native_arcade_actors_stream(&actors, 14, 15, NULL),
+          "all-slot graph 1 spawn");
+    CHECK(native_arcade_actors_stream(&actors, 4, 5, NULL),
+          "all-slot paths 0 and 1 spawn");
+    CHECK(native_arcade_actors_stream(&actors, 5, 6, NULL),
+          "all-slot path 2 spawn");
+    CHECK(capture(players, 2, &actors, &timers, &candidate),
+          "all-slot candidate capture");
+    for (slot = 0; slot < NATIVE_ARCADE_PRESENTATION_ENTITY_COUNT; ++slot) {
+        CHECK(candidate.entities[slot].render_identity.spawn_generation == 0,
+              "candidate slot %zu has canonical zero spawn generation", slot);
+    }
+
+    native_arcade_presentation_timeline_power_on(&timeline);
+    CHECK(native_arcade_presentation_timeline_reset(&timeline, &candidate),
+          "all-slot first reset");
+    for (slot = 0; slot < NATIVE_ARCADE_PRESENTATION_ENTITY_COUNT; ++slot) {
+        bool present = slot != SLINKY_0;
+        CHECK((timeline.current.entities[slot].present != 0) == present,
+              "first reset slot %zu presence", slot);
+        CHECK(timeline.current.entities[slot]
+                      .render_identity.spawn_generation ==
+                  (present ? UINT64_C(1) : UINT64_C(0)),
+              "first reset slot %zu identity", slot);
+        CHECK(timeline.spawn_counters[slot] ==
+                  (present ? UINT64_C(1) : UINT64_C(0)),
+              "first reset slot %zu retained counter", slot);
+        stable[slot] = timeline.current.entities[slot]
+                           .render_identity.spawn_generation;
+    }
+    CHECK(timeline.current.entities[SLINKY_3].render_identity.slot == 3 &&
+              timeline.current.entities[SLINKY_3].source == 0 &&
+              timeline.current.entities[SLINKY_3]
+                      .render_identity.spawn_generation == 1,
+          "fourth physical Slinky slot keeps path 0 and its own identity");
+
+    ++players[0].x;
+    ++players[1].x;
+    ++actors.steelies[0].body.x;
+    ++actors.steelies[1].body.x;
+    ++actors.slinkies[1].x;
+    ++actors.slinkies[2].x;
+    ++actors.slinkies[3].x;
+    CHECK(capture(players, 2, &actors, &timers, &moved),
+          "all-slot movement capture");
+    CHECK(publish_and_pin(&timeline, &moved, "all-slot movement"),
+          "all-slot movement publish helper");
+    for (slot = 0; slot < NATIVE_ARCADE_PRESENTATION_ENTITY_COUNT; ++slot) {
+        CHECK(timeline.current.entities[slot]
+                      .render_identity.spawn_generation == stable[slot] &&
+                  timeline.spawn_counters[slot] == stable[slot],
+              "slot %zu lifetime identity is stable through movement", slot);
+    }
+
+    actors.slinkies[0] = actors.slinkies[1];
+    actors.slinkies[1].active = 0;
+    CHECK(capture(players, 2, &actors, &timers, &relocated),
+          "relocated physical Slinky capture");
+    CHECK(publish_and_pin(&timeline, &relocated,
+                          "relocated physical Slinky"),
+          "relocated physical Slinky publish helper");
+    CHECK(timeline.current.entities[SLINKY_0].present == 1 &&
+              timeline.current.entities[SLINKY_0].source == 2 &&
+              timeline.current.entities[SLINKY_0]
+                      .render_identity.spawn_generation == 1 &&
+              timeline.current.entities[SLINKY_1].present == 0 &&
+              timeline.current.entities[SLINKY_1]
+                      .render_identity.spawn_generation == 0,
+          "last physical slot allocates while vacated slot becomes canonical");
+    for (slot = 0; slot < NATIVE_ARCADE_PRESENTATION_ENTITY_COUNT; ++slot) {
+        CHECK(timeline.spawn_counters[slot] == 1,
+              "every fixed slot %zu has retained one allocation", slot);
+    }
+
+    CHECK(native_arcade_presentation_timeline_reset(&timeline, &relocated),
+          "same-level explicit epoch reset");
+    for (slot = 0; slot < NATIVE_ARCADE_PRESENTATION_ENTITY_COUNT; ++slot) {
+        bool present = slot != SLINKY_1;
+        CHECK(timeline.current.entities[slot]
+                      .render_identity.spawn_generation ==
+                  (present ? UINT64_C(2) : UINT64_C(0)),
+              "epoch reset slot %zu identity", slot);
+        CHECK(timeline.spawn_counters[slot] ==
+                  (present ? UINT64_C(2) : UINT64_C(1)),
+              "epoch reset slot %zu counter", slot);
+    }
+
+    semantic_copy_with_padding(&poisoned, &timeline.current, UINT8_C(0xa5));
+    CHECK(memcmp(&timeline.previous, &poisoned, sizeof(poisoned)) != 0,
+          "poisoned timeline fixture differs only in object padding");
+    timeline.current = poisoned;
+    CHECK(memcmp(&timeline.previous, &timeline.current,
+                 sizeof(timeline.current)) != 0,
+          "public timeline holds semantically equal snapshots with distinct padding");
+    CHECK(native_arcade_presentation_pose_pair(
+              &timeline, NATIVE_ARCADE_PRESENTATION_PLAYER, 0, &pair),
+          "public timeline validation ignores poisoned snapshot padding");
+    CHECK(pair.continuous,
+          "poisoned-padding reset publication remains continuous");
+    CHECK(publish_and_pin(&timeline, &relocated, "poisoned padding"),
+          "publication accepts semantically equal poisoned padding");
+
+    reset_wrapped = timeline;
+    reset_wrapped.spawn_counters[PLAYER_0] = UINT64_MAX;
+    reset_wrapped.previous.entities[PLAYER_0]
+        .render_identity.spawn_generation = UINT64_MAX;
+    reset_wrapped.current.entities[PLAYER_0]
+        .render_identity.spawn_generation = UINT64_MAX;
+    reseal(&reset_wrapped.previous);
+    reseal(&reset_wrapped.current);
+    before = reset_wrapped;
+    CHECK(!native_arcade_presentation_timeline_reset(&reset_wrapped,
+                                                     &relocated),
+          "epoch reset rejects per-slot spawn generation wrap");
+    CHECK(memcmp(&reset_wrapped, &before, sizeof(before)) == 0,
+          "spawn-generation wrap reset is atomic");
+
+    timeline.spawn_counters[SLINKY_1] = UINT64_MAX;
+    before = timeline;
+    actors.slinkies[1] = actors.slinkies[0];
+    actors.slinkies[0].active = 0;
+    CHECK(capture(players, 2, &actors, &timers, &spawn_candidate),
+          "wrapped absent-to-live candidate capture");
+    CHECK(!native_arcade_presentation_timeline_publish(&timeline,
+                                                       &spawn_candidate),
+          "absent-to-live rejects per-slot spawn generation wrap");
+    CHECK(memcmp(&timeline, &before, sizeof(before)) == 0,
+          "spawn-generation wrap publication is atomic");
+}
+
 int main(void)
 {
     test_exact_visibility();
@@ -666,6 +902,7 @@ int main(void)
     test_identity_and_validation();
     test_capture_failures_are_atomic();
     test_timeline_transitions();
+    test_all_slot_spawn_generations_and_padding();
     if (failures != 0) {
         fprintf(stderr, "%d native arcade presentation test(s) failed\n",
                 failures);

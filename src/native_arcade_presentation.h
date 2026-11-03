@@ -18,12 +18,12 @@
  *
  * The snapshot is a value copy.  It contains no callback, context, table or
  * owner pointer.  Its fixed order is P0, P1, B0, B1, S0..S3.  A timeline owns
- * the publication generation and the previous/current values used for
- * interpolation.
+ * the publication generation, per-slot incarnation counters, and the
+ * previous/current values used for interpolation.
  */
 enum {
     NATIVE_ARCADE_PRESENTATION_SCHEMA_MAJOR = 1,
-    NATIVE_ARCADE_PRESENTATION_SCHEMA_MINOR = 0,
+    NATIVE_ARCADE_PRESENTATION_SCHEMA_MINOR = 1,
     NATIVE_ARCADE_PRESENTATION_ENTITY_COUNT =
         NATIVE_ARCADE_PLAYER_SLOTS + NATIVE_ARCADE_STEELIE_SLOTS +
         NATIVE_ARCADE_SLINKY_SLOTS,
@@ -52,9 +52,16 @@ typedef struct NativeArcadePresentationTimers {
     uint8_t steelies[NATIVE_ARCADE_STEELIE_SLOTS];
 } NativeArcadePresentationTimers;
 
-typedef struct NativeArcadePresentationEntity {
+/* Timeline-owned identity of one incarnation in one fixed physical slot. */
+typedef struct NativeArcadePresentationRenderIdentity {
     uint8_t kind;
     uint8_t slot;
+    /* Zero in capture candidates and absent publications. */
+    uint64_t spawn_generation;
+} NativeArcadePresentationRenderIdentity;
+
+typedef struct NativeArcadePresentationEntity {
+    NativeArcadePresentationRenderIdentity render_identity;
     uint8_t present;
     uint8_t visible;
     uint8_t mode;
@@ -100,10 +107,13 @@ typedef struct NativeArcadePresentationSnapshot {
 typedef struct NativeArcadePresentationTimeline {
     NativeArcadePresentationSnapshot previous;
     NativeArcadePresentationSnapshot current;
+    /* Last allocated incarnation per fixed P0..S3 slot, retained if absent. */
+    uint64_t spawn_counters[NATIVE_ARCADE_PRESENTATION_ENTITY_COUNT];
     bool initialized;
 } NativeArcadePresentationTimeline;
 
 typedef struct NativeArcadePresentationPose {
+    NativeArcadePresentationRenderIdentity render_identity;
     uint8_t present;
     uint8_t visible;
     uint8_t mode;
@@ -121,9 +131,9 @@ typedef struct NativeArcadePresentationPosePair {
 } NativeArcadePresentationPosePair;
 
 /*
- * Capture one post-transaction candidate. Its generation is canonical zero;
- * the receiving timeline assigns the publication generation. False leaves
- * output untouched.
+ * Capture one post-transaction candidate. Its publication generation and all
+ * entity spawn generations are canonical zero; the receiving timeline assigns
+ * both identities. False leaves output untouched.
  */
 bool native_arcade_presentation_capture(
     const NativeArcadeBody *players,
@@ -142,16 +152,18 @@ void native_arcade_presentation_timeline_power_on(
     NativeArcadePresentationTimeline *timeline);
 
 /*
- * Reset/level change: the timeline advances its generation and previous and
- * current become the same publication. A first reset publishes generation 1.
+ * Reset/level change: the timeline advances its publication generation,
+ * allocates a fresh spawn generation for every present entity, and makes
+ * previous/current the same publication. A first reset publishes generation 1.
  */
 bool native_arcade_presentation_timeline_reset(
     NativeArcadePresentationTimeline *timeline,
     const NativeArcadePresentationSnapshot *snapshot);
 
 /*
- * Ordinary same-race publication. The timeline advances its generation;
- * player count must stay fixed. False, including generation wrap, is atomic.
+ * Ordinary same-race publication. The timeline advances its publication
+ * generation and allocates on absent-to-live or direct source replacement;
+ * player count must stay fixed. Any needed generation wrap fails atomically.
  * A level/player-count change uses reset.
  */
 bool native_arcade_presentation_timeline_publish(
@@ -159,8 +171,8 @@ bool native_arcade_presentation_timeline_publish(
     const NativeArcadePresentationSnapshot *snapshot);
 
 /*
- * Returns a renderer-neutral interpolation pair.  Spawn, respawn/unhide,
- * despawn and slot reuse are discontinuities and snap to the current pose.
+ * Returns a renderer-neutral interpolation pair. Only equal nonzero render
+ * identities interpolate. Spawn, respawn/unhide, despawn and slot reuse snap.
  */
 bool native_arcade_presentation_pose_pair(
     const NativeArcadePresentationTimeline *timeline,
