@@ -179,6 +179,8 @@ typedef struct HdGpuState {
     float anim_clock;
 } HdGpuState;
 
+static HdCameraProfile g_camera_profile = HD_CAMERA_ARCADE;
+
 static HdGpuState g_gpu;
 
 /* --- Math & Matrix Utilities (Column-Major for GLSL) --- */
@@ -2549,6 +2551,7 @@ static bool rebuild_course_mesh(HdGpuState *st, const RenderView *view)
     SDL_GPUBuffer *new_ib;
     uint32_t new_shadow_index_count;
     size_t i;
+    bool level_changed = st->cached_level != level;
 
     if (course == NULL && SDL_getenv("MARBLE_COURSE_DEMO") != NULL) {
         course = get_demo_course_asset();
@@ -2675,6 +2678,7 @@ static bool rebuild_course_mesh(HdGpuState *st, const RenderView *view)
     st->cached_course_key = key;
     st->cached_course_key_valid = true;
     st->cached_finish_pose = finish_pose;
+    if (level_changed) st->cam_initialized = false;
     if (level != NULL) {
         st->cached_finish_level_goal = level->goal;
         st->cached_finish_level_goal_radius = level->goal_radius;
@@ -2683,6 +2687,41 @@ static bool rebuild_course_mesh(HdGpuState *st, const RenderView *view)
     free(mb.verts);
     free(mb.indices);
     return true;
+}
+
+static bool level_screen_right_bounds(const NativeLevel *level,
+                                      float *minimum, float *maximum)
+{
+    const float inv_sqrt_two = 0.70710678118f;
+    float min_x;
+    float min_y;
+    float max_x;
+    float max_y;
+    size_t i;
+    if (level == NULL || minimum == NULL || maximum == NULL) return false;
+    if (level->course != NULL) {
+        min_x = native_course_q_to_float(level->course->bounds_min_x_q);
+        min_y = native_course_q_to_float(level->course->bounds_min_y_q);
+        max_x = native_course_q_to_float(level->course->bounds_max_x_q);
+        max_y = native_course_q_to_float(level->course->bounds_max_y_q);
+    } else if (level->surfaces != NULL && level->surface_count != 0) {
+        min_x = level->surfaces[0].x0;
+        min_y = level->surfaces[0].y0;
+        max_x = level->surfaces[0].x1;
+        max_y = level->surfaces[0].y1;
+        for (i = 1; i < level->surface_count; ++i) {
+            const CourseSurface *surface = &level->surfaces[i];
+            min_x = fminf(min_x, surface->x0);
+            min_y = fminf(min_y, surface->y0);
+            max_x = fmaxf(max_x, surface->x1);
+            max_y = fmaxf(max_y, surface->y1);
+        }
+    } else {
+        return false;
+    }
+    *minimum = (min_x - max_y) * inv_sqrt_two;
+    *maximum = (max_x - min_y) * inv_sqrt_two;
+    return isfinite(*minimum) && isfinite(*maximum) && *maximum >= *minimum;
 }
 
 static bool build_marble_meshes(HdGpuState *st)
@@ -3662,30 +3701,84 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             target.z + framing * 9.0f,
         };
     } else {
-        float look_x = view->camera_x + clamp_f(view->marble_velocity.x * 0.08f, -1.2f, 1.2f);
-        float look_y = view->camera_y + clamp_f(view->marble_velocity.y * 0.08f, -1.2f, 1.2f);
+        const float inv_sqrt_two = 0.70710678118f;
+        float look_x = marble_pos.x;
+        float look_y = marble_pos.y;
         float look_z = ground_z;
-        float pullback = 1.0f + clamp_f(speed * 0.008f, 0.0f, 0.06f);
-        if (!st->cam_initialized || view->elapsed < 0.05f) {
-            st->cam_smooth_x = look_x;
-            st->cam_smooth_y = look_y;
+        float camera_scale = hd_gpu_camera_distance_scale(
+            g_camera_profile, marble_radius, speed);
+        float frame_dt = clamp_f(frame_ms * 0.001f, 0.0f, 0.05f);
+        float follow_alpha = 1.0f - expf(-8.0f * frame_dt);
+        float height_alpha = 1.0f - expf(-6.0f * frame_dt);
+        float course_right_min;
+        float course_right_max;
+        float visible_width =
+            2.0f * 57.0526f * camera_scale *
+            tanf(9.0f * PI_F / 180.0f) *
+            ((float)width / fmaxf(1.0f, (float)height));
+        bool lock_right = level_screen_right_bounds(
+                              view->level, &course_right_min,
+                              &course_right_max) &&
+                          (course_right_max - course_right_min) <=
+                              visible_width * 0.90f;
+        if (!st->cam_initialized || view->elapsed < 0.05f ||
+            view->respawn_cue_time > 0.40f) {
+            float right = (look_x - look_y) * inv_sqrt_two;
+            float forward = (look_x + look_y) * inv_sqrt_two;
+            if (lock_right) {
+                right = (course_right_min + course_right_max) * 0.5f;
+            }
+            st->cam_smooth_x = (right + forward) * inv_sqrt_two;
+            st->cam_smooth_y = (forward - right) * inv_sqrt_two;
             st->cam_smooth_z = look_z;
             st->cam_initialized = true;
         } else {
-            st->cam_smooth_x += (look_x - st->cam_smooth_x) * 0.15f;
-            st->cam_smooth_y += (look_y - st->cam_smooth_y) * 0.15f;
-            st->cam_smooth_z += (look_z - st->cam_smooth_z) * 0.12f;
+            float delta_x = look_x - st->cam_smooth_x;
+            float delta_y = look_y - st->cam_smooth_y;
+            float right = (delta_x - delta_y) * inv_sqrt_two;
+            float forward = (delta_x + delta_y) * inv_sqrt_two;
+            float right_shift;
+            float forward_shift;
+            float right_dead_zone = 1.90f * camera_scale;
+            float forward_dead_zone = 1.25f * camera_scale;
+            if (lock_right) {
+                float current_right =
+                    (st->cam_smooth_x - st->cam_smooth_y) * inv_sqrt_two;
+                right_shift =
+                    (course_right_min + course_right_max) * 0.5f -
+                    current_right;
+            } else {
+                right_shift = right > right_dead_zone
+                                  ? right - right_dead_zone
+                              : right < -right_dead_zone
+                                  ? right + right_dead_zone
+                                  : 0.0f;
+            }
+            forward_shift = forward > forward_dead_zone
+                                ? forward - forward_dead_zone
+                            : forward < -forward_dead_zone
+                                ? forward + forward_dead_zone
+                                : 0.0f;
+            st->cam_smooth_x +=
+                (right_shift + forward_shift) * inv_sqrt_two * follow_alpha;
+            st->cam_smooth_y +=
+                (forward_shift - right_shift) * inv_sqrt_two * follow_alpha;
+            st->cam_smooth_z += (look_z - st->cam_smooth_z) * height_alpha;
         }
         target = (Vec3){
             st->cam_smooth_x + sinf(view->elapsed * 38.0f) * st->cam_shake,
             st->cam_smooth_y + cosf(view->elapsed * 43.0f) * st->cam_shake,
             st->cam_smooth_z,
         };
-        /* Exact space.py isometric camera framing: eye = target + (31.0, 31.0, 36.5), 18 deg FOV */
+        /*
+         * Preserve the approved isometric direction/FOV while scaling only
+         * eye distance. The arcade profile compensates for the real-preview
+         * marble being much smaller than the legacy 0.72-unit placeholder.
+         */
         eye = (Vec3){
-            target.x + 31.0f * pullback,
-            target.y + 31.0f * pullback,
-            target.z + 36.5f * pullback,
+            target.x + 31.0f * camera_scale,
+            target.y + 31.0f * camera_scale,
+            target.z + 36.5f * camera_scale,
         };
     }
     mat4_look_at(view_mat, eye, target, (Vec3){0.0f, 0.0f, 1.0f});
@@ -4241,6 +4334,37 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
 }
 
 /* --- Public Entrypoints --- */
+
+void hd_gpu_set_camera_profile(HdCameraProfile profile)
+{
+    if (profile < HD_CAMERA_ARCADE || profile > HD_CAMERA_LEGACY) {
+        profile = HD_CAMERA_ARCADE;
+    }
+    g_camera_profile = profile;
+}
+
+float hd_gpu_camera_distance_scale(HdCameraProfile profile,
+                                   float marble_radius, float speed)
+{
+    float scale = 1.0f;
+    float speed_pullback;
+    if (!isfinite(marble_radius) || marble_radius <= 0.0f) {
+        marble_radius = 0.72f;
+    }
+    if (!isfinite(speed) || speed < 0.0f) speed = 0.0f;
+
+    if (profile != HD_CAMERA_LEGACY) {
+        /*
+         * 0.535 is the empirical reference radius that maps the current
+         * 18-degree lens to the arcade's measured 5.8%-of-screen marble at
+         * radius 0.155. Legacy 0.72-radius races therefore remain unchanged.
+         */
+        scale = clamp_f(marble_radius / 0.535f, 0.20f, 1.0f);
+        if (profile == HD_CAMERA_WIDE) scale *= 1.30f;
+    }
+    speed_pullback = 1.0f + clamp_f(speed * 0.008f, 0.0f, 0.06f);
+    return scale * speed_pullback;
+}
 
 void hd_gpu_set_hdr_config(bool enable_hdr, float peak_nits, float paper_white_nits)
 {

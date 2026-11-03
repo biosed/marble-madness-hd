@@ -28,6 +28,7 @@ typedef struct Options {
     int height;
     const char *preview_path;
     HdPreset preset;
+    HdCameraProfile camera_profile;
 } Options;
 
 static void usage(FILE *stream, const char *program)
@@ -46,6 +47,7 @@ static void usage(FILE *stream, const char *program)
             "  --preview FILE   render a deterministic BMP preview and exit\n"
             "  --fullscreen     use a borderless desktop fullscreen window\n"
             "  --preset NAME    low, default, or high (default: default)\n"
+            "  --camera NAME    arcade, wide, or legacy (default: arcade)\n"
             "  --bench          run the fixed offscreen GPU benchmark and exit\n"
             "  --bench-frames N benchmark frame count (default 300)\n"
             "  --help           show this help\n",
@@ -60,6 +62,20 @@ static bool parse_preset(const char *text, HdPreset *preset)
         *preset = HD_PRESET_DEFAULT;
     } else if (strcmp(text, "high") == 0) {
         *preset = HD_PRESET_HIGH;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static bool parse_camera_profile(const char *text, HdCameraProfile *profile)
+{
+    if (strcmp(text, "arcade") == 0) {
+        *profile = HD_CAMERA_ARCADE;
+    } else if (strcmp(text, "wide") == 0) {
+        *profile = HD_CAMERA_WIDE;
+    } else if (strcmp(text, "legacy") == 0) {
+        *profile = HD_CAMERA_LEGACY;
     } else {
         return false;
     }
@@ -88,6 +104,7 @@ static bool parse_options(int argc, char **argv, Options *options)
         .width = 1280,
         .height = 720,
         .preset = HD_PRESET_DEFAULT,
+        .camera_profile = HD_CAMERA_ARCADE,
         .arcade_preview_index = -1,
     };
     for (i = 1; i < argc; ++i) {
@@ -140,6 +157,13 @@ static bool parse_options(int argc, char **argv, Options *options)
         } else if (strcmp(argv[i], "--preset") == 0 && i + 1 < argc) {
             if (!parse_preset(argv[++i], &options->preset)) {
                 fprintf(stderr, "invalid preset (expected low, default, or high): %s\n",
+                        argv[i]);
+                return false;
+            }
+        } else if (strcmp(argv[i], "--camera") == 0 && i + 1 < argc) {
+            if (!parse_camera_profile(argv[++i], &options->camera_profile)) {
+                fprintf(stderr,
+                        "invalid camera profile (expected arcade, wide, or legacy): %s\n",
                         argv[i]);
                 return false;
             }
@@ -831,6 +855,7 @@ int main(int argc, char **argv)
         usage(stderr, argv[0]);
         return 2;
     }
+    hd_gpu_set_camera_profile(options.camera_profile);
     report_arcade_preview(&options);
     if (options.headless) return run_headless(&options);
     if (options.benchmark) return run_benchmark(&options);

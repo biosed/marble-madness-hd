@@ -14,6 +14,15 @@ typedef enum HdPreset {
     HD_PRESET_HIGH = 2,    /* Native resolution internal, 2048 shadow */
 } HdPreset;
 
+typedef enum HdCameraProfile {
+    /* Preserve the arcade's measured on-screen marble scale. */
+    HD_CAMERA_ARCADE = 0,
+    /* User-requested 30% pull-back for direct A/B review. */
+    HD_CAMERA_WIDE = 1,
+    /* Historical fixed camera distance, independent of marble radius. */
+    HD_CAMERA_LEGACY = 2,
+} HdCameraProfile;
+
 /*
  * Scalar-only course mesh cache identity. Overlay contexts are borrowed and
  * must never be cached; only their semantic identity/current geometry epoch
@@ -99,6 +108,14 @@ bool hd_gpu_probe_course_mesh(const RenderView *view,
  */
 void hd_gpu_set_hdr_config(bool enable_hdr, float peak_nits, float paper_white_nits);
 const char *hd_gpu_get_swapchain_composition_name(void);
+
+/*
+ * Select race framing before rendering. The pure scale helper is exposed for
+ * deterministic CPU tests and visual-review tooling; it performs no GPU work.
+ */
+void hd_gpu_set_camera_profile(HdCameraProfile profile);
+float hd_gpu_camera_distance_scale(HdCameraProfile profile,
+                                   float marble_radius, float speed);
 
 /*
  * Direct SDL_GPU window swapchain lifecycle (zero CPU readback).

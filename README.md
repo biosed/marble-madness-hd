@@ -49,6 +49,18 @@ SDL_VIDEODRIVER=dummy ./build/marble-hd \
   --steps 600 --preview /tmp/marble-native.bmp
 ```
 
+Reviewed arcade-terrain previews are kept separate from the six placeholder
+races and carry an in-game **NOT EXACT** label:
+
+```sh
+./build/marble-hd --arcade-preview practice
+./build/marble-hd --arcade-preview beginner
+```
+
+The default `--camera arcade` profile matches the arcade marble's measured
+on-screen scale. Use `--camera wide` for the user-requested 30% pull-back or
+`--camera legacy` to reproduce the previous fixed-distance framing.
+
 ## Architecture
 
 - [`src/native_game.c`](src/native_game.c): native physics, state, surfaces,

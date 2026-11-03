@@ -1,5 +1,6 @@
 #include "hd_gpu.h"
 
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -132,6 +133,23 @@ int main(void)
     HdGpuCourseMeshKey repeated_key;
 
     puts("HD GPU overlay-aware CPU mesh probe");
+    CHECK(fabsf(hd_gpu_camera_distance_scale(
+                    HD_CAMERA_ARCADE, 0.155f, 0.0f) -
+                (0.155f / 0.535f)) < 0.000001f,
+          "arcade camera compensates for the preview marble radius");
+    CHECK(fabsf(hd_gpu_camera_distance_scale(
+                    HD_CAMERA_WIDE, 0.155f, 0.0f) -
+                (0.155f / 0.535f) * 1.30f) < 0.000001f,
+          "wide camera is an exact 30 percent pull-back A/B");
+    CHECK(hd_gpu_camera_distance_scale(
+              HD_CAMERA_ARCADE, 0.72f, 0.0f) == 1.0f &&
+              hd_gpu_camera_distance_scale(
+                  HD_CAMERA_LEGACY, 0.155f, 0.0f) == 1.0f,
+          "legacy races and the legacy A/B retain the historical distance");
+    CHECK(fabsf(hd_gpu_camera_distance_scale(
+                    HD_CAMERA_ARCADE, 0.155f, 100.0f) -
+                (0.155f / 0.535f) * 1.06f) < 0.000001f,
+          "speed pull-back remains capped and composes with arcade framing");
     asset.content_hash = native_course_content_hash(&asset);
     immutable.level = &level;
     current = overlay_view(&overlay, 7);

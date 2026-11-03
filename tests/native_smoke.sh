@@ -7,12 +7,17 @@ help=$($program --help)
 printf '%s\n' "$help" | grep -q -- '--fullscreen'
 printf '%s\n' "$help" | grep -q -- '--bench-frames N'
 printf '%s\n' "$help" | grep -q -- '--arcade-preview practice|beginner'
+printf '%s\n' "$help" | grep -q -- '--camera NAME'
 if $program --headless --bench >/dev/null 2>&1; then
     printf 'mutually exclusive run modes were accepted\n' >&2
     exit 1
 fi
 if $program --preset invalid >/dev/null 2>&1; then
     printf 'invalid renderer preset was accepted\n' >&2
+    exit 1
+fi
+if $program --camera invalid >/dev/null 2>&1; then
+    printf 'invalid camera profile was accepted\n' >&2
     exit 1
 fi
 if $program --headless --arcade-preview invalid >/dev/null 2>&1; then
