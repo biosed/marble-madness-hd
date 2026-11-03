@@ -294,7 +294,8 @@ $(BUILD)/native_arcade_player_body_transaction.o: \
 		src/native_arcade_player_body_transaction.c \
 		src/native_arcade_player_body_transaction.h \
 		src/native_arcade_barrier.h src/native_arcade_progress.h \
-		src/native_arcade_runtime.h src/native_course_dynamic.h \
+		src/native_arcade_runtime.h src/native_arcade_dispatch_tables.h \
+		src/native_course_dynamic.h \
 		src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 

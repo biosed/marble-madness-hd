@@ -33,9 +33,10 @@ One successful call performs these stages against one by-value
 7. Resolve floor/support from the final grid/cache/triangle, then call the
    existing terrain-push owner with retained pre-reflection terrain evidence
    and the latest fractions.
-8. Rebind and compare every snapshot pointer identity, generation, geometry
-   epoch, current word and previous word. Publish the result once, only after
-   the complete operation validates.
+8. Take fresh fast snapshots and compare every snapshot pointer identity,
+   generation, geometry epoch, current word and previous word after the
+   callback and immediately before publication. Publish the result once, only
+   after the complete operation validates.
 
 The cache order is part of the API and test contract:
 
@@ -51,20 +52,42 @@ result keeps the final grid and retained terrain memory in distinct fields and
 sets `retained_terrain_provenance`; consumers must not reinterpret the terrain
 heights as having been classified at the restored cell.
 
-## Atomic boundary
+## Sealed binding and atomic boundary
 
-Input, course, runtime, mutable dynamic runtime, callback scratch and output
-ranges must be disjoint. Exact aliases, either direction of partial overlap,
-and oversized callback scratch are rejected before dereferencing aliased
-state. The portable overlap check uses pointer equality while scanning each
-range once; it neither orders unrelated pointers nor hashes pointer or
-function-pointer representations.
+`native_arcade_player_body_binding_init` is the one-time expensive gate. It
+deep-validates the course/runtime/dynamic binding, then captures the complete
+transitive immutable authority graph: every course descriptor and backing
+array, the extension and its arrays, runtime and mutable dynamic runtime, the
+sidecar program/state/span/word/step and corner binding/variant graph, and the
+race-table region/respawn/dispatcher descriptors and backing data. Landing is
+canonically absent in the currently validated runtime. Graph capacity failure
+is explicit and publishes no capability.
+
+The binding certifies exact input, result, binding and optional callback
+context slots against one another and against every authority range. Exact
+aliases and both directions of partial overlap are rejected; exact adjacency
+is accepted. The portable overlap check is O(n+m), using pointer equality
+while scanning each range once. It neither orders unrelated pointers nor
+hashes pointer or function-pointer representations.
+
+The hot call accepts only those exact slot identities. It field-compares the
+top descriptors, replays the bounded graph shape in sealed order before a
+nested count can control a loop, and takes a by-value snapshot directly from
+the certified dynamic runtime. Cache reload uses a private trusted overlay
+lookup after one sampler/capability check, rather than repeating deep sidecar
+validation for each of the nine neighbouring cells. A forged or copied
+sampler cannot substitute another binding or sidecar.
 
 Every failure leaves the module-owned input and output fields unchanged. A
 callback veto, malformed callback mutation, unresolved overlay, runtime
 cross-wire, resealed cross-wire, stale live snapshot, finish, or early removal
 therefore exposes no partial player state. Callback scratch is explicitly
-caller-owned transaction storage and is not rolled back by this module.
+caller-owned transaction storage and is not rolled back by this module. Its
+certification is intentionally shallow: callback code may mutate only those
+certified context bytes and its external scratch. Storing a pointer to
+authority in opaque context and mutating through it, or mutating authority via
+globals, violates the seam contract and cannot be recursively policed or
+rolled back by C range certification.
 
 ## Evidence and remaining HOLDs
 
@@ -74,6 +97,14 @@ North/East push inclusion at four, retained North/South evidence, the
 `0x2400` impulses, same-cell and crossing-cell cache behavior, X/Y/both-axis
 restoration, and the restored-cell Practice finish-line case. It also composes
 the final layer result directly with `native_arcade_region_departure`.
+It also exercises every public slot against representative transitive course,
+dynamic and race-table ranges, forged/copied/rebound capabilities, graph
+overflow, callback mutation, stale snapshots and exact adjacency. On the
+reference optimized test build, 1,000 complete persistent-binding bodies are
+required to average below 83.3 microseconds per call, including a worst
+callback that performs same-cell and crossing-cell resamples. Binding setup is
+excluded from that hot-path bound; its 64 KiB overlap scan has a separate
+bounded test.
 
 The following remain enclosing-transaction HOLDs and prevent live hookup:
 

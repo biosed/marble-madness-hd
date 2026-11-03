@@ -29,9 +29,11 @@ typedef struct Capture {
     uint32_t same_cell_reloads;
     uint32_t crossing_reloads;
     NativeCourseDynamicRuntime *dynamic;
+    NativeArcadePlayerBodyBinding *body_binding;
     bool mutate_snapshot_word;
     bool mutate_borrowed_snapshot;
     bool mutate_grid;
+    bool mutate_binding;
     bool veto;
     uint8_t halt;
 } Capture;
@@ -103,6 +105,9 @@ static bool adversarial_stage(
     }
     if (capture->mutate_snapshot_word) {
         capture->dynamic->words[0] ^= UINT16_C(1);
+    }
+    if (capture->mutate_binding) {
+        capture->body_binding->magic ^= UINT64_C(1);
     }
     if (capture->mutate_grid) ++scratch->grid.fraction_a;
     scratch->halt = capture->halt;
@@ -254,9 +259,72 @@ static NativeArcadePlayerBodyStatus run(
     NativeArcadePlayerBodyExternalStage stage, void *context,
     size_t context_size, NativeArcadePlayerBodyResult *result)
 {
+    NativeArcadePlayerBodyBinding binding;
+    NativeArcadePlayerBodyBindingStatus status =
+        native_arcade_player_body_binding_init(
+            fixture->level->course, fixture->level->arcade_runtime,
+            &fixture->dynamic, state, context, context_size, result,
+            &binding);
+    if (status == NATIVE_ARCADE_PLAYER_BODY_BINDING_INVALID_RUNTIME) {
+        return NATIVE_ARCADE_PLAYER_BODY_INVALID_RUNTIME;
+    }
+    if (status == NATIVE_ARCADE_PLAYER_BODY_BINDING_STORAGE_OVERLAP) {
+        return NATIVE_ARCADE_PLAYER_BODY_STORAGE_OVERLAP;
+    }
+    if (status != NATIVE_ARCADE_PLAYER_BODY_BINDING_OK) {
+        return NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING;
+    }
     return native_arcade_player_body_transaction(
-        state, fixture->level->course, fixture->level->arcade_runtime,
-        &fixture->dynamic, stage, context, context_size, result);
+        &binding, state, stage, context, context_size, result);
+}
+
+static void check_authority_aliases(
+    Fixture *fixture, const char *name,
+    const void *authority, size_t authority_size)
+{
+    NativeArcadePlayerBodyState input = base_state();
+    NativeArcadePlayerBodyResult result;
+    NativeArcadePlayerBodyBinding binding;
+    const unsigned char *bytes = authority;
+    const void *positions[2];
+    unsigned position;
+    CHECK(authority != NULL && authority_size > 1,
+          "%s authority fixture", name);
+    if (authority == NULL || authority_size <= 1) return;
+    positions[0] = authority;
+    positions[1] = &bytes[1];
+    for (position = 0; position < 2; ++position) {
+        const char *kind = position == 0 ? "exact" : "+partial";
+        CHECK(native_arcade_player_body_binding_init(
+                  fixture->level->course,
+                  fixture->level->arcade_runtime, &fixture->dynamic,
+                  (const NativeArcadePlayerBodyState *)positions[position],
+                  NULL, 0, &result, &binding) ==
+                  NATIVE_ARCADE_PLAYER_BODY_BINDING_STORAGE_OVERLAP,
+              "%s input/%s authority alias", kind, name);
+        CHECK(native_arcade_player_body_binding_init(
+                  fixture->level->course,
+                  fixture->level->arcade_runtime, &fixture->dynamic,
+                  &input, NULL, 0,
+                  (NativeArcadePlayerBodyResult *)positions[position],
+                  &binding) ==
+                  NATIVE_ARCADE_PLAYER_BODY_BINDING_STORAGE_OVERLAP,
+              "%s result/%s authority alias", kind, name);
+        CHECK(native_arcade_player_body_binding_init(
+                  fixture->level->course,
+                  fixture->level->arcade_runtime, &fixture->dynamic,
+                  &input, (void *)positions[position], 1,
+                  &result, &binding) ==
+                  NATIVE_ARCADE_PLAYER_BODY_BINDING_STORAGE_OVERLAP,
+              "%s context/%s authority alias", kind, name);
+        CHECK(native_arcade_player_body_binding_init(
+                  fixture->level->course,
+                  fixture->level->arcade_runtime, &fixture->dynamic,
+                  &input, NULL, 0, &result,
+                  (NativeArcadePlayerBodyBinding *)positions[position]) ==
+                  NATIVE_ARCADE_PLAYER_BODY_BINDING_STORAGE_OVERLAP,
+              "%s binding/%s authority alias", kind, name);
+    }
 }
 
 static void set_terrain(NativeArcadePlayerBodyState *state,
@@ -750,6 +818,7 @@ static void test_rollback_alias_and_snapshot(Fixture *fixture)
     Capture capture = {0};
     NativeArcadeRuntime crosswire;
     NativeArcadeRuntime resealed;
+    NativeArcadePlayerBodyBinding body_binding;
     const NativeLevel *beginner = native_arcade_preview_level(
         NATIVE_ARCADE_PREVIEW_BEGINNER);
     const NativeCourseDynamicSidecar *sidecar =
@@ -869,10 +938,10 @@ static void test_rollback_alias_and_snapshot(Fixture *fixture)
 
     crosswire = *native_arcade_preview_level(
         NATIVE_ARCADE_PREVIEW_BEGINNER)->arcade_runtime;
-    CHECK(native_arcade_player_body_transaction(
-              &state, fixture->level->course, &crosswire, &fixture->dynamic,
-              complete_stage, &capture, sizeof(capture), &result) ==
-              NATIVE_ARCADE_PLAYER_BODY_INVALID_RUNTIME,
+    CHECK(native_arcade_player_body_binding_init(
+              fixture->level->course, &crosswire, &fixture->dynamic,
+              &state, &capture, sizeof(capture), &result, &body_binding) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_INVALID_RUNTIME,
           "Practice/Beginner runtime cross-wire rejected");
     CHECK(memcmp(&result, &before, sizeof(result)) == 0,
           "cross-wire rollback");
@@ -881,47 +950,48 @@ static void test_rollback_alias_and_snapshot(Fixture *fixture)
     resealed.dynamic = beginner->arcade_runtime->dynamic;
     resealed.dynamic_identity = resealed.dynamic->identity;
     resealed.identity = native_arcade_runtime_identity(&resealed);
-    CHECK(native_arcade_player_body_transaction(
-              &state, fixture->level->course, &resealed, &fixture->dynamic,
-              complete_stage, &capture, sizeof(capture), &result) ==
-              NATIVE_ARCADE_PLAYER_BODY_INVALID_RUNTIME,
+    CHECK(native_arcade_player_body_binding_init(
+              fixture->level->course, &resealed, &fixture->dynamic,
+              &state, &capture, sizeof(capture), &result, &body_binding) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_INVALID_RUNTIME,
           "semantically resealed dynamic cross-wire rejected");
     CHECK(memcmp(&result, &before, sizeof(result)) == 0,
           "resealed cross-wire rollback");
 
-    CHECK(native_arcade_player_body_transaction(
-              &state, fixture->level->course,
-              fixture->level->arcade_runtime, &fixture->dynamic,
-              complete_stage, NULL, 0,
-              (NativeArcadePlayerBodyResult *)(void *)&state) ==
-              NATIVE_ARCADE_PLAYER_BODY_STORAGE_OVERLAP,
+    CHECK(native_arcade_player_body_binding_init(
+              fixture->level->course, fixture->level->arcade_runtime,
+              &fixture->dynamic, &state, NULL, 0,
+              (NativeArcadePlayerBodyResult *)(void *)&state,
+              &body_binding) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_STORAGE_OVERLAP,
           "exact input/output alias rejected");
-    CHECK(native_arcade_player_body_transaction(
-              &state, fixture->level->course,
-              fixture->level->arcade_runtime, &fixture->dynamic,
-              complete_stage, NULL, 0,
+    CHECK(native_arcade_player_body_binding_init(
+              fixture->level->course, fixture->level->arcade_runtime,
+              &fixture->dynamic, &state, NULL, 0,
               (NativeArcadePlayerBodyResult *)(void *)
-                  ((unsigned char *)(void *)&state + 1)) ==
-              NATIVE_ARCADE_PLAYER_BODY_STORAGE_OVERLAP,
+                  ((unsigned char *)(void *)&state + 1),
+              &body_binding) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_STORAGE_OVERLAP,
           "+partial input/output alias rejected");
-    CHECK(native_arcade_player_body_transaction(
+    CHECK(native_arcade_player_body_binding_init(
+              fixture->level->course, fixture->level->arcade_runtime,
+              &fixture->dynamic,
               (const NativeArcadePlayerBodyState *)(const void *)
                   ((unsigned char *)(void *)&result + 1),
-              fixture->level->course, fixture->level->arcade_runtime,
-              &fixture->dynamic, complete_stage, NULL, 0, &result) ==
-              NATIVE_ARCADE_PLAYER_BODY_STORAGE_OVERLAP,
+              NULL, 0, &result, &body_binding) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_STORAGE_OVERLAP,
           "-partial input/output alias rejected before dereference");
-    CHECK(native_arcade_player_body_transaction(
-              &state, fixture->level->course,
-              fixture->level->arcade_runtime, &fixture->dynamic,
-              ignore_context_stage, &result, 1, &result) ==
-              NATIVE_ARCADE_PLAYER_BODY_STORAGE_OVERLAP,
+    CHECK(native_arcade_player_body_binding_init(
+              fixture->level->course, fixture->level->arcade_runtime,
+              &fixture->dynamic, &state, &result, 1, &result,
+              &body_binding) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_STORAGE_OVERLAP,
           "callback context/public output alias rejected");
-    CHECK(native_arcade_player_body_transaction(
-              &state, fixture->level->course,
-              fixture->level->arcade_runtime, &fixture->dynamic,
-              ignore_context_stage, &capture, 65537, &result) ==
-              NATIVE_ARCADE_PLAYER_BODY_STORAGE_OVERLAP,
+    CHECK(native_arcade_player_body_binding_init(
+              fixture->level->course, fixture->level->arcade_runtime,
+              &fixture->dynamic, &state, &capture, 65537, &result,
+              &body_binding) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_INVALID_ARGUMENT,
           "oversized callback scratch/capacity rejected before access");
 
     {
@@ -934,11 +1004,16 @@ static void test_rollback_alias_and_snapshot(Fixture *fixture)
                   (const unsigned char *)(const void *)&adjacent.input +
                       sizeof(adjacent.input),
               "test fixture input/context are exactly adjacent");
-        CHECK(native_arcade_player_body_transaction(
-                  &adjacent.input, fixture->level->course,
+        CHECK(native_arcade_player_body_binding_init(
+                  fixture->level->course,
                   fixture->level->arcade_runtime, &fixture->dynamic,
-                  ignore_context_stage, adjacent.context,
-                  sizeof(adjacent.context), &result) ==
+                  &adjacent.input, adjacent.context,
+                  sizeof(adjacent.context), &result, &body_binding) ==
+                  NATIVE_ARCADE_PLAYER_BODY_BINDING_OK,
+              "adjacent non-overlapping ranges bind");
+        CHECK(native_arcade_player_body_transaction(
+                  &body_binding, &adjacent.input, ignore_context_stage,
+                  adjacent.context, sizeof(adjacent.context), &result) ==
                   NATIVE_ARCADE_PLAYER_BODY_OK,
               "adjacent non-overlapping ranges accepted");
     }
@@ -949,24 +1024,432 @@ static void test_overlap_bound(Fixture *fixture)
     static unsigned char context[65536];
     NativeArcadePlayerBodyState state = base_state();
     NativeArcadePlayerBodyResult result;
-    NativeArcadeRuntime invalid = *fixture->level->arcade_runtime;
+    NativeArcadePlayerBodyBinding binding;
     clock_t start;
     double seconds;
     unsigned iteration;
-    invalid.identity = 0;
     start = clock();
     for (iteration = 0; iteration < 64; ++iteration) {
-        CHECK(native_arcade_player_body_transaction(
-                  &state, fixture->level->course, &invalid,
-                  &fixture->dynamic, complete_stage, context,
-                  sizeof(context), &result) ==
-                  NATIVE_ARCADE_PLAYER_BODY_INVALID_RUNTIME,
+        CHECK(native_arcade_player_body_binding_init(
+                  fixture->level->course,
+                  fixture->level->arcade_runtime, &fixture->dynamic,
+                  &state, context, sizeof(context), &result,
+                  &binding) == NATIVE_ARCADE_PLAYER_BODY_BINDING_OK,
               "large-context overlap pass %u", iteration);
     }
     seconds = (double)(clock() - start) / (double)CLOCKS_PER_SEC;
     CHECK(seconds < 5.0,
           "portable O(n+m) overlap gate exceeded bound: %.3f s", seconds);
     printf("player-body overlap gate: 64 x 64KiB in %.3f s\n", seconds);
+}
+
+static void test_authority_graph_aliases(Fixture *fixture)
+{
+    const NativeCourseAsset *course = fixture->level->course;
+    const NativeArcadeRuntime *runtime = fixture->level->arcade_runtime;
+    const NativeCourseDynamicSidecar *sidecar = runtime->dynamic;
+    const NativeArcadeRaceTables *tables = runtime->tables;
+    NativeArcadePlayerBodyState input = base_state();
+    NativeArcadePlayerBodyResult result;
+    NativeArcadePlayerBodyBinding binding;
+    NativeArcadePlayerBodyBinding binding_before;
+    NativeArcadeRegionTable region_before;
+    NativeCourseAsset course_copy;
+    NativeArcadeRuntime runtime_copy;
+    NativeCourseDynamicRuntime dynamic_copy;
+    struct PatchComposite {
+        NativeArcadePlayerBodyBinding leading;
+        NativeCoursePatch patch;
+    } patch_composite;
+    struct SidecarComposite {
+        NativeArcadePlayerBodyResult leading;
+        NativeCourseDynamicSidecar sidecar;
+    } sidecar_composite;
+    unsigned char *partial;
+    unsigned char *adjacent;
+
+    check_authority_aliases(fixture, "course descriptor",
+                            course, sizeof(*course));
+    check_authority_aliases(fixture, "course patch",
+                            course->patches, sizeof(course->patches[0]));
+    check_authority_aliases(fixture, "course extension",
+                            course->extension, sizeof(*course->extension));
+    check_authority_aliases(
+        fixture, "course q32 corner backing",
+        course->extension->cell_corner_deltas_q32,
+        course->extension->cell_corner_delta_q32_count *
+            sizeof(course->extension->cell_corner_deltas_q32[0]));
+    check_authority_aliases(fixture, "runtime descriptor",
+                            runtime, sizeof(*runtime));
+    check_authority_aliases(fixture, "dynamic runtime",
+                            &fixture->dynamic, sizeof(fixture->dynamic));
+    check_authority_aliases(fixture, "dynamic sidecar",
+                            sidecar, sizeof(*sidecar));
+    check_authority_aliases(
+        fixture, "dynamic binding backing", sidecar->bindings,
+        sidecar->binding_count * sizeof(sidecar->bindings[0]));
+    check_authority_aliases(fixture, "race tables",
+                            tables, sizeof(*tables));
+    check_authority_aliases(fixture, "region descriptor",
+                            tables->region, sizeof(*tables->region));
+    check_authority_aliases(fixture, "region backing",
+                            tables->region->bytes,
+                            tables->region->byte_count);
+    check_authority_aliases(fixture, "respawn descriptor",
+                            tables->respawn, sizeof(*tables->respawn));
+    check_authority_aliases(fixture, "respawn backing",
+                            tables->respawn->bytes,
+                            tables->respawn->byte_count);
+    check_authority_aliases(fixture, "dispatcher descriptor",
+                            tables->dispatcher,
+                            sizeof(*tables->dispatcher));
+    check_authority_aliases(
+        fixture, "dispatcher backing", tables->dispatcher->records,
+        tables->dispatcher->record_count *
+            sizeof(tables->dispatcher->records[0]));
+
+    region_before = *tables->region;
+    memset(&binding, 0xa5, sizeof(binding));
+    binding_before = binding;
+    CHECK(native_arcade_player_body_binding_init(
+              course, runtime, &fixture->dynamic, &input, NULL, 0,
+              (NativeArcadePlayerBodyResult *)(void *)tables->region,
+              &binding) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_STORAGE_OVERLAP,
+          "exact result/region descriptor reproduction rejected");
+    CHECK(memcmp(&binding, &binding_before, sizeof(binding)) == 0 &&
+              memcmp(tables->region, &region_before,
+                     sizeof(region_before)) == 0,
+          "failed region alias bind changes no capability or authority");
+
+    CHECK(course->patch_count == 1,
+          "partial course-patch fixture assumes one patch");
+    patch_composite.patch = course->patches[0];
+    course_copy = *course;
+    course_copy.patches = &patch_composite.patch;
+    partial = (unsigned char *)(void *)&patch_composite +
+        offsetof(struct PatchComposite, patch) - sizeof(result) +
+        _Alignof(NativeArcadePlayerBodyResult);
+    CHECK(native_arcade_player_body_binding_init(
+              &course_copy, runtime, &fixture->dynamic, &input,
+              NULL, 0, (NativeArcadePlayerBodyResult *)(void *)partial,
+              &binding) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_STORAGE_OVERLAP,
+          "-partial result/course-patch authority alias");
+
+    partial = (unsigned char *)(void *)&patch_composite +
+        offsetof(struct PatchComposite, patch) - sizeof(input) +
+        _Alignof(NativeArcadePlayerBodyState);
+    CHECK(native_arcade_player_body_binding_init(
+              &course_copy, runtime, &fixture->dynamic,
+              (const NativeArcadePlayerBodyState *)(const void *)partial,
+              NULL, 0, &result, &binding) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_STORAGE_OVERLAP,
+          "-partial input/course-patch authority alias");
+
+    partial = (unsigned char *)(void *)&patch_composite +
+        offsetof(struct PatchComposite, patch) - sizeof(binding) +
+        _Alignof(NativeArcadePlayerBodyBinding);
+    CHECK(native_arcade_player_body_binding_init(
+              &course_copy, runtime, &fixture->dynamic, &input,
+              NULL, 0, &result,
+              (NativeArcadePlayerBodyBinding *)(void *)partial) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_STORAGE_OVERLAP,
+          "-partial binding/course-patch authority alias");
+
+    partial = (unsigned char *)(void *)&patch_composite +
+        offsetof(struct PatchComposite, patch) - 1;
+    CHECK(native_arcade_player_body_binding_init(
+              &course_copy, runtime, &fixture->dynamic, &input,
+              partial, 2, &result, &binding) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_STORAGE_OVERLAP,
+          "-partial context/course-patch authority alias");
+
+    adjacent = (unsigned char *)(void *)&patch_composite +
+        offsetof(struct PatchComposite, patch) - 1;
+    CHECK(native_arcade_player_body_binding_init(
+              &course_copy, runtime, &fixture->dynamic, &input,
+              adjacent, 1, &result, &binding) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_OK,
+          "authority-adjacent context is accepted");
+
+    adjacent = (unsigned char *)(void *)&patch_composite +
+        offsetof(struct PatchComposite, patch) - sizeof(input);
+    CHECK(native_arcade_player_body_binding_init(
+              &course_copy, runtime, &fixture->dynamic,
+              (const NativeArcadePlayerBodyState *)(const void *)adjacent,
+              NULL, 0, &result, &binding) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_OK,
+          "authority-adjacent input is accepted");
+    adjacent = (unsigned char *)(void *)&patch_composite +
+        offsetof(struct PatchComposite, patch) - sizeof(result);
+    CHECK(native_arcade_player_body_binding_init(
+              &course_copy, runtime, &fixture->dynamic, &input,
+              NULL, 0, (NativeArcadePlayerBodyResult *)(void *)adjacent,
+              &binding) == NATIVE_ARCADE_PLAYER_BODY_BINDING_OK,
+          "authority-adjacent result is accepted");
+    adjacent = (unsigned char *)(void *)&patch_composite +
+        offsetof(struct PatchComposite, patch) - sizeof(binding);
+    CHECK(native_arcade_player_body_binding_init(
+              &course_copy, runtime, &fixture->dynamic, &input,
+              NULL, 0, &result,
+              (NativeArcadePlayerBodyBinding *)(void *)adjacent) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_OK,
+          "authority-adjacent binding is accepted");
+
+    sidecar_composite.sidecar = *sidecar;
+    runtime_copy = *runtime;
+    runtime_copy.dynamic = &sidecar_composite.sidecar;
+    runtime_copy.dynamic_identity = sidecar_composite.sidecar.identity;
+    runtime_copy.identity = native_arcade_runtime_identity(&runtime_copy);
+    dynamic_copy = fixture->dynamic;
+    dynamic_copy.sidecar = &sidecar_composite.sidecar;
+    dynamic_copy.sidecar_identity = sidecar_composite.sidecar.identity;
+    partial = (unsigned char *)(void *)&sidecar_composite +
+        offsetof(struct SidecarComposite, sidecar) - sizeof(result) +
+        _Alignof(NativeArcadePlayerBodyResult);
+    CHECK(native_arcade_player_body_binding_init(
+              course, &runtime_copy, &dynamic_copy, &input, NULL, 0,
+              (NativeArcadePlayerBodyResult *)(void *)partial,
+              &binding) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_STORAGE_OVERLAP,
+          "-partial result/dynamic-sidecar authority alias");
+}
+
+static bool forged_sampler_stage(
+    void *context, const NativeArcadePlayerBodySampler *sampler,
+    NativeArcadePlayerBodyExternalScratch *scratch)
+{
+    Capture *capture = context;
+    NativeArcadePlayerBodyBinding copied_binding = *sampler->binding;
+    NativeCourseDynamicSnapshot forged_snapshot = *sampler->snapshot;
+    NativeArcadePlayerBodySampler forged = *sampler;
+    forged.binding = &copied_binding;
+    capture->same_cell_reloads =
+        native_arcade_player_body_external_resample(&forged, scratch) ? 1u : 0u;
+    forged = *sampler;
+    forged_snapshot.sidecar = NULL;
+    forged.snapshot = &forged_snapshot;
+    capture->crossing_reloads =
+        native_arcade_player_body_external_resample(&forged, scratch) ? 1u : 0u;
+    scratch->stage_complete = true;
+    return true;
+}
+
+static void test_binding_adversaries(Fixture *fixture)
+{
+    NativeArcadePlayerBodyState input = base_state();
+    NativeArcadePlayerBodyState other_input = base_state();
+    NativeArcadePlayerBodyResult result;
+    NativeArcadePlayerBodyResult other_result;
+    NativeArcadePlayerBodyResult before;
+    NativeArcadePlayerBodyBinding binding;
+    NativeArcadePlayerBodyBinding copied;
+    NativeCourseDynamicProgram
+        programs[NATIVE_COURSE_DYNAMIC_MAX_OWNERS];
+    NativeCourseDynamicSidecar sidecar;
+    NativeArcadeRuntime runtime;
+    NativeCourseDynamicRuntime dynamic;
+    Capture capture = {0};
+    Capture other_context = {0};
+    size_t old_owner_count;
+
+    memset(&result, 0xa5, sizeof(result));
+    before = result;
+    CHECK(native_arcade_player_body_binding_init(
+              fixture->level->course, fixture->level->arcade_runtime,
+              &fixture->dynamic, &input, &capture, sizeof(capture),
+              &result, &binding) == NATIVE_ARCADE_PLAYER_BODY_BINDING_OK,
+          "valid sealed binding setup");
+    copied = binding;
+    CHECK(native_arcade_player_body_transaction(
+              &copied, &input, complete_stage, &capture, sizeof(capture),
+              &result) == NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING,
+          "copied/rebound capability rejected");
+    CHECK(native_arcade_player_body_transaction(
+              &binding, &other_input, complete_stage, &capture,
+              sizeof(capture), &result) ==
+              NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING,
+          "input slot rebound rejected");
+    CHECK(native_arcade_player_body_transaction(
+              &binding, &input, complete_stage, &capture, sizeof(capture),
+              &other_result) == NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING,
+          "result slot rebound rejected");
+    CHECK(native_arcade_player_body_transaction(
+              &binding, &input, complete_stage, &other_context,
+              sizeof(other_context), &result) ==
+              NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING,
+          "context slot rebound rejected");
+
+    binding.authority[0].size ^= (size_t)1;
+    CHECK(native_arcade_player_body_transaction(
+              &binding, &input, complete_stage, &capture, sizeof(capture),
+              &result) == NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING,
+          "forged authority range rejected");
+    CHECK(memcmp(&result, &before, sizeof(result)) == 0,
+          "forged binding result rollback");
+
+    CHECK(native_arcade_player_body_binding_init(
+              fixture->level->course, fixture->level->arcade_runtime,
+              &fixture->dynamic, &input, &capture, sizeof(capture),
+              &result, &binding) == NATIVE_ARCADE_PLAYER_BODY_BINDING_OK,
+          "binding reseal after forgery");
+    old_owner_count = fixture->dynamic.owner_count;
+    fixture->dynamic.owner_count = old_owner_count + 1;
+    CHECK(native_arcade_player_body_transaction(
+              &binding, &input, complete_stage, &capture, sizeof(capture),
+              &result) == NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING,
+          "stale dynamic owner shape rejected");
+    fixture->dynamic.owner_count = old_owner_count;
+
+    capture = (Capture){0};
+    capture.body_binding = &binding;
+    capture.mutate_binding = true;
+    CHECK(native_arcade_player_body_binding_init(
+              fixture->level->course, fixture->level->arcade_runtime,
+              &fixture->dynamic, &input, &capture, sizeof(capture),
+              &result, &binding) == NATIVE_ARCADE_PLAYER_BODY_BINDING_OK,
+          "callback-mutation binding setup");
+    CHECK(native_arcade_player_body_transaction(
+              &binding, &input, adversarial_stage, &capture,
+              sizeof(capture), &result) ==
+              NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING,
+          "callback capability mutation rejected");
+    CHECK(memcmp(&result, &before, sizeof(result)) == 0,
+          "callback capability mutation result rollback");
+
+    capture = (Capture){0};
+    CHECK(run(fixture, &input, forged_sampler_stage, &capture,
+              sizeof(capture), &result) == NATIVE_ARCADE_PLAYER_BODY_OK,
+          "forged sampler probe transaction");
+    CHECK(capture.same_cell_reloads == 0 &&
+              capture.crossing_reloads == 0,
+          "copied capability and foreign snapshot sampler rejected");
+
+    CHECK(fixture->level->arcade_runtime->dynamic->program_count <=
+              NATIVE_COURSE_DYNAMIC_MAX_OWNERS,
+          "nested-shape fixture program capacity");
+    memcpy(programs,
+           fixture->level->arcade_runtime->dynamic->programs,
+           fixture->level->arcade_runtime->dynamic->program_count *
+               sizeof(programs[0]));
+    sidecar = *fixture->level->arcade_runtime->dynamic;
+    sidecar.programs = programs;
+    sidecar.identity = native_course_dynamic_sidecar_hash(&sidecar);
+    runtime = *fixture->level->arcade_runtime;
+    runtime.dynamic = &sidecar;
+    runtime.dynamic_identity = sidecar.identity;
+    runtime.identity = native_arcade_runtime_identity(&runtime);
+    dynamic = fixture->dynamic;
+    dynamic.sidecar = &sidecar;
+    dynamic.sidecar_identity = sidecar.identity;
+    capture = (Capture){0};
+    CHECK(native_arcade_player_body_binding_init(
+              fixture->level->course, &runtime, &dynamic, &input,
+              &capture, sizeof(capture), &result, &binding) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_OK,
+          "nested-shape mutation binding setup");
+    programs[0].state_count = SIZE_MAX;
+    CHECK(native_arcade_player_body_transaction(
+              &binding, &input, complete_stage, &capture,
+              sizeof(capture), &result) ==
+              NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING,
+          "forged nested count rejected before traversal");
+}
+
+static void test_graph_overflow(Fixture *fixture)
+{
+    enum { STATE_COUNT = 60 };
+    NativeCourseDynamicStatePatch states[STATE_COUNT];
+    NativeCourseDynamicProgram program;
+    NativeCourseDynamicSidecar sidecar;
+    NativeArcadeRuntime runtime;
+    NativeCourseDynamicRuntime dynamic;
+    NativeArcadePlayerBodyState input = base_state();
+    NativeArcadePlayerBodyResult result;
+    NativeArcadePlayerBodyBinding binding;
+    size_t index;
+
+    CHECK(fixture->level->arcade_runtime->dynamic->program_count != 0,
+          "graph-overflow source program");
+    program = fixture->level->arcade_runtime->dynamic->programs[0];
+    for (index = 0; index < STATE_COUNT; ++index) {
+        states[index] = program.states[0];
+    }
+    program.states = states;
+    program.state_count = STATE_COUNT;
+    sidecar = *fixture->level->arcade_runtime->dynamic;
+    sidecar.programs = &program;
+    sidecar.program_count = 1;
+    sidecar.identity = native_course_dynamic_sidecar_hash(&sidecar);
+    runtime = *fixture->level->arcade_runtime;
+    runtime.dynamic = &sidecar;
+    runtime.dynamic_identity = sidecar.identity;
+    runtime.identity = native_arcade_runtime_identity(&runtime);
+    dynamic = fixture->dynamic;
+    dynamic.sidecar = &sidecar;
+    dynamic.sidecar_identity = sidecar.identity;
+    dynamic.owner_count = 1;
+    CHECK(native_arcade_player_body_binding_init(
+              fixture->level->course, &runtime, &dynamic, &input,
+              NULL, 0, &result, &binding) ==
+              NATIVE_ARCADE_PLAYER_BODY_BINDING_GRAPH_OVERFLOW,
+          "validated oversized authority graph fails closed");
+}
+
+static void test_body_hot_path_bound(Fixture *fixture)
+{
+    enum { ITERATIONS = 1000 };
+    NativeArcadePlayerBodyState input = base_state();
+    NativeArcadePlayerBodyResult result;
+    NativeArcadePlayerBodyBinding binding;
+    Capture capture = {0};
+    NativeArcadePlayerBodyStatus status = NATIVE_ARCADE_PLAYER_BODY_OK;
+    clock_t start;
+    double ordinary_seconds;
+    double resample_seconds;
+    unsigned iteration;
+
+    input.body.x = INT32_C(38616358);
+    input.body.y = INT32_C(33141718);
+    input.body.z = INT32_C(1071210496);
+    CHECK(native_arcade_player_body_binding_init(
+              fixture->level->course, fixture->level->arcade_runtime,
+              &fixture->dynamic, &input, &capture, sizeof(capture),
+              &result, &binding) == NATIVE_ARCADE_PLAYER_BODY_BINDING_OK,
+          "hot-path persistent binding setup");
+    start = clock();
+    for (iteration = 0; iteration < ITERATIONS; ++iteration) {
+        status = native_arcade_player_body_transaction(
+            &binding, &input, complete_stage, &capture,
+            sizeof(capture), &result);
+        if (status != NATIVE_ARCADE_PLAYER_BODY_OK) break;
+    }
+    ordinary_seconds = (double)(clock() - start) / (double)CLOCKS_PER_SEC;
+    CHECK(status == NATIVE_ARCADE_PLAYER_BODY_OK &&
+              iteration == ITERATIONS,
+          "ordinary hot-path benchmark completed");
+    CHECK(ordinary_seconds < 0.0833,
+          "ordinary body hot path exceeds 1%% frame: %.6f s",
+          ordinary_seconds);
+
+    start = clock();
+    for (iteration = 0; iteration < ITERATIONS; ++iteration) {
+        status = native_arcade_player_body_transaction(
+            &binding, &input, cache_probe_stage, &capture,
+            sizeof(capture), &result);
+        if (status != NATIVE_ARCADE_PLAYER_BODY_OK) break;
+    }
+    resample_seconds = (double)(clock() - start) / (double)CLOCKS_PER_SEC;
+    CHECK(status == NATIVE_ARCADE_PLAYER_BODY_OK &&
+              iteration == ITERATIONS,
+          "callback-resample hot-path benchmark completed");
+    CHECK(resample_seconds < 0.0833,
+          "callback-resample body hot path exceeds 1%% frame: %.6f s",
+          resample_seconds);
+    printf("player-body hot path: ordinary %.2f us, callback-resample %.2f us\n",
+           ordinary_seconds * 1000000.0 / (double)ITERATIONS,
+           resample_seconds * 1000000.0 / (double)ITERATIONS);
 }
 
 int main(void)
@@ -983,6 +1466,10 @@ int main(void)
         test_both_axis_restore(&fixture);
         test_region_composition(&fixture);
         test_rollback_alias_and_snapshot(&fixture);
+        test_authority_graph_aliases(&fixture);
+        test_binding_adversaries(&fixture);
+        test_graph_overflow(&fixture);
+        test_body_hot_path_bound(&fixture);
         test_overlap_bound(&fixture);
     }
     if (failures != 0) {

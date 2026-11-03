@@ -3,6 +3,7 @@
 
 #include "arcade_physics.h"
 #include "native_arcade_barrier.h"
+#include "native_arcade_dispatch_tables.h"
 #include "native_arcade_progress.h"
 #include "native_arcade_runtime.h"
 #include "native_course_dynamic.h"
@@ -19,6 +20,8 @@
  */
 enum {
     NATIVE_ARCADE_PLAYER_GRID_CACHE_WORDS = 16,
+    NATIVE_ARCADE_PLAYER_BODY_AUTHORITY_RANGES = 128,
+    NATIVE_ARCADE_PLAYER_BODY_CONTEXT_MAX_BYTES = 65536,
 };
 
 typedef enum NativeArcadePlayerGridCacheWord {
@@ -85,12 +88,15 @@ typedef enum NativeArcadePlayerExternalHalt {
     NATIVE_ARCADE_PLAYER_EXTERNAL_FINISHED,
 } NativeArcadePlayerExternalHalt;
 
+struct NativeArcadePlayerBodyBinding;
+
 /*
  * Borrowed only for one synchronous callback.  Callers must not retain it.
  * The snapshot is an owned copy local to the transaction, never the mutable
  * dynamic runtime itself.
  */
 typedef struct NativeArcadePlayerBodySampler {
+    const struct NativeArcadePlayerBodyBinding *binding;
     const NativeCourseAsset *course;
     const NativeCourseDynamicSnapshot *snapshot;
     uint32_t course_id;
@@ -106,6 +112,89 @@ typedef struct NativeArcadePlayerBodyExternalScratch {
     uint8_t halt;
     bool stage_complete;
 } NativeArcadePlayerBodyExternalScratch;
+
+typedef struct NativeArcadePlayerBodyResult NativeArcadePlayerBodyResult;
+
+typedef struct NativeArcadePlayerBodyAuthorityRange {
+    const unsigned char *start;
+    size_t size;
+} NativeArcadePlayerBodyAuthorityRange;
+
+/*
+ * One-time, address-bound authority capability.  Its public representation is
+ * intentional: callers allocate it, while every field is sealed and checked
+ * before and after the synchronous callback.  Pointer identity is checked by
+ * equality only and never hashed or ordered.
+ */
+typedef struct NativeArcadePlayerBodyBinding {
+    const struct NativeArcadePlayerBodyBinding *self;
+    const struct NativeArcadePlayerBodyBinding *sealed_self;
+    uint64_t magic;
+    uint64_t sealed_magic;
+    uint64_t semantic_seal;
+    uint64_t sealed_semantic_seal;
+
+    const NativeCourseAsset *course;
+    const NativeCourseAsset *sealed_course;
+    const NativeArcadeRuntime *runtime;
+    const NativeArcadeRuntime *sealed_runtime;
+    const NativeCourseDynamicRuntime *dynamic_runtime;
+    const NativeCourseDynamicRuntime *sealed_dynamic_runtime;
+    const NativeArcadeRegionTable *region;
+    const NativeArcadeRegionTable *sealed_region;
+    const NativeCourseDynamicSidecar *sidecar;
+    const NativeCourseDynamicSidecar *sealed_sidecar;
+
+    const NativeArcadePlayerBodyState *input_slot;
+    const NativeArcadePlayerBodyState *sealed_input_slot;
+    NativeArcadePlayerBodyResult *result_slot;
+    NativeArcadePlayerBodyResult *sealed_result_slot;
+    void *context_slot;
+    void *sealed_context_slot;
+    size_t context_size;
+    size_t sealed_context_size;
+
+    NativeCourseAsset course_descriptor;
+    NativeArcadeRuntime runtime_descriptor;
+    NativeArcadeRaceTables tables_descriptor;
+    NativeArcadeRegionTable region_descriptor;
+    NativeArcadeRespawnTable respawn_descriptor;
+    NativeArcadeDispatcherTable dispatcher_descriptor;
+    NativeCourseDynamicSidecar sidecar_descriptor;
+    NativeCourseExtension extension_descriptor;
+    size_t dynamic_owner_count;
+    size_t sealed_dynamic_owner_count;
+
+    size_t authority_count;
+    size_t sealed_authority_count;
+    NativeArcadePlayerBodyAuthorityRange
+        authority[NATIVE_ARCADE_PLAYER_BODY_AUTHORITY_RANGES];
+    NativeArcadePlayerBodyAuthorityRange
+        sealed_authority[NATIVE_ARCADE_PLAYER_BODY_AUTHORITY_RANGES];
+} NativeArcadePlayerBodyBinding;
+
+typedef enum NativeArcadePlayerBodyBindingStatus {
+    NATIVE_ARCADE_PLAYER_BODY_BINDING_OK = 0,
+    NATIVE_ARCADE_PLAYER_BODY_BINDING_INVALID_ARGUMENT,
+    NATIVE_ARCADE_PLAYER_BODY_BINDING_INVALID_RUNTIME,
+    NATIVE_ARCADE_PLAYER_BODY_BINDING_GRAPH_OVERFLOW,
+    NATIVE_ARCADE_PLAYER_BODY_BINDING_STORAGE_OVERLAP,
+} NativeArcadePlayerBodyBindingStatus;
+
+/*
+ * Performs the expensive immutable validation once, captures every transitive
+ * course/runtime/sidecar/table range, and certifies the exact body slots.
+ * Failure never writes binding or any certified slot.
+ */
+NativeArcadePlayerBodyBindingStatus native_arcade_player_body_binding_init(
+    const NativeCourseAsset *course,
+    const NativeArcadeRuntime *runtime,
+    const NativeCourseDynamicRuntime *dynamic_runtime,
+    const NativeArcadePlayerBodyState *input_slot,
+    void *context_slot,
+    size_t context_size,
+    NativeArcadePlayerBodyResult *result_slot,
+    NativeArcadePlayerBodyBinding *binding);
 
 /*
  * Grid-only FUN_1BAB2 boundary for an independently owned contact/object
@@ -124,6 +213,7 @@ typedef bool (*NativeArcadePlayerBodyExternalStage)(
 typedef enum NativeArcadePlayerBodyStatus {
     NATIVE_ARCADE_PLAYER_BODY_OK = 0,
     NATIVE_ARCADE_PLAYER_BODY_INVALID_ARGUMENT,
+    NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING,
     NATIVE_ARCADE_PLAYER_BODY_STORAGE_OVERLAP,
     NATIVE_ARCADE_PLAYER_BODY_INVALID_RUNTIME,
     NATIVE_ARCADE_PLAYER_BODY_INVALID_STATE,
@@ -135,7 +225,7 @@ typedef enum NativeArcadePlayerBodyStatus {
     NATIVE_ARCADE_PLAYER_BODY_STALE_SNAPSHOT,
 } NativeArcadePlayerBodyStatus;
 
-typedef struct NativeArcadePlayerBodyResult {
+struct NativeArcadePlayerBodyResult {
     NativeArcadePlayerBodyState state;
     NativeArcadePlayerGridScratch grid;
     NativeArcadeRegionResult region;
@@ -144,20 +234,20 @@ typedef struct NativeArcadePlayerBodyResult {
     uint8_t terrain_restore_axes;
     uint8_t post_restore_resamples;
     bool retained_terrain_provenance;
-} NativeArcadePlayerBodyResult;
+};
 
 /*
  * One copy-on-write body.  Success is the only path that writes result.
  * context/context_size describe caller-owned transaction scratch and must be
- * disjoint from every module input/output/binding object.  The callback must
- * set stage_complete and leave halt == CONTINUE; removal/finish are explicit
+ * disjoint from every module input/output/binding/authority object.  This is
+ * shallow range certification: callback code must not mutate authority via a
+ * pointer stored in context or via a global.  The callback must set
+ * stage_complete and leave halt == CONTINUE; removal/finish are explicit
  * enclosing-transaction HOLDs and publish nothing here.
  */
 NativeArcadePlayerBodyStatus native_arcade_player_body_transaction(
+    const NativeArcadePlayerBodyBinding *binding,
     const NativeArcadePlayerBodyState *input,
-    const NativeCourseAsset *course,
-    const NativeArcadeRuntime *runtime,
-    const NativeCourseDynamicRuntime *dynamic_runtime,
     NativeArcadePlayerBodyExternalStage external_stage,
     void *context,
     size_t context_size,
