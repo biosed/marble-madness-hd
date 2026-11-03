@@ -60,6 +60,16 @@ def u32(data: bytes, address: int) -> int:
     return struct.unpack_from(">I", data, address)[0]
 
 
+def absolute_jsr_call_sites(data: bytes, target: int) -> list[int]:
+    """Return every aligned 68010 ``JSR absolute-long`` call to *target*."""
+    opcode = b"\x4e\xb9" + struct.pack(">I", target)
+    return [
+        address
+        for address in range(0, len(data) - len(opcode) + 1, 2)
+        if data.startswith(opcode, address)
+    ]
+
+
 def component(data: bytes, start: int, end: int) -> dict[str, Any]:
     return {
         "start": start,
@@ -82,17 +92,19 @@ def render_sequence(data: bytes, address: int) -> dict[str, Any]:
         destination = u16(data, terrain)
         count = u16(data, terrain + 2)
         words = [u16(data, terrain + 4 + 2 * i) for i in range(count)]
-        records.append({
-            "render_record": p,
-            "graphics_record": graphics,
-            "terrain_patch": terrain,
-            "destination_word": destination,
-            "word_count": count,
-            "words": words,
-            "terrain_patch_component": component(
-                data, terrain, terrain + 4 + 2 * count
-            ),
-        })
+        records.append(
+            {
+                "render_record": p,
+                "graphics_record": graphics,
+                "terrain_patch": terrain,
+                "destination_word": destination,
+                "word_count": count,
+                "words": words,
+                "terrain_patch_component": component(
+                    data, terrain, terrain + 4 + 2 * count
+                ),
+            }
+        )
         p += 8
         if len(records) > 64:
             raise ValueError(f"unterminated render sequence at 0x{address:X}")
@@ -103,7 +115,9 @@ def render_sequence(data: bytes, address: int) -> dict[str, Any]:
     }
 
 
-def dynamic_cells(decoder, image, level_index: int, states: list[list[int]]) -> dict[str, Any]:
+def dynamic_cells(
+    decoder, image, level_index: int, states: list[list[int]]
+) -> dict[str, Any]:
     level = decoder.build_level(image, level_index)
     referenced = decoder.referenced_dynamic_word_indices(level)
     direct_occurrences: dict[int, list[dict[str, Any]]] = {
@@ -118,37 +132,43 @@ def dynamic_cells(decoder, image, level_index: int, states: list[list[int]]) -> 
                 raise ValueError(
                     f"dynamic word {index} occurs directly but is not referenced"
                 )
-            direct_occurrences[index].append({
-                "vertex": list(level.rc_to_vertex(r, c)),
-                "scan": [r, c],
-                "encoded_code": code,
-            })
+            direct_occurrences[index].append(
+                {
+                    "vertex": list(level.rc_to_vertex(r, c)),
+                    "scan": [r, c],
+                    "encoded_code": code,
+                }
+            )
     affected = []
     for a, b, _r, _c in decoder.cell_domain(level):
         bindings = list(level.quad_dynamic_word_indices(a, b))
         if any(index is not None for index in bindings):
-            affected.append({
-                "cell": [a, b],
-                "corner_order": ["P00", "P10", "P11", "P01"],
-                "dynamic_word_by_corner": bindings,
-            })
+            affected.append(
+                {
+                    "cell": [a, b],
+                    "corner_order": ["P00", "P10", "P11", "P01"],
+                    "dynamic_word_by_corner": bindings,
+                }
+            )
 
     resolved_states = []
     for state_index, words in enumerate(states):
         decoder.set_dynamic_words(image, level, words, f"ROM_state_{state_index}")
-        resolved_states.append({
-            "state": state_index,
-            "words": words,
-            "cells": [
-                {
-                    "cell": entry["cell"],
-                    "physical_corners_P00_P10_P11_P01": list(
-                        level.quad(*entry["cell"])
-                    ),
-                }
-                for entry in affected
-            ],
-        })
+        resolved_states.append(
+            {
+                "state": state_index,
+                "words": words,
+                "cells": [
+                    {
+                        "cell": entry["cell"],
+                        "physical_corners_P00_P10_P11_P01": list(
+                            level.quad(*entry["cell"])
+                        ),
+                    }
+                    for entry in affected
+                ],
+            }
+        )
     return {
         "referenced_words": referenced,
         "direct_vertex_occurrences_by_word": {
@@ -162,7 +182,7 @@ def dynamic_cells(decoder, image, level_index: int, states: list[list[int]]) -> 
 
 def assert_bytes(data: bytes, address: int, expected_hex: str) -> None:
     expected = bytes.fromhex(expected_hex)
-    actual = data[address:address + len(expected)]
+    actual = data[address : address + len(expected)]
     if actual != expected:
         raise ValueError(
             f"instruction mismatch at 0x{address:X}: {actual.hex()} != {expected.hex()}"
@@ -172,7 +192,7 @@ def assert_bytes(data: bytes, address: int, expected_hex: str) -> None:
 def assert_component_sha(
     data: bytes, address: int, length: int, expected_sha256: str
 ) -> None:
-    actual = sha(data[address:address + length])
+    actual = sha(data[address : address + length])
     if actual != expected_sha256:
         raise ValueError(
             f"component mismatch at 0x{address:X}: {actual} != {expected_sha256}"
@@ -213,41 +233,144 @@ def build_report(decoder, image, data: bytes, bios: bytes | None) -> dict[str, A
     # below tied to this verified program image rather than to disassembly
     # notes or a native-camera approximation.
     stream_component_checks = {
-        0x10428: (46, "adec8bd315c37f95820339ff8e5aefd7314f91d6963c75247d6742a80e39517b"),
-        0x1052A: (78, "4d60fda7560e1dfd470252fe5309b7cc23e2337db0fb296b79f9b94b2130542b"),
-        0x12DFE: (8, "4c10419f24167f740fc40bc33ae4f87ea71bdbd269c02c8c6a32f9d0bc37fdd5"),
-        0x12E30: (26, "dc8d6d20a9e995cd48f58688ad74088a7020a53ddaf975bc51eb080376c18354"),
-        0x12E7E: (18, "fe644e9f8d115f9f2c1225a10e79c0c9f60f74f108e3b54402682be34881c666"),
-        0x12EBC: (18, "fe644e9f8d115f9f2c1225a10e79c0c9f60f74f108e3b54402682be34881c666"),
-        0x12EF6: (42, "c1a6f723f4c5472f5f125f42d9e7d105e8a46691fc5cc0b3368ea6f7115ab708"),
-        0x1414E: (150, "10be0db822a76e8fa2989d02b6a1348440a8177d4e75e70b6707f3b8807eb5eb"),
-        0x14448: (46, "d87522b1ffcd30a07491d99ae966cacdf51845158611d3be213cc9e7a1a14bbd"),
-        0x144E8: (50, "83ba5c46a7ae4d73fcc2f8f1de123ca62d8544652e39077f71620f83ef8017b0"),
-        0x1451A: (94, "4ae96b7c51d7462ee926fddedf65b9fbf90904efcaa8725a8f29c1a2881e0a12"),
-        0x16ED6: (18, "52d72b16415bd0cdf98c057788ac6f3c28583a5c3a2e5e9a692a9227fc7e67e2"),
-        0x16F32: (52, "75e5f02d34ebddc881965961f08217766a5c2ef55e8441a1ddc3cae39e5c457e"),
-        0x199EA: (80, "070b30f8e206c1cbd9b5b22142a8467ef9fb710ba3e70b15693273313e969633"),
-        0x1F1CA: (14, "c76067281f2dbceb9281347b39f8ceaaf8ba297d67a3fca05aacbfdec2657f85"),
-        0x105C4: (86, "348418fd11f77222db3e75aa2d23bd2ab9485abfa2428ac67d531a6149a24e05"),
-        0x10FCE: (66, "296f74f989abd203c4c39cb4ea3f934c8507ec013d1f2f565a7f8066494deb55"),
-        0x110D2: (18, "403720ab6b434b855345a3097ca3a0da669c0ce591363f72d689ba42248c53a4"),
-        0x11374: (18, "2bb03bc7021e48fee11ca63d7bd910e8ad120bb60080ebecfdf2cd542779c38f"),
-        0x11A1A: (18, "12681105b65cc6c3b70e0e0ccc40e11ed37ebf88d6c04730fb268702e4816e40"),
-        0x113C6: (8, "c19bbef5a713cf4b5f68ba0265fcdf1b0f311fd8f1cf69fc0b106bd621b9e725"),
-        0x11544: (30, "4c85373460f73b3176ecec5a77e814346f20c7d02c215d03bd576af08864e4a0"),
+        0x10428: (
+            46,
+            "adec8bd315c37f95820339ff8e5aefd7314f91d6963c75247d6742a80e39517b",
+        ),
+        0x1052A: (
+            78,
+            "4d60fda7560e1dfd470252fe5309b7cc23e2337db0fb296b79f9b94b2130542b",
+        ),
+        0x12DFE: (
+            8,
+            "4c10419f24167f740fc40bc33ae4f87ea71bdbd269c02c8c6a32f9d0bc37fdd5",
+        ),
+        0x12E30: (
+            26,
+            "dc8d6d20a9e995cd48f58688ad74088a7020a53ddaf975bc51eb080376c18354",
+        ),
+        0x12E7E: (
+            18,
+            "fe644e9f8d115f9f2c1225a10e79c0c9f60f74f108e3b54402682be34881c666",
+        ),
+        0x12EBC: (
+            18,
+            "fe644e9f8d115f9f2c1225a10e79c0c9f60f74f108e3b54402682be34881c666",
+        ),
+        0x12EF6: (
+            42,
+            "c1a6f723f4c5472f5f125f42d9e7d105e8a46691fc5cc0b3368ea6f7115ab708",
+        ),
+        0x1411C: (
+            50,
+            "d61d6c45ada0eb9b2cb41f30a7aa0278f0b39fc01217be42ee343dd4be5d4be6",
+        ),
+        0x1414E: (
+            150,
+            "10be0db822a76e8fa2989d02b6a1348440a8177d4e75e70b6707f3b8807eb5eb",
+        ),
+        0x14448: (
+            46,
+            "d87522b1ffcd30a07491d99ae966cacdf51845158611d3be213cc9e7a1a14bbd",
+        ),
+        0x144E8: (
+            50,
+            "83ba5c46a7ae4d73fcc2f8f1de123ca62d8544652e39077f71620f83ef8017b0",
+        ),
+        0x1451A: (
+            94,
+            "4ae96b7c51d7462ee926fddedf65b9fbf90904efcaa8725a8f29c1a2881e0a12",
+        ),
+        0x16ED6: (
+            18,
+            "52d72b16415bd0cdf98c057788ac6f3c28583a5c3a2e5e9a692a9227fc7e67e2",
+        ),
+        0x16F32: (
+            52,
+            "75e5f02d34ebddc881965961f08217766a5c2ef55e8441a1ddc3cae39e5c457e",
+        ),
+        0x12704: (
+            6,
+            "1d1e758bdd3261979eefb80c2a5612790e8e73c54544924177d234ceb26e56e5",
+        ),
+        0x1B9CC: (
+            230,
+            "9ae01b74e3ed144303d1a2a7800259544ddf04f7b2527d5a4b5d891684942b3c",
+        ),
+        0x199D6: (
+            104,
+            "bb3d9a3ed01e08e35552d3df859c390f3ec0eda172f88c736a9df79246b6dbad",
+        ),
+        0x1F1CA: (
+            14,
+            "c76067281f2dbceb9281347b39f8ceaaf8ba297d67a3fca05aacbfdec2657f85",
+        ),
+        0x105C4: (
+            86,
+            "348418fd11f77222db3e75aa2d23bd2ab9485abfa2428ac67d531a6149a24e05",
+        ),
+        0x10FCE: (
+            66,
+            "296f74f989abd203c4c39cb4ea3f934c8507ec013d1f2f565a7f8066494deb55",
+        ),
+        0x110D2: (
+            18,
+            "403720ab6b434b855345a3097ca3a0da669c0ce591363f72d689ba42248c53a4",
+        ),
+        0x11374: (
+            18,
+            "2bb03bc7021e48fee11ca63d7bd910e8ad120bb60080ebecfdf2cd542779c38f",
+        ),
+        0x11A1A: (
+            18,
+            "12681105b65cc6c3b70e0e0ccc40e11ed37ebf88d6c04730fb268702e4816e40",
+        ),
+        0x113C6: (
+            8,
+            "c19bbef5a713cf4b5f68ba0265fcdf1b0f311fd8f1cf69fc0b106bd621b9e725",
+        ),
+        0x11544: (
+            30,
+            "4c85373460f73b3176ecec5a77e814346f20c7d02c215d03bd576af08864e4a0",
+        ),
     }
     for address, (length, expected) in stream_component_checks.items():
         assert_component_sha(data, address, length, expected)
 
+    player_projection_calls = absolute_jsr_call_sites(data, 0x1B9CC)
+    if player_projection_calls != [
+        0x12704,
+        0x15966,
+        0x15B4E,
+        0x2531E,
+        0x2599E,
+        0x25AB8,
+    ]:
+        raise ValueError(
+            f"unexpected FUN_1B9CC absolute-long callers {player_projection_calls}"
+        )
+    pooled_projection_calls = absolute_jsr_call_sites(data, 0x199D6)
+    if pooled_projection_calls != [0x190B6, 0x19232]:
+        raise ValueError(
+            f"unexpected FUN_199D6 absolute-long callers {pooled_projection_calls}"
+        )
+
     level_origins = []
     for name, level_index in (("practice", 0), ("beginner", 1)):
         descriptor = u32(data, 0x2BE00 + 4 * level_index)
-        level_origins.append({
-            "descriptor": descriptor,
-            "level": level_index,
-            "name": name,
-            "scroll_origin_signed_word": i16(data, descriptor + 0x10),
-        })
+        origin = i16(data, descriptor + 0x10)
+        axis_range = i16(data, descriptor + 0x12)
+        level_origins.append(
+            {
+                "descriptor": descriptor,
+                "level": level_index,
+                "name": name,
+                "scroll_origin_signed_word": origin,
+                "scroll_range_signed_word": axis_range,
+                "scroll_max_signed_word": origin + axis_range,
+                "max_stream_sector": axis_range >> 4,
+            }
+        )
 
     practice_forward = render_sequence(data, 0x16658)
     practice_reverse = render_sequence(data, 0x1668C)
@@ -271,7 +394,7 @@ def build_report(decoder, image, data: bytes, bios: bytes | None) -> dict[str, A
     beginner_owner = next(o for o in beginner_objects if o["script"] == 0x1DB12)
 
     report = {
-        "format": "marble-practice-beginner-dynamic-owner-evidence-v2",
+        "format": "marble-practice-beginner-dynamic-owner-evidence-v3",
         "source": {
             "assembled_program_sha256": sha(data),
             "tracked_decoder_sha256": sha(DECODER.read_bytes()),
@@ -334,27 +457,188 @@ def build_report(decoder, image, data: bytes, bios: bytes | None) -> dict[str, A
                     "conditional_mode_byte_offset_and_value": [0x36, 2],
                     "conditional_mode_requires_positive_long_offset": 0x08,
                 },
-                "packed_field_offset": 0x20,
-                "selected_half": "signed high word",
+                "position_layout": {
+                    "velocity_x_signed_long_offset": 0,
+                    "player_x_q19_signed_long_offset": 0x0C,
+                    "player_y_q19_signed_long_offset": 0x10,
+                    "player_z_q16_signed_long_offset": 0x14,
+                    "x_high_units_per_collision_cell": 8,
+                    "y_high_units_per_collision_cell": 8,
+                    "collision_cell_formula": [
+                        "asr16(player_x_q19_high, 3)",
+                        "asr16(player_y_q19_high, 3)",
+                    ],
+                    "collision_subcell_formula": [
+                        "player_x_q19_high & 7",
+                        "player_y_q19_high & 7",
+                    ],
+                    "cell_rounding": "signed arithmetic shift: floor toward negative infinity",
+                },
+                "projection_history_base_offset": 0x1E,
+                "cross_axis_word_offset": 0x1E,
+                "cross_axis_formula": (
+                    "int16(int16(player_y_q19_high) - int16(player_x_q19_high) + 0x88)"
+                ),
+                "progress_word_offset": 0x20,
+                "selected_value": "signed word at player +0x20",
                 "progress_formula": (
-                    "int16(int16(player_y_16_16_high) - "
-                    "int16(player_x_16_16_high) + 0x88)"
+                    "int16(scroll_axis + projected_z_high + 0x54 - "
+                    "asr32(sign_extend16(player_x_q19_high) + "
+                    "sign_extend16(player_y_q19_high), 1))"
                 ),
-                "packed_low_word_formula": (
-                    "int16(scroll_axis + int16(player_z_16_16_high) + 0x54 "
-                    "- asr32(sign_extend16(player_x_16_16_high) + "
-                    "sign_extend16(player_y_16_16_high), 1))"
+                "projected_z_high": {
+                    "normal": "int16(player_z_q16_high)",
+                    "special": "int16(player_z_q16_high + 2)",
+                    "special_only_if_all": [
+                        "player byte +0x58 is one of 0x2F, 0x30, 0x31",
+                        "bit 0 of player_x_q19_high is set",
+                        "68k signed abs(player velocity-x long at +0) is greater than 0x4000",
+                    ],
+                    "comparison_strict": True,
+                    "routine": [0x1B9F8, 0x1BA34],
+                },
+                "projection_history": (
+                    "FUN_1B9CC packs cross-axis at +0x1E and progress at +0x20; "
+                    "if the packed long differs from both prior entries it shifts "
+                    "two history longs and writes the new current long"
                 ),
-                "stream_driver_uses_packed_low_word": False,
                 "selection": (
                     "minimum eligible player progress on levels other than 4; "
                     "maximum on level 4"
                 ),
                 "beginner_selection": "minimum eligible player progress",
-                "controller_dead_band": [72, 168],
-                "axis_step_magnitudes_raw_units": [1, 2, 4],
-                "progress_builder_routine": [0x199D6, 0x19A3E],
+                "player_projection_writer_routine": [0x1B9CC, 0x1BAB2],
+                "player_projection_absolute_long_call_sites": player_projection_calls,
+                "player_physics_projection_call": 0x12704,
+                "not_player_projection": {
+                    "routine": [0x199D6, 0x19A3E],
+                    "absolute_long_call_sites": pooled_projection_calls,
+                    "callers_iterate_pool_at_ram": 0x401890,
+                    "reason": (
+                        "this similar routine packs cross-axis at object +0x20; "
+                        "it is not the writer of player +0x20"
+                    ),
+                },
                 "scroll_controller_routine": [0x13EE6, 0x144E4],
+            },
+            "controller": {
+                "state_ram": {
+                    "phase_signed_word": 0x400000,
+                    "direction_signed_byte": 0x400004,
+                    "playfield_dirty_byte": 0x400006,
+                    "active_byte": 0x400008,
+                    "speed_signed_byte": 0x40000A,
+                    "fallback_target_signed_word": 0x40000C,
+                    "submitted_frame_counter_long": 0x400010,
+                },
+                "cadence": {
+                    "ordinary_body_rate_hz": 30,
+                    "ordinary_body_controller_call": 0x10FCE,
+                    "idle_condition": (
+                        "run only when (submitted_frame_counter & 7) == 0"
+                    ),
+                    "active_condition": "run on every ordinary body",
+                    "gate_routine": [0x1411C, 0x14132],
+                    "counter_increment_instruction": 0x287A6,
+                    "projection_lag": (
+                        "the controller reads player +0x20 before the current "
+                        "ordinary body's player-physics projection call, so it "
+                        "consumes the stored prior-body projection"
+                    ),
+                },
+                "constants": {
+                    "low_dead_band": 72,
+                    "high_dead_band": 168,
+                    "inner_distance": 16,
+                    "outer_distance": 48,
+                    "step_magnitudes_raw_units": [1, 2, 4],
+                    "phase_modulus": 512,
+                    "rom_table": [0x1F1CA, 0x1F1D8],
+                },
+                "positive_axis": {
+                    "enter_if": "progress < 72 or (active and direction == +1)",
+                    "speed_choice": [
+                        "progress < 24: speed = 4",
+                        "else progress < 56: speed = 2",
+                        "else progress > 72: speed = 1",
+                        "else retain speed",
+                    ],
+                    "candidate": (
+                        "phase = (phase + speed) mod 512; "
+                        "axis = int16(axis + sign_extend8(speed))"
+                    ),
+                    "reject_if": "signed axis > descriptor.word_0x10 + descriptor.word_0x12",
+                    "stop_after_accepted_move_if": "real progress > 88 and direction == +1",
+                },
+                "negative_axis": {
+                    "enter_if": "progress > 168 or (active and direction == -1)",
+                    "speed_choice": [
+                        "progress > 216: speed = 4",
+                        "else progress > 184: speed = 2",
+                        "else progress < 168: speed = 1",
+                        "else retain speed",
+                    ],
+                    "candidate": (
+                        "phase = (phase - speed) mod 512; "
+                        "axis = int16(axis - sign_extend8(speed))"
+                    ),
+                    "reject_if": "signed axis < descriptor.word_0x10",
+                    "stop_after_accepted_move_if": "real progress < 152 and direction == -1",
+                },
+                "no_eligible_player": {
+                    "inactive": "return without movement",
+                    "active_existing_target": "use fallback_target as synthetic progress",
+                    "active_new_target": [
+                        "speed == 4: +direction target 24, -direction target 216",
+                        "speed == 2: +direction target 56, -direction target 184",
+                        "otherwise: +direction target 72, -direction target 168",
+                    ],
+                    "target_update_after_move": (
+                        "int16(target + speed) for +direction; "
+                        "int16(target - speed) for -direction"
+                    ),
+                },
+                "commit": {
+                    "stream_before_axis_store": True,
+                    "playfield_dirty_if": "asr16(old_phase,3) != asr16(new_phase,3)",
+                    "bounds_are_inclusive": True,
+                    "rejected_bound_move": (
+                        "clear active and restore old phase/axis; do not partially clamp"
+                    ),
+                    "signed_wrap": (
+                        "progress, phase candidates, axis and fallback target use "
+                        "68010 word arithmetic; reachable Practice/Beginner axes "
+                        "remain inside int16 range"
+                    ),
+                },
+            },
+            "mame_semantic_crosscheck": {
+                "raw_ram_or_logs_tracked": False,
+                "vectors": [
+                    {
+                        "name": "practice_normal_setup_player_1",
+                        "level": 0,
+                        "player_x_q19_high": 140,
+                        "player_y_q19_high": 140,
+                        "player_z_q16_high": 16384,
+                        "scroll_axis": -16144,
+                        "special_z_correction": 0,
+                        "computed_progress_word": 184,
+                        "observed_player_word_0x20": 184,
+                    },
+                    {
+                        "name": "beginner_normal_setup_player_1",
+                        "level": 1,
+                        "player_x_q19_high": 220,
+                        "player_y_q19_high": 108,
+                        "player_z_q16_high": 16378,
+                        "scroll_axis": -16152,
+                        "special_z_correction": 0,
+                        "computed_progress_word": 146,
+                        "observed_player_word_0x20": 146,
+                    },
+                ],
+                "result": "both normal MAME RAM vectors exactly match FUN_1B9CC",
             },
             "window_semantics": {
                 "interval": "inclusive_min_and_max",
@@ -362,9 +646,7 @@ def build_report(decoder, image, data: bytes, bios: bytes | None) -> dict[str, A
                     "new sector equals either bound and old sector is outside "
                     "the inclusive interval"
                 ),
-                "delete": (
-                    "old sector equals a bound and new sector crosses outward"
-                ),
+                "delete": ("old sector equals a bound and new sector crosses outward"),
                 "active_owner_bound_word_offsets": [0x52, 0x54],
             },
             "timing": {
@@ -481,9 +763,7 @@ def build_report(decoder, image, data: bytes, bios: bytes | None) -> dict[str, A
                 "final_state_0_hold": 5,
                 "loop": False,
             },
-            "physical_ownership": dynamic_cells(
-                decoder, image, 0, practice_states
-            ),
+            "physical_ownership": dynamic_cells(decoder, image, 0, practice_states),
         },
         "beginner": {
             "level": 1,
@@ -511,9 +791,7 @@ def build_report(decoder, image, data: bytes, bios: bytes | None) -> dict[str, A
                 "full_cycle": 73,
                 "loop": True,
             },
-            "physical_ownership": dynamic_cells(
-                decoder, image, 1, beginner_states
-            ),
+            "physical_ownership": dynamic_cells(decoder, image, 1, beginner_states),
         },
         "lifecycle_code": {
             "object_stream_spawn_delete": [0x12DFA, 0x12F42],

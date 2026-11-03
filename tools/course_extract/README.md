@@ -79,9 +79,9 @@ python3 tools/course_extract/extract_dynamic_owners.py \
 ```
 
 The expected report SHA-256 is
-`a0f4b7f67a8ed0f19d1199854c5376905dfb34f03d7fd9ff2c250c9942e10d33`;
+`ed5e5fab09ee1eeb68cdafe38f5484601896fb0ec9557305ab4f115b6f2fb58c`;
 its canonical semantic SHA-256 is
-`442289c30e38b2f21cf7fe7899cc04f4cccb9fe2e7e6835f2da3649a2aa7fd0d`.
+`d79b77acb7cb916a3c4727b140512fdaa989139c5056081cd8812b7faed51246`.
 Promote only that exact report into the ROM-free tracked semantic sidecar:
 
 ```sh
@@ -103,11 +103,43 @@ int8(asr32(int16(playfield_scroll_axis) -
 
 The axis is kept sign-extended at `$40097C` (runtime low word `$40097E`), so
 one sector is 16 raw axis units and negative values round down through an
-arithmetic shift. Eligible players drive that camera/playfield axis through
-the signed high word of their packed `+0x20` progress field. For Beginner the
-controller selects the minimum eligible `int16(y_high - x_high + 0x88)`; the
-packed low word contains Z/cross-axis screen placement but is not read by the
-stream controller.
+arithmetic shift. The controller reads the signed word at player `+0x20`. It
+is the low word of the packed projection whose long starts at `+0x1E`; it is
+not the high word of a long starting at `+0x20`. `FUN_1B9CC` writes:
+
+```text
+player.+0x1e = int16(y_q19_high - x_q19_high + 0x88)
+player.+0x20 = int16(axis + projected_z_high + 0x54 -
+                     asr32(sign_extend16(x_q19_high) +
+                           sign_extend16(y_q19_high), 1))
+```
+
+Normally `projected_z_high` is the signed high word of player Z. It is two
+units higher only when the player byte at `+0x58` is `0x2f`, `0x30`, or
+`0x31`, bit zero of `x_q19_high` is set, and the 68010 signed absolute X
+velocity is strictly greater than `0x4000`. The similar `FUN_199D6` projection
+is not a player writer: its two absolute-long callers iterate the object pool
+at `$401890`.
+
+The controller chooses the minimum eligible `+0x20` word for Practice and
+Beginner. Its low/high dead-band thresholds are 72 and 168, step magnitudes
+are 1, 2, and 4 raw units, and its asymmetric strict thresholds, hysteresis,
+fallback target, modulo-512 phase, and inclusive axis bounds are recorded in
+the sidecar. A rejected bound move restores the old phase and axis rather than
+partially clamping. When inactive it polls on submitted-frame-counter multiples
+of eight; when active it runs every 30-Hz ordinary object body. Because the
+controller call precedes player physics in that body, it consumes the stored
+prior-body projection, then that body's projection uses the updated axis.
+
+Arcade X and Y are signed Q19 longs. Their signed high words locate collision
+cells with `a = asr16(x_high,3)` and `b = asr16(y_high,3)` and retain subcell
+fractions `x_high & 7`, `y_high & 7`. For the reviewed native Q24.8 cell
+anchors `[a*64,b*64]`, identical axes and origin imply
+`x_high = asr32(native_q_x,3)` and likewise for Y: negative conversion rounds
+down, never toward zero. A cell `(a,b)` alone loses the subcell fraction and
+does not supply Z, eligibility, or persistent controller state, so it cannot
+drive an exact native implementation. The sidecar therefore continues to set
+`native_stream_position_wired=false`.
 
 Owner bounds are inclusive at both ends. Beginner is resident in sectors
 `[13,40]`, not `[13,40)`: spawn occurs when the new sector equals either bound
@@ -126,8 +158,12 @@ caller remains deliberately unnamed. The promoted sidecar marks this arcade
 mapping proved while leaving `native_stream_position_wired=false`; native code
 must not approximate it from marble coordinates.
 
-The existing local MAME traces corroborate the unchanged owner state vectors,
-generic patch writer, and timing (Beginner apex-to-apex cycles are 146--148
-display frames around the exact 73-object-body program). They did not log
-`$40097C` or an upper-bound crossing, so the verified 68010 instruction path,
-not the trace, is the authority for the stream formula and inclusive bound.
+Local normal-setup MAME RAM vectors independently cross-check the player
+projection formula without tracking RAM or log bytes: Practice
+`x=140,y=140,z=16384,axis=-16144` produces and observes `+0x20 = 184`, and
+Beginner `x=220,y=108,z=16378,axis=-16152` produces and observes `146`. The
+existing traces also corroborate the unchanged owner state vectors, generic
+patch writer, and timing (Beginner apex-to-apex cycles are 146--148 display
+frames around the exact 73-object-body program). They did not capture a live
+upper-bound crossing, so the fail-closed 68010 instruction path is the
+authority for the inclusive owner bound.
