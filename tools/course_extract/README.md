@@ -79,7 +79,9 @@ python3 tools/course_extract/extract_dynamic_owners.py \
 ```
 
 The expected report SHA-256 is
-`7943e1dbeac73e6e48ad99af82237cde38b353be0ed911c369f7f7304453428d`.
+`a0f4b7f67a8ed0f19d1199854c5376905dfb34f03d7fd9ff2c250c9942e10d33`;
+its canonical semantic SHA-256 is
+`442289c30e38b2f21cf7fe7899cc04f4cccb9fe2e7e6835f2da3649a2aa7fd0d`.
 Promote only that exact report into the ROM-free tracked semantic sidecar:
 
 ```sh
@@ -90,3 +92,42 @@ python3 tools/course_extract/promote_dynamic_owners.py \
 ```
 
 Neither tool writes ROM, RAM, screenshot, or MAME-log bytes into the output.
+
+The report now closes the arcade `stream_position` evidence gate without
+substituting the native camera. The compared value is a signed stream sector:
+
+```text
+int8(asr32(int16(playfield_scroll_axis) -
+             int16(level_descriptor.word_0x10), 4))
+```
+
+The axis is kept sign-extended at `$40097C` (runtime low word `$40097E`), so
+one sector is 16 raw axis units and negative values round down through an
+arithmetic shift. Eligible players drive that camera/playfield axis through
+the signed high word of their packed `+0x20` progress field. For Beginner the
+controller selects the minimum eligible `int16(y_high - x_high + 0x88)`; the
+packed low word contains Z/cross-axis screen placement but is not read by the
+stream controller.
+
+Owner bounds are inclusive at both ends. Beginner is resident in sectors
+`[13,40]`, not `[13,40)`: spawn occurs when the new sector equals either bound
+and the old sector was outside the interval; deletion occurs only when a bound
+is crossed outward. On ordinary bodies the prior terrain patch drains before
+streaming and object update, so a newly queued patch is copied on the next
+body. Full setup instead streams, updates, and drains in one setup call.
+
+Every proved full-stage setup entry reinitializes the axis first, including
+course advance and the new-race/re-entry path. The synthetic Practice/Beginner
+setup transition is sector `-2 -> 0`; it spawns Practice's `[0,13]` owner but
+not Beginner's `[13,40]` owner. Setup clears object slots and render queues,
+not the dynamic word table, so old words remain frozen until a later owner
+patch overwrites them. The exact cabinet-flow label for the alternate setup
+caller remains deliberately unnamed. The promoted sidecar marks this arcade
+mapping proved while leaving `native_stream_position_wired=false`; native code
+must not approximate it from marble coordinates.
+
+The existing local MAME traces corroborate the unchanged owner state vectors,
+generic patch writer, and timing (Beginner apex-to-apex cycles are 146--148
+display frames around the exact 73-object-body program). They did not log
+`$40097C` or an upper-bound crossing, so the verified 68010 instruction path,
+not the trace, is the authority for the stream formula and inclusive bound.

@@ -13,8 +13,11 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import arcade_terrain as terrain  # noqa: E402
 
-REPORT_SHA256 = "7943e1dbeac73e6e48ad99af82237cde38b353be0ed911c369f7f7304453428d"
-FORMAT = "arcade-course-dynamic-sidecar-review-v1"
+REPORT_SHA256 = "a0f4b7f67a8ed0f19d1199854c5376905dfb34f03d7fd9ff2c250c9942e10d33"
+REPORT_SEMANTIC_SHA256 = (
+    "442289c30e38b2f21cf7fe7899cc04f4cccb9fe2e7e6835f2da3649a2aa7fd0d"
+)
+FORMAT = "arcade-course-dynamic-sidecar-review-v2"
 LEVELS = (("practice", 0), ("beginner", 1))
 EVIDENCE_TO_NATIVE_CORNER = (0, 1, 3, 2)
 EVIDENCE_TO_DECODE_LANE = (1, 0, 3, 2)
@@ -150,6 +153,8 @@ def build_payload(image_path: Path, evidence_path: Path, stage_dir: Path) -> dic
     if sha256(evidence_bytes) != REPORT_SHA256:
         raise ValueError("dynamic-owner report SHA-256 is not the approved review")
     report = json.loads(evidence_bytes)
+    if report.get("format") != "marble-practice-beginner-dynamic-owner-evidence-v2":
+        raise ValueError("dynamic-owner report format is not the approved review")
     image = terrain.Image(image_path)
     if image.sha256 != report["source"]["assembled_program_sha256"]:
         raise ValueError("assembled image does not match dynamic-owner evidence")
@@ -193,7 +198,7 @@ def build_payload(image_path: Path, evidence_path: Path, stage_dir: Path) -> dic
             "owner": {
                 "source_mode": owner["mode"],
                 "source_tag": owner["tag"],
-                "stream_window_min_inclusive_max_exclusive": owner["window"],
+                "stream_window_min_max_inclusive": owner["window"],
                 "x": owner["x"], "y": owner["y"], "z": owner["z"],
             },
             "program_steps": program_steps(name),
@@ -218,21 +223,25 @@ def build_payload(image_path: Path, evidence_path: Path, stage_dir: Path) -> dic
             "power_on_word_fill": 0,
             "race_setup_clears_words": False,
             "simulation_rate_hz": 120,
+            "stream_position": report["stream_position"],
             "ticks_per_object_body": 4,
             "word_count": 112,
-            "write_order": "drain_previous_pending_then_stream_and_owner_update",
+            "write_order": (
+                "drain_previous_patch_then_stream_and_owner_update_queue_for_next_body"
+            ),
         },
         "levels": levels,
         "production": {
+            "arcade_stream_position_proved": True,
             "native_level_wired": False,
+            "native_stream_position_wired": False,
             "renderer_live_vertices_wired": False,
             "status": "review_data_and_cpu_runtime_only",
         },
         "source": {
             "assembled_program_sha256": image.sha256,
             "dynamic_owner_report_sha256": REPORT_SHA256,
-            "dynamic_owner_semantic_sha256":
-                "2dd7666bb026b8015fc00de5a3d518b58f65156f1d696179a5db395ee6aacc77",
+            "dynamic_owner_semantic_sha256": REPORT_SEMANTIC_SHA256,
         },
     }
 
