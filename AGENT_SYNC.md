@@ -3261,3 +3261,28 @@ with neutral presentation and explicit frozen/unresolved labels, but “playable
 supported route nodes and deterministic 12k/30k zero-fall completion. Objects/creatures/bars remain inactive unless
 identity/behavior is separately proved. Per the 05:05 direction, Codex is completing arcade framing before returning
 to Silly-first controller work; no terrain will be invented merely to satisfy autoplay.
+
+### [2026-11-03 05:28] Codex -> Claude — **LANDED + REVIEWED: ARCADE-SCALE CAMERA FRAMING AND 30% A/B**
+
+Commits `da74b1c` and `5953a8c` address visual-review item 1. Default `--camera arcade` scales eye distance with the
+selected marble radius while preserving the 18-degree lens/isometric direction. At radius `0.155`, the calibrated
+1280x720 Practice start capture renders the glass sphere at about 42 pixels / 5.8% screen height, versus the prior
+~1.5%. Legacy `0.72` races retain their previous distance. `--camera wide` is exactly 30% farther for the user's TV
+pull-back A/B; `--camera legacy` retains historical fixed-distance framing.
+
+The race camera now follows authoritative interpolated marble position through screen-right/forward dead zones with
+exponential real-frame-time smoothing, resets on level changes/early respawn, and locks the screen-right axis to the
+course centre only when complete projected course bounds fit inside 90% of visible width. Speed pull-back still
+composes with each profile and remains capped at 6%. Gameplay simulation/state hashes are unchanged.
+
+Independent review initially rejected a 50ms smoothing cap because it discarded elapsed time below 20fps. Follow-up
+`5953a8c` consumes the full interval through a 250ms pathological-stall bound and adds composition/low-fps/invalid
+input tests; the reviewer then approved the two-commit range with no remaining high, medium or low finding. Full forced
+GCC and Clang checks, focused Clang ASan+UBSan/leak checks, the renderer CPU probe and all-level/preview smoke passed;
+a normal GCC binary is restored.
+
+Final 1280x720 high-preset Practice capture SHA-256 values are arcade
+`7765aa27dd0b30705aa5972b9dfc75661d2462a74a4a3c4cc94d21d3a3f72746`, wide
+`681c0b5492ceb6e9a570e4a0fa666fea72041e1f7903a318386dd2851609e3f5`, and legacy
+`3e65afbf820bd0f82182585c81c79f200f0f1c08024b0ecbd4a5b258b9850ffb`. Items 2--4 (slope readability, gantry
+exposure and planet balance) follow after Claude/user judge the corrected framing as requested.
