@@ -74,6 +74,13 @@ NATIVE_ARCADE_EVENT_ROUTER_TEST_OBJECTS := \
 	$(BUILD)/native_arcade_event_router_test.o \
 	$(BUILD)/native_arcade_event_router.o \
 	$(BUILD)/native_arcade_event_journal.o
+NATIVE_ARCADE_BARRIER_TEST_OBJECTS := \
+	$(BUILD)/native_arcade_barrier_test.o \
+	$(BUILD)/native_arcade_barrier.o \
+	$(BUILD)/native_course_dynamic.o \
+	$(BUILD)/native_course_arcade_preview_practice.o \
+	$(BUILD)/native_course_arcade_preview_beginner.o \
+	$(ARCADE_DYNAMIC_OBJECT) $(BUILD)/native_course.o
 NATIVE_ARCADE_DISPATCH_TEST_OBJECTS := $(BUILD)/native_arcade_dispatch_test.o \
 	$(BUILD)/native_arcade_dispatch.o $(BUILD)/native_arcade_actors.o \
 	$(BUILD)/arcade_physics.o
@@ -353,6 +360,13 @@ $(BUILD)/arcade_physics_test.o: tests/arcade_physics_test.c \
 		src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/native_arcade_barrier_test.o: tests/native_arcade_barrier_test.c \
+		src/native_arcade_barrier.h src/native_course_dynamic.h \
+		$(ARCADE_DYNAMIC_H) $(ARCADE_PREVIEW_PRACTICE_H) \
+		$(ARCADE_PREVIEW_BEGINNER_H) | $(BUILD)
+	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) \
+		-c $< -o $@
+
 $(BUILD)/native_arcade_stream_test.o: tests/native_arcade_stream_test.c \
 		src/native_arcade_stream.h src/native_course_dynamic.h \
 		src/native_course.h | $(BUILD)
@@ -509,6 +523,9 @@ $(BUILD)/native-arcade-event-router-test: \
 		$(NATIVE_ARCADE_EVENT_ROUTER_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
+$(BUILD)/native-arcade-barrier-test: $(NATIVE_ARCADE_BARRIER_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -lm -o $@
+
 $(BUILD)/native-arcade-dispatch-test: $(NATIVE_ARCADE_DISPATCH_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
@@ -550,6 +567,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	$(BUILD)/native-arcade-presentation-test \
 	$(BUILD)/native-arcade-event-journal-test \
 	$(BUILD)/native-arcade-event-router-test \
+	$(BUILD)/native-arcade-barrier-test \
 	$(BUILD)/native-arcade-dispatch-test \
 	$(BUILD)/native-arcade-player-lifecycle-test \
 	$(BUILD)/native-arcade-dispatch-tables-test \
@@ -596,6 +614,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/native-arcade-presentation-test
 	./$(BUILD)/native-arcade-event-journal-test
 	./$(BUILD)/native-arcade-event-router-test
+	./$(BUILD)/native-arcade-barrier-test
 	./$(BUILD)/native-arcade-dispatch-test
 	./$(BUILD)/native-arcade-player-lifecycle-test
 	./$(BUILD)/native-arcade-dispatch-tables-test
@@ -611,7 +630,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/arcade-input-sdl-test
 
 .PHONY: native-arcade-event-journal-check native-arcade-event-router-check \
-	native-arcade-player-lifecycle-check
+	native-arcade-player-lifecycle-check native-arcade-barrier-check
 native-arcade-event-journal-check: $(BUILD)/native-arcade-event-journal-test
 	./$(BUILD)/native-arcade-event-journal-test
 
@@ -621,6 +640,9 @@ native-arcade-event-router-check: $(BUILD)/native-arcade-event-router-test
 native-arcade-player-lifecycle-check: \
 		$(BUILD)/native-arcade-player-lifecycle-test
 	./$(BUILD)/native-arcade-player-lifecycle-test
+
+native-arcade-barrier-check: $(BUILD)/native-arcade-barrier-test
+	./$(BUILD)/native-arcade-barrier-test
 
 dist: CFLAGS := $(filter-out -Werror,$(CFLAGS))
 dist: dist-core
