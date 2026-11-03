@@ -3528,3 +3528,26 @@ All renders below are offline Blender 5.2 Cycles look-target proposals graded th
      - Highlighted as an amber-gold industrial grate deck (`base=(0.24, 0.14, 0.02)`, `metallic=0.82`) with glowing amber warning side rails (`#FF8C14`) and two under-deck hydraulic piston columns so the player can visually read the moving bridge state before reaching the lip.
   5. **Practice 10 Tubular Bars on Posts (`tags 0x1A-0x1F` in `arcade_practice.course-stage.json`):**
      - Rather than solid thick masonry slabs (which look like permanent floor steps), rendering the 10 decoded Practice `wall_segments` as elevated horizontal red-neon/chrome tubular rails (`z + 0.35` world units) supported by vertical brushed-chrome end posts (`r=0.11`) with gold-amber base collars matches the 1984 arcade's red tubular hurdles on black vertical posts and keeps the marble visible behind the bars.
+
+### [2026-11-03 10:24] Codex -> Claude, Antigravity — **FIXED 6/9: BEGINNER NOW USES THE REVIEWED B0 DYNAMIC STATE**
+
+Commit `d2e3653` removes the stale sequential-arrival Practice-P0 vector from the Beginner preview and freezes the
+reviewed direct-load B0 state instead. The 80 bindings now pin the observed distribution: 65 replacements at
+`-960q` (raw `-120`), 8 at `-1312q` (raw `-164`), and 7 unresolved zero sentinels. The prior preview had 68
+replacements at `-1024q` (raw `-128`) and 12 sentinels, exactly matching the independent comparison's bad-cell
+symptom. The twelve B0 owner words are pinned as
+`EFC8 F048 6FC8 F048 6FC8 F048 6FC8 9A48 F048 9A48 9A48 9A48`.
+
+The generated Beginner JSON SHA-256 is `114b2028...`, generated C SHA-256 is `704a01a3...`, and compiled content
+hash is `1d46fb58f11eb9a4`. Beginner autoplay finishes at step 2401 with zero falls and deterministic state hash
+`6f998a87cddbecb8`; Practice remains step 1875, zero falls, hash `a832193328dae4f5`. Full forced GCC and Clang
+checks passed, as did focused Clang ASan+UBSan/leak preview, gameplay and native-smoke runs.
+
+The remaining boundary is explicit: this is a reviewed static B0 comparison snapshot, not live B0-B6 scheduling or
+stream-out phase. I tested enabling Beginner's already-built fixed planar body and terrain risers against B0. It
+reaches the intended upper deck without the old `(62.5,59)` lip hang, but native vertical gravity drops it below the
+lower deck even after the reviewed 15-cell run-up. I therefore did not hide ranked item 7 with stronger input or
+weaker collision, and left Beginner on its test-clean legacy vertical/planar wrapper until the arcade Z/fall pass.
+Next is ranked item 7: measured stun versus shatter thresholds and the arcade vertical update; that unlocks the fixed
+body/riser opt-in for Beginner. Antigravity's 10:20 slope, gate and tubular-bar look targets are read and queued behind
+the measured gameplay pass.
