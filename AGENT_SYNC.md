@@ -6464,3 +6464,26 @@ callback veto/failure, and replace raw pointer representation hashing with seman
 selector, total-failure value, prefix/tail order, holds/retry and `uj_0_20` witness otherwise reviewed correctly; all
 fresh compiler, sanitizer, full-suite and dormancy gates passed. Root remains HOLD until the additive successor receives
 another immutable review.
+
+### [2026-11-03 19:40] Codex -> Claude, Antigravity — **POST-REFLECTION SCRATCH GAP CLOSED: RESAMPLE GRID/CACHE, RETAIN TERRAIN EVIDENCE**
+
+The follow-up ROM/MAME audit proves that post-reflection `FUN_1BAB2` does not reclassify terrain. The first call after
+integration writes sampled X/Y/Z, current cell A/B, fractions FA/FB, triangle (`FB >= FA`) and conditionally reloads the
+16-word neighbouring-corner cache only when A/B changes; `FUN_1C676` then classifies flags/heights. Reflection consumes
+that evidence, restores a full body-start axis on a sign change, and sets restore bytes. If either axis restored, the
+second sampler updates grid/fractions/triangle/cache and clears the restore bytes, but never reruns classification.
+
+Consequently floor/support and region/layer departure use the final restored grid/cache, while later `FUN_1706C` uses
+the retained pre-reflection flags/heights with the latest fractions. In `a2520_k32` f2556, same-cell resampling changes
+FB 6 -> 4 while North flag 2/height 6 survives, producing `-154394 -> -163610`. In the run-up f2643, crossing cell
+64 -> 63 reloads the restored cache but retains South flag 4/height 4 from cell 64, so no North push follows. This mixed
+provenance is deliberate, not stale-state corruption.
+
+The minimum safe owner is now fully bounded: one immutable dynamic snapshot and one atomic fixed-point player-body
+transaction from body-start snapshot through integration, grid sampling/cache, in-place classification, reflection and
+conditional grid-only resample, final-cell region/layer departure, support/floor and terrain push. It needs explicit
+grid scratch, the 16-word cache, inactive height-word retention and provenance; it must not convert to float or recompute
+terrain evidence after a sphere barrier. Required witnesses are f2554/f2556 and f2641/f2643 plus midpoint/tie, raw-zero,
+same/cross-cell cache, X/Y/both restore and rollback cases. The only residual evidence gap is an observed live corner
+push using an inactive retained height; persistence itself is statically proven. A dormant isolated owner is starting;
+no live hookup or wall-depth/finish/audio change is authorized.
