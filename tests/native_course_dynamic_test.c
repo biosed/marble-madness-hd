@@ -440,9 +440,10 @@ static void prepare_overlay(void)
 static void test_overlay(void)
 {
     NativeCourseDynamicRuntime runtime;
-    NativeCourseCornerOverlay current,previous;
+    NativeCourseCornerOverlay current,previous,stale;
     NativeCourseTopSample sample;
     NativeCourseFace face;
+    int32_t floor_z=INT32_C(0x12345678);
     NativeCourseSupportQuery query={
         .x=.125,.y=.125,.probe_z=0,.max_above=1,.max_below=1,
         .preferred={NATIVE_COURSE_INVALID_ID,NATIVE_COURSE_INVALID_ID,
@@ -455,6 +456,11 @@ static void test_overlay(void)
                                       (NativeCourseDynamicInput){0}),
           "overlay setup");
     current=native_course_dynamic_overlay_current(&runtime);
+    stale=current;
+    CHECK(native_course_arcade_floor_z(
+              &asset,&current,1,1,&floor_z) &&
+              floor_z==INT32_C(0x40000000),
+          "current overlay validates for exact placement floor");
     CHECK(native_course_effective_render_mask_with_overlay(
               &asset,&patches[0],0,&current)==3,"live render mask visible");
     runtime.words[0]=0;
@@ -479,6 +485,19 @@ static void test_overlay(void)
     current=native_course_dynamic_overlay_current(&runtime);
     previous=native_course_dynamic_overlay_previous(&runtime);
     CHECK(current.generation!=previous.generation,"overlay generation dirties cache");
+    CHECK(native_course_arcade_floor_z(
+              &asset,&current,1,1,&floor_z) &&
+              floor_z==INT32_C(0x40080000),
+          "new current epoch supplies the moved placement floor");
+    floor_z=INT32_C(0x12345678);
+    CHECK(!native_course_arcade_floor_z(
+              &asset,&previous,1,1,&floor_z) &&
+              floor_z==INT32_C(0x12345678),
+          "previous overlay is never accepted as current placement geometry");
+    CHECK(!native_course_arcade_floor_z(
+              &asset,&stale,1,1,&floor_z) &&
+              floor_z==INT32_C(0x12345678),
+          "a stale current epoch fails without touching placement output");
     CHECK(native_course_sample_top_with_overlay(
               &asset,&previous,(NativeFaceRef){7,0,NATIVE_COURSE_FACE_TOP,0},
               .125,.125,&sample) && fabs(sample.height)<.00001,
@@ -493,6 +512,10 @@ static void test_overlay(void)
     CHECK(!native_course_sample_top_with_overlay(
               &asset,&current,(NativeFaceRef){7,0,NATIVE_COURSE_FACE_TOP,0},
               .125,.125,&sample),"unknown raw word fails closed");
+    CHECK(!native_course_arcade_floor_z(
+              &asset,&current,1,1,&floor_z) &&
+              floor_z==INT32_C(0x12345678),
+          "unresolved current geometry fails the placement floor closed");
     native_course_dynamic_power_on(&runtime);
     CHECK(runtime.words[0]==0 && runtime.sidecar==NULL && runtime.generation==0 &&
               runtime.geometry_epoch==0 && runtime.previous_geometry_epoch==0,

@@ -837,6 +837,76 @@ static void verify_level(size_t index, const char *slug)
     assert(level->goal_radius == course_q(course, goal->radius_q));
 }
 
+static void verify_exact_respawn_floors(void)
+{
+    const NativeLevel *practice_level =
+        native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_PRACTICE);
+    const NativeLevel *beginner_level =
+        native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_BEGINNER);
+    const int16_t practice_cells[][2] = {
+        {66, 57}, {69, 57}, {73, 57}, {76, 62}, {60, 57},
+    };
+    const int16_t beginner_cells[][2] = {{47, 55}};
+    NativeCourseDynamicRuntime practice_runtime;
+    NativeCourseDynamicRuntime beginner_runtime;
+    NativeCourseDynamicInput practice_input = {0};
+    NativeCourseDynamicInput beginner_input = {0};
+    NativeCourseCornerOverlay practice_overlay;
+    NativeCourseCornerOverlay beginner_overlay;
+    NativeCourseArcadeSupportEvidence evidence;
+    int32_t floor_z;
+
+    practice_input.stream_position_valid = true;
+    practice_input.stream_position = 0;
+    beginner_input.stream_position_valid = true;
+    beginner_input.stream_position = 13;
+    native_course_dynamic_power_on(&practice_runtime);
+    native_course_dynamic_power_on(&beginner_runtime);
+    assert(native_course_dynamic_setup(
+        &practice_runtime, practice_level->course,
+        practice_level->arcade_runtime->dynamic, practice_input));
+    assert(native_course_dynamic_setup(
+        &beginner_runtime, beginner_level->course,
+        beginner_level->arcade_runtime->dynamic, beginner_input));
+    practice_overlay =
+        native_course_dynamic_overlay_current(&practice_runtime);
+    beginner_overlay =
+        native_course_dynamic_overlay_current(&beginner_runtime);
+
+    for (size_t i = 0;
+         i < sizeof(practice_cells) / sizeof(practice_cells[0]); ++i) {
+        int16_t x_word = (int16_t)(practice_cells[i][0] * 8 + 4);
+        int16_t y_word = (int16_t)(practice_cells[i][1] * 8 + 4);
+        assert(native_course_arcade_floor_z(
+            practice_level->course, &practice_overlay,
+            x_word, y_word, &floor_z));
+        assert(native_course_arcade_support_evidence(
+            practice_level->course, &practice_overlay,
+            x_word, y_word, x_word, y_word, 0, &evidence));
+        assert(floor_z == evidence.floor_z);
+    }
+    for (size_t i = 0;
+         i < sizeof(beginner_cells) / sizeof(beginner_cells[0]); ++i) {
+        int16_t x_word = (int16_t)(beginner_cells[i][0] * 8 + 4);
+        int16_t y_word = (int16_t)(beginner_cells[i][1] * 8 + 4);
+        assert(native_course_arcade_floor_z(
+            beginner_level->course, &beginner_overlay,
+            x_word, y_word, &floor_z));
+        assert(native_course_arcade_support_evidence(
+            beginner_level->course, &beginner_overlay,
+            x_word, y_word, x_word, y_word, 0, &evidence));
+        assert(floor_z == evidence.floor_z);
+    }
+
+    floor_z = INT32_C(0x12345678);
+    assert(!native_course_arcade_floor_z(
+        beginner_level->course, &practice_overlay,
+        (int16_t)(beginner_cells[0][0] * 8 + 4),
+        (int16_t)(beginner_cells[0][1] * 8 + 4),
+        &floor_z));
+    assert(floor_z == INT32_C(0x12345678));
+}
+
 /* Exact support bypasses generic contact, so keep visible roll pinned here. */
 static void verify_practice_marble_rolls(void)
 {
@@ -968,6 +1038,7 @@ int main(void)
 {
     verify_level(NATIVE_ARCADE_PREVIEW_PRACTICE, "practice");
     verify_level(NATIVE_ARCADE_PREVIEW_BEGINNER, "beginner");
+    verify_exact_respawn_floors();
     verify_practice_bar_collisions();
     verify_practice_arcade_bar_boxes();
     verify_practice_terrain_risers();

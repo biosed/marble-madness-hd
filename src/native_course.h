@@ -403,17 +403,29 @@ typedef NativeCourseCornerOverlayResult (*NativeCourseCornerOverlayLookup)(
     const void *context, uint32_t patch_id, uint32_t cell_index,
     uint8_t corner_index, int32_t *delta_q);
 
+typedef struct NativeCourseCornerOverlay NativeCourseCornerOverlay;
+
+/*
+ * Placement-floor users require a live, asset-bound current snapshot.  This
+ * validator lets the overlay owner prove that context, lookup, identity and
+ * generation still describe that snapshot without exposing its runtime type.
+ */
+typedef bool (*NativeCourseCornerOverlayCurrentValidator)(
+    const NativeCourseCornerOverlay *overlay,
+    const NativeCourseAsset *asset);
+
 /*
  * A borrowed immutable view over mutable course corners.  The asset remains
  * immutable; callers choose current or previous runtime state by selecting a
  * different overlay view.  identity is semantic and never a pointer hash.
  */
-typedef struct NativeCourseCornerOverlay {
+struct NativeCourseCornerOverlay {
     const void *context;
     NativeCourseCornerOverlayLookup lookup;
     uint64_t identity;
     uint64_t generation;
-} NativeCourseCornerOverlay;
+    NativeCourseCornerOverlayCurrentValidator validate_current;
+};
 
 typedef enum NativeCourseValidationCode {
     NATIVE_COURSE_VALID = 0,
@@ -580,6 +592,15 @@ bool native_course_terrain_step_eval(
     int32_t x_word, int32_t y_word,
     int32_t previous_x_word, int32_t previous_y_word,
     int32_t z_word, NativeCourseTerrainStepEval *eval);
+
+/*
+ * Exact 0x1CC62 floor at a signed arcade position word.  A non-NULL overlay
+ * must validate as the asset-bound current snapshot.  Failure never writes
+ * floor_z_q16.
+ */
+bool native_course_arcade_floor_z(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    int16_t x_word, int16_t y_word, int32_t *floor_z_q16);
 
 /* Fails closed if any bound dynamic corner has no proved current decode. */
 bool native_course_arcade_support_evidence(

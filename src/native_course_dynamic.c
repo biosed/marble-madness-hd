@@ -594,14 +594,39 @@ static NativeCourseCornerOverlayResult previous_lookup(
                           patch_id, cell_index, corner_index, delta_q);
 }
 
+static bool validate_current_overlay(
+    const NativeCourseCornerOverlay *overlay,
+    const NativeCourseAsset *asset)
+{
+    const NativeCourseDynamicRuntime *runtime;
+    const NativeCourseDynamicSidecar *sidecar;
+    if (overlay == NULL || asset == NULL || overlay->context == NULL ||
+        overlay->lookup != current_lookup) {
+        return false;
+    }
+    runtime = overlay->context;
+    sidecar = runtime->sidecar;
+    return sidecar != NULL &&
+           native_course_dynamic_validate_sidecar(sidecar) &&
+           runtime->sidecar_identity == sidecar->identity &&
+           overlay->identity == runtime->sidecar_identity &&
+           overlay->generation == runtime->geometry_epoch &&
+           asset->content_hash == sidecar->asset_content_hash &&
+           asset->course_id == sidecar->course_id &&
+           asset->version_major == sidecar->asset_version_major &&
+           asset->version_minor == sidecar->asset_version_minor &&
+           sidecar_targets_asset(sidecar, asset);
+}
+
 NativeCourseCornerOverlay native_course_dynamic_overlay_current(
     const NativeCourseDynamicRuntime *runtime)
 {
     NativeCourseCornerOverlay overlay = {
-        runtime,
-        current_lookup,
-        runtime != NULL ? runtime->sidecar_identity : 0,
-        runtime != NULL ? runtime->geometry_epoch : 0,
+        .context = runtime,
+        .lookup = current_lookup,
+        .identity = runtime != NULL ? runtime->sidecar_identity : 0,
+        .generation = runtime != NULL ? runtime->geometry_epoch : 0,
+        .validate_current = validate_current_overlay,
     };
     return overlay;
 }
@@ -610,10 +635,11 @@ NativeCourseCornerOverlay native_course_dynamic_overlay_previous(
     const NativeCourseDynamicRuntime *runtime)
 {
     NativeCourseCornerOverlay overlay = {
-        runtime,
-        previous_lookup,
-        runtime != NULL ? runtime->sidecar_identity : 0,
-        runtime != NULL ? runtime->previous_geometry_epoch : 0,
+        .context = runtime,
+        .lookup = previous_lookup,
+        .identity = runtime != NULL ? runtime->sidecar_identity : 0,
+        .generation = runtime != NULL ? runtime->previous_geometry_epoch : 0,
+        .validate_current = NULL,
     };
     return overlay;
 }

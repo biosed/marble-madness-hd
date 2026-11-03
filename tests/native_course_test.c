@@ -734,7 +734,7 @@ static void test_direct_support_lookup(void)
         patches_i32[0].flags &=
             (uint16_t)~NATIVE_COURSE_PATCH_SOLID_UNDERSIDE;
         exact_i32.required_features &=
-            ~NATIVE_COURSE_FEATURE_SOLID_UNDERSIDE;
+            ~(uint32_t)NATIVE_COURSE_FEATURE_SOLID_UNDERSIDE;
         corners_i32[base + 0] = 100;
         CHECK(native_course_effective_render_mask(
                   &exact_i32, &patches_i32[0], 5) == 0 &&
@@ -1029,10 +1029,12 @@ static void test_wall_broadphase_equivalence(void)
             random = random * UINT32_C(1664525) + UINT32_C(1013904223);
             rvz = (int32_t)(random % 2049u) - 1024;
             random = random * UINT32_C(1664525) + UINT32_C(1013904223);
-            position = (NativeCourseVec3){rx / 256.0f, ry / 256.0f,
-                                          rz / 256.0f};
-            velocity = (NativeCourseVec3){rvx / 256.0f, rvy / 256.0f,
-                                          rvz / 256.0f};
+            position = (NativeCourseVec3){(float)rx / 256.0f,
+                                          (float)ry / 256.0f,
+                                          (float)rz / 256.0f};
+            velocity = (NativeCourseVec3){(float)rvx / 256.0f,
+                                          (float)rvy / 256.0f,
+                                          (float)rvz / 256.0f};
             radius = (float)(32u + random % 193u) / 256.0f;
         }
         {
@@ -2221,6 +2223,168 @@ static NativeCourseCornerOverlayResult step_overlay_everywhere(
     return NATIVE_COURSE_CORNER_VALUE;
 }
 
+typedef struct StepPlacementOverlay {
+    const NativeCourseAsset *asset;
+    uint64_t identity;
+    uint64_t generation;
+    NativeCourseCornerOverlayResult result;
+    int32_t delta_q;
+} StepPlacementOverlay;
+
+static NativeCourseCornerOverlayResult step_placement_lookup(
+    const void *context, uint32_t patch_id, uint32_t cell_index,
+    uint8_t corner, int32_t *delta_q)
+{
+    const StepPlacementOverlay *placement = context;
+    (void)patch_id;
+    (void)cell_index;
+    (void)corner;
+    if (placement == NULL || delta_q == NULL) {
+        return NATIVE_COURSE_CORNER_UNBOUND;
+    }
+    *delta_q = placement->delta_q;
+    return placement->result;
+}
+
+static bool step_placement_validate(
+    const NativeCourseCornerOverlay *overlay,
+    const NativeCourseAsset *asset)
+{
+    const StepPlacementOverlay *placement;
+    if (overlay == NULL || overlay->context == NULL ||
+        overlay->lookup != step_placement_lookup) {
+        return false;
+    }
+    placement = overlay->context;
+    return placement->asset == asset &&
+           placement->identity == overlay->identity &&
+           placement->generation == overlay->generation;
+}
+
+static void test_arcade_floor_z(void)
+{
+    StepFixture f;
+    NativeCourseArcadeSupportEvidence evidence;
+    NativeCourseAsset other_asset;
+    NativeCoursePatch malformed_patch;
+    StepPlacementOverlay placement;
+    NativeCourseCornerOverlay overlay;
+    int32_t floor_z;
+    bool parity = true;
+
+    puts("exact arcade placement floor");
+    step_fixture_init(&f);
+    f.asset.magic = NATIVE_COURSE_MAGIC;
+    f.asset.version_major = NATIVE_COURSE_VERSION_MAJOR;
+    f.asset.version_minor = NATIVE_COURSE_VERSION_MINOR_EXTENDED;
+    f.asset.q_shift = NATIVE_COURSE_Q_SHIFT;
+    f.asset.course_id = NATIVE_COURSE_ID_PRACTICE;
+    for (int b = 0; b < 3; ++b) {
+        for (int a = 0; a < 3; ++a) {
+            int base = b * 12 + a * 5;
+            step_cell(&f, a, b, base, base + 3, base + 7, base + 11);
+        }
+    }
+    step_cell(&f, 1, 1, 0, 8, 16, 32);
+    f.asset.content_hash = native_course_content_hash(&f.asset);
+
+    CHECK(native_course_arcade_floor_z(&f.asset, NULL, 11, 11, &floor_z) &&
+              floor_z == INT32_C(0x400c0000),
+          "the diagonal itself uses the shared P00/P11 edge");
+    CHECK(native_course_arcade_floor_z(&f.asset, NULL, 11, 12, &floor_z) &&
+              floor_z == INT32_C(0x400e0000),
+          "fb greater than fa selects the P00/P11/P01 triangle");
+    CHECK(native_course_arcade_floor_z(&f.asset, NULL, 12, 11, &floor_z) &&
+              floor_z == INT32_C(0x400d0000),
+          "fa greater than fb selects the P00/P10/P11 triangle");
+
+    for (int y = 0; y < 24 && parity; ++y) {
+        for (int x = 0; x < 24; ++x) {
+            int32_t exact_floor;
+            if (!native_course_arcade_floor_z(
+                    &f.asset, NULL, (int16_t)x, (int16_t)y, &exact_floor) ||
+                !native_course_arcade_support_evidence(
+                    &f.asset, NULL, x, y, x, y, STEP_Z0, &evidence) ||
+                exact_floor != evidence.floor_z) {
+                parity = false;
+                break;
+            }
+        }
+    }
+    CHECK(parity,
+          "all 576 position eighths match the exact support floor");
+
+    floor_z = INT32_C(0x12345678);
+    CHECK(!native_course_arcade_floor_z(&f.asset, NULL, -1, 4, &floor_z) &&
+              floor_z == INT32_C(0x12345678),
+          "negative position words fail without touching output");
+    CHECK(!native_course_arcade_floor_z(&f.asset, NULL, 24, 4, &floor_z) &&
+              floor_z == INT32_C(0x12345678),
+          "the first word past the patch fails closed");
+    CHECK(!native_course_arcade_floor_z(
+              &f.asset, NULL, INT16_MIN, INT16_MAX, &floor_z) &&
+              floor_z == INT32_C(0x12345678),
+          "extreme signed position words fail closed");
+    CHECK(!native_course_arcade_floor_z(NULL, NULL, 4, 4, &floor_z) &&
+              floor_z == INT32_C(0x12345678),
+          "a missing asset fails without touching output");
+    malformed_patch = f.patch;
+    malformed_patch.origin_x_q = 1;
+    other_asset = f.asset;
+    other_asset.patches = &malformed_patch;
+    CHECK(!native_course_arcade_floor_z(
+              &other_asset, NULL, 4, 4, &floor_z) &&
+              floor_z == INT32_C(0x12345678),
+          "a patch outside the exact arcade contract fails closed");
+
+    placement = (StepPlacementOverlay){
+        .asset = &f.asset,
+        .identity = UINT64_C(0x91),
+        .generation = UINT64_C(7),
+        .result = NATIVE_COURSE_CORNER_VALUE,
+        .delta_q = 64,
+    };
+    overlay = (NativeCourseCornerOverlay){
+        .context = &placement,
+        .lookup = step_placement_lookup,
+        .identity = placement.identity,
+        .generation = placement.generation,
+        .validate_current = step_placement_validate,
+    };
+    CHECK(native_course_arcade_floor_z(&f.asset, &overlay, 12, 12, &floor_z) &&
+              floor_z == INT32_C(0x40080000),
+          "a validated current overlay supplies all effective corners");
+    placement.result = NATIVE_COURSE_CORNER_UNRESOLVED;
+    floor_z = INT32_C(0x12345678);
+    CHECK(!native_course_arcade_floor_z(
+              &f.asset, &overlay, 12, 12, &floor_z) &&
+              floor_z == INT32_C(0x12345678),
+          "an unresolved dynamic corner fails without touching output");
+    placement.result = NATIVE_COURSE_CORNER_VALUE;
+    overlay.identity++;
+    CHECK(!native_course_arcade_floor_z(
+              &f.asset, &overlay, 12, 12, &floor_z) &&
+              floor_z == INT32_C(0x12345678),
+          "a mismatched overlay identity fails closed");
+    overlay.identity = placement.identity;
+    overlay.generation++;
+    CHECK(!native_course_arcade_floor_z(
+              &f.asset, &overlay, 12, 12, &floor_z) &&
+              floor_z == INT32_C(0x12345678),
+          "a stale overlay generation fails closed");
+    overlay.generation = placement.generation;
+    other_asset = f.asset;
+    CHECK(!native_course_arcade_floor_z(
+              &other_asset, &overlay, 12, 12, &floor_z) &&
+              floor_z == INT32_C(0x12345678),
+          "a current overlay borrowed by another asset fails closed");
+    overlay.context = NULL;
+    CHECK(!native_course_arcade_floor_z(
+              &f.asset, &overlay, 12, 12, &floor_z) &&
+              floor_z == INT32_C(0x12345678),
+          "a mismatched overlay context fails closed");
+}
+
 static void test_arcade_terrain_step_off_grid(void)
 {
     StepFixture f;
@@ -2260,7 +2424,9 @@ static void test_arcade_terrain_step_off_grid(void)
           "past the last row");
     {
         /* An overlay answers for any index, so only the grid check keeps it off. */
-        NativeCourseCornerOverlay overlay = {NULL, step_overlay_everywhere, 1, 1};
+        NativeCourseCornerOverlay overlay = {
+            NULL, step_overlay_everywhere, 1, 1, NULL,
+        };
         CHECK(native_course_terrain_step_eval(&f.asset, &overlay, 8 + 4, -4, 8 + 4,
                                               -4, 0, &e) &&
                   e.edge_flag[NATIVE_COURSE_STEP_NORTH] == 2,
@@ -2531,6 +2697,7 @@ int main(void)
     test_arcade_terrain_step_corner_words();
     test_arcade_terrain_step_corner_rules();
     test_arcade_terrain_step_lip_rules();
+    test_arcade_floor_z();
     test_arcade_terrain_step_off_grid();
     test_arcade_terrain_step_response();
     test_arcade_terrain_step_support();

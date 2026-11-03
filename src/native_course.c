@@ -1425,7 +1425,7 @@ static void step_cell_corners(
          * low word of 0 is then the same number as the no-floor sentinel.
          */
         corners[corner] = step_s16((int32_t)(
-            STEP_Z_ORIGIN_WORD +
+            (double)STEP_Z_ORIGIN_WORD +
             floor(((double)patch->origin_z_q + (double)delta_q) / 8.0)));
     }
 }
@@ -1456,7 +1456,7 @@ static bool step_cell_corners_exact(
         }
         if (delta_q == patch_extension->zero_sentinel_delta_q) continue;
         corners[corner] = step_s16((int32_t)(
-            STEP_Z_ORIGIN_WORD +
+            (double)STEP_Z_ORIGIN_WORD +
             floor(((double)patch->origin_z_q + (double)delta_q) / 8.0)));
     }
     return true;
@@ -1712,6 +1712,38 @@ static int32_t step_floor_long(const int32_t corners[4], int32_t fa, int32_t fb,
                : -(int32_t)(UINT32_MAX - bits) - 1;
 }
 
+bool native_course_arcade_floor_z(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    int16_t x_word, int16_t y_word, int32_t *floor_z_q16)
+{
+    const NativeCoursePatchExtension *extension = NULL;
+    const NativeCoursePatch *patch = step_patch(asset, &extension);
+    int32_t corners[4];
+    int32_t x = x_word;
+    int32_t y = y_word;
+    int32_t a;
+    int32_t b;
+    int32_t floor_z;
+
+    if (patch == NULL || floor_z_q16 == NULL ||
+        (overlay != NULL &&
+         (overlay->validate_current == NULL ||
+          !overlay->validate_current(overlay, asset)))) {
+        return false;
+    }
+    a = step_asr(x, STEP_WORDS_PER_CELL_LOG2);
+    b = step_asr(y, STEP_WORDS_PER_CELL_LOG2);
+    if (a < 0 || b < 0 || a >= (int32_t)patch->columns ||
+        b >= (int32_t)patch->rows ||
+        !step_cell_corners_exact(
+            asset, patch, extension, overlay, a, b, corners)) {
+        return false;
+    }
+    floor_z = step_floor_long(corners, x & 7, y & 7, NULL, NULL);
+    *floor_z_q16 = floor_z;
+    return true;
+}
+
 bool native_course_arcade_support_evidence(
     const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
     int32_t x_word, int32_t y_word,
@@ -1790,14 +1822,15 @@ static bool step_marble_z_word(
         double slope = sqrt(1.0 + ((double)slope_a * slope_a +
                                    (double)slope_b * slope_b) / 64.0);
         double contact_raw = (contact_z - slope_radius * (slope - 1.0)) * 32.0;
-        double floor_raw = (double)floor_long / 65536.0 - STEP_Z_ORIGIN_WORD;
+        double floor_raw = (double)floor_long / 65536.0 -
+                           (double)STEP_Z_ORIGIN_WORD;
         if (fabs(contact_raw - floor_raw) <= tolerance_raw) {
             *z_word = step_asr(floor_long, 16);
             return true;
         }
     }
     /* A Z with no 68010 word has no edge height, so the rule does not act. */
-    contact_word = STEP_Z_ORIGIN_WORD + floor(contact_z * 32.0);
+    contact_word = (double)STEP_Z_ORIGIN_WORD + floor(contact_z * 32.0);
     if (!(contact_word >= -32768.0 && contact_word <= 32767.0)) return false;
     *z_word = (int32_t)contact_word;
     return true;
@@ -3270,10 +3303,11 @@ bool native_course_validate(const NativeCourseAsset *asset,
                           asset->version_major, asset->version_minor);
         return false;
     }
-    if ((asset->required_features & ~NATIVE_COURSE_SUPPORTED_FEATURES) != 0) {
+    if ((asset->required_features &
+         ~(uint32_t)NATIVE_COURSE_SUPPORTED_FEATURES) != 0) {
         validation_result(result, NATIVE_COURSE_INVALID_FEATURES, 0,
                           asset->required_features &
-                              ~NATIVE_COURSE_SUPPORTED_FEATURES);
+                              ~(uint32_t)NATIVE_COURSE_SUPPORTED_FEATURES);
         return false;
     }
     if ((((asset->required_features &
@@ -3392,7 +3426,7 @@ bool native_course_validate(const NativeCourseAsset *asset,
     for (size_t i = 0; i < asset->type_count; ++i) {
         const NativeCourseType *type = &asset->types[i];
         if (type->id != i ||
-            (type->flags & ~NATIVE_COURSE_TYPE_FLAG_MASK) != 0 ||
+            (type->flags & ~(uint32_t)NATIVE_COURSE_TYPE_FLAG_MASK) != 0 ||
             (i == 0 && (type->flags != 0 || type->wall_height_q != 0)) ||
             ((type->flags & NATIVE_COURSE_TYPE_WALL_COLUMN) != 0 &&
              (type->wall_height_q <= 0 ||
@@ -3741,8 +3775,8 @@ bool native_course_validate(const NativeCourseAsset *asset,
         query.x = native_course_q_to_double(node->x_q);
         query.y = native_course_q_to_double(node->y_q);
         query.probe_z = native_course_q_to_double(node->z_q);
-        query.max_above = 1.0 / NATIVE_COURSE_Q_ONE;
-        query.max_below = 1.0 / NATIVE_COURSE_Q_ONE;
+        query.max_above = 1.0 / (double)NATIVE_COURSE_Q_ONE;
+        query.max_below = 1.0 / (double)NATIVE_COURSE_Q_ONE;
         query.preferred_skin = 0;
         query.preferred = native_course_invalid_face_ref();
         query.forbidden_type_flags =

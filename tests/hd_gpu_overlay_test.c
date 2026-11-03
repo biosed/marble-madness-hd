@@ -111,10 +111,10 @@ static RenderView overlay_view(ProbeOverlay *context, uint64_t epoch)
     view.course_overlay_version_major = asset.version_major;
     view.course_overlay_version_minor = asset.version_minor;
     view.course_overlay_current = (NativeCourseCornerOverlay){
-        context, probe_lookup, UINT64_C(0x1122334455667788), epoch,
+        context, probe_lookup, UINT64_C(0x1122334455667788), epoch, NULL,
     };
     view.course_overlay_previous = (NativeCourseCornerOverlay){
-        context, probe_lookup, UINT64_C(0x1122334455667788), epoch,
+        context, probe_lookup, UINT64_C(0x1122334455667788), epoch, NULL,
     };
     return view;
 }

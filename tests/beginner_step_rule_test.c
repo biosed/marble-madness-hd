@@ -332,7 +332,7 @@ static void test_lip(const NativeCourseAsset *asset)
     /* North and East need a small step, which the frozen course lacks: raise cells 2-3 raw. */
     {
         RaiseOverlay raise = {asset, 61, 64, 56, 56, 3, false};
-        NativeCourseCornerOverlay overlay = {&raise, overlay_raise, 1, 1};
+        NativeCourseCornerOverlay overlay = {&raise, overlay_raise, 1, 1, NULL};
         native_course_terrain_step_eval(asset, &overlay, 62 * 8 + 4, 55 * 8 + 5, 62 * 8 + 4,
                                         55 * 8 + 4, Z0 - 120, &eval);
         CHECK(eval.edge_flag[NORTH] == 2 && eval.edge_height[NORTH] == 3 && eval.lip_bits == 2 &&
@@ -347,7 +347,7 @@ static void test_lip(const NativeCourseAsset *asset)
     }
     {
         RaiseOverlay raise = {asset, 61, 61, 62, 62, 2, false};
-        NativeCourseCornerOverlay overlay = {&raise, overlay_raise, 1, 1};
+        NativeCourseCornerOverlay overlay = {&raise, overlay_raise, 1, 1, NULL};
         native_course_terrain_step_eval(asset, &overlay, 60 * 8 + 6, 62 * 8 + 4, 60 * 8 + 4,
                                         62 * 8 + 4, Z0 - 120, &eval);
         CHECK(eval.edge_height[EAST] == 2 && eval.lip_bits == 4 && eval.lip_z_word == Z0 - 118 - 0,
@@ -742,7 +742,8 @@ static void test_contract(const NativeLevel *beginner, const NativeLevel *practi
     }
 
     /* The same corners with the bit clear: nothing in the barrier or the support remains. */
-    off.required_features &= ~NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS;
+    off.required_features &=
+        ~(uint32_t)NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS;
     CHECK(!native_course_resolve_sphere_barriers_with_overlay(&off, NULL, &position, &velocity,
                                                               0.155f) &&
               velocity.x == -1.2f,
@@ -763,7 +764,7 @@ static void test_overlay(const NativeCourseAsset *asset)
     CHECK(eval.edge_flag[NORTH] == 0 && eval.y_rule == 0, "frozen B0: y=56 is flush");
     {
         RaiseOverlay raise = {asset, 61, 64, 56, 56, 3, false};
-        NativeCourseCornerOverlay overlay = {&raise, overlay_raise, 1, 1};
+        NativeCourseCornerOverlay overlay = {&raise, overlay_raise, 1, 1, NULL};
         native_course_terrain_step_eval(asset, &overlay, 62 * 8 + 4, 55 * 8 + 5, 62 * 8 + 4,
                                         55 * 8 + 4, Z0 - 120, &eval);
         CHECK(eval.edge_height[NORTH] == 3 && eval.y_rule == 0 && eval.lip_bits == 2,
@@ -771,7 +772,7 @@ static void test_overlay(const NativeCourseAsset *asset)
     }
     {
         RaiseOverlay raise = {asset, 61, 64, 56, 56, 5, false};
-        NativeCourseCornerOverlay overlay = {&raise, overlay_raise, 1, 1};
+        NativeCourseCornerOverlay overlay = {&raise, overlay_raise, 1, 1, NULL};
         native_course_terrain_step_eval(asset, &overlay, 62 * 8 + 4, 55 * 8 + 5, 62 * 8 + 4,
                                         55 * 8 + 4, Z0 - 120, &eval);
         CHECK(eval.edge_height[NORTH] == 5 && eval.y_rule == -1 && eval.lip_bits == 0,
@@ -783,7 +784,7 @@ static void test_overlay(const NativeCourseAsset *asset)
     }
     {
         RaiseOverlay raise = {asset, 61, 64, 56, 56, 0, true};
-        NativeCourseCornerOverlay overlay = {&raise, overlay_raise, 1, 1};
+        NativeCourseCornerOverlay overlay = {&raise, overlay_raise, 1, 1, NULL};
         native_course_terrain_step_eval(asset, &overlay, 62 * 8 + 4, 55 * 8 + 5, 62 * 8 + 4,
                                         55 * 8 + 4, Z0 - 120, &eval);
         CHECK(eval.edge_flag[NORTH] != 0 && eval.y_rule == 0,
@@ -869,8 +870,8 @@ static bool place_on_course(NativeGame *game, const NativeLevel *level,
     int x_word = (int)floorf(x_cells * 8.0f);
     int y_word = (int)floorf(y_cells * 8.0f);
     double floor_height =
-        (floor_word(level->course, x_word >> 3, y_word >> 3,
-                    x_word & 7, y_word & 7) - Z0) * world_per_raw;
+        (float)(floor_word(level->course, x_word >> 3, y_word >> 3,
+                          x_word & 7, y_word & 7) - Z0) * world_per_raw;
     NativeCourseSupportQuery query = {
         .x = x_cells * world_per_cell,
         .y = y_cells * world_per_cell,
@@ -1021,9 +1022,9 @@ static void test_north_slope_long_hold(const NativeLevel *level)
             low_slope = minus[2] + minus[3] - minus[0] - minus[1];
             if (low_slope == 0) ++flat;
             else ++sloped;
-            x_cells = cell + 0.5f;
-            y_cells = line - 1.2f;
-            wall = line * world_per_cell;
+            x_cells = (float)cell + 0.5f;
+            y_cells = (float)line - 1.2f;
+            wall = (float)line * world_per_cell;
             if (!place_on_course(&game, level, x_cells, y_cells)) {
                 held_all = false;
                 printf("    no support at North edge y=%d cell %d\n",
@@ -1099,7 +1100,8 @@ static void check_lip_side(const NativeCourseAsset *asset, const NativeCourseCor
     int a = side->x_word >> 3;
     int b = side->y_word >> 3;
 
-    off.required_features &= ~NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS;
+    off.required_features &=
+        ~(uint32_t)NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS;
     plain = support_raw(&off, overlay, side->x_word, side->y_word, side->probe_raw,
                         native_course_invalid_face_ref());
     from_opposite = support_raw(asset, overlay, side->x_word, side->y_word, side->probe_raw,
@@ -1150,8 +1152,12 @@ static void test_lip_arrival(const NativeLevel *level)
     const LipSide east = {"East", 60 * 8 + 6, 62 * 8 + 4, -120.0, -118.0, 59, 62, 61, 62};
     RaiseOverlay raise_north = {asset, 61, 64, 56, 56, 3, false};
     RaiseOverlay raise_east = {asset, 61, 61, 62, 62, 2, false};
-    NativeCourseCornerOverlay overlay_north = {&raise_north, overlay_raise, 1, 1};
-    NativeCourseCornerOverlay overlay_east = {&raise_east, overlay_raise, 1, 1};
+    NativeCourseCornerOverlay overlay_north = {
+        &raise_north, overlay_raise, 1, 1, NULL,
+    };
+    NativeCourseCornerOverlay overlay_east = {
+        &raise_east, overlay_raise, 1, 1, NULL,
+    };
 
     puts("Lip arrival through the production support path, all four sides, both directions");
     check_lip_side(asset, NULL, &west);
@@ -1190,7 +1196,8 @@ static void test_lip_arrival(const NativeLevel *level)
         double raw = support_raw(asset, NULL, 23 * 8 + 2, 34 * 8 + 3, z - Z0,
                                  top_face(asset, 23, 34));
         NativeCourseAsset off = *asset;
-        off.required_features &= ~NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS;
+        off.required_features &=
+            ~(uint32_t)NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS;
         native_course_terrain_step_eval(asset, NULL, 23 * 8 + 2, 34 * 8 + 3, 23 * 8 + 2, 34 * 8 + 3,
                                         z, &eval);
         CHECK(eval.lip_bits == 8 && eval.lip_z_word < z + 1 &&
@@ -1320,7 +1327,7 @@ static void test_extreme_inputs(const NativeLevel *level)
             {(uint32_t)55 * patch->columns + 62, (uint32_t)56 * patch->columns + 62},
             {(-32768 - Z0) * 8 - patch->origin_z_q, (-32767 - Z0) * 8 - patch->origin_z_q},
         };
-        NativeCourseCornerOverlay overlay = {&words, overlay_limit, 1, 1};
+        NativeCourseCornerOverlay overlay = {&words, overlay_limit, 1, 1, NULL};
         native_course_terrain_step_eval(asset, &overlay, 62 * 8 + 4, 55 * 8 + 6, 62 * 8 + 4,
                                         55 * 8 + 6, 0x7FFF, &eval);
         CHECK(eval.edge_flag[NORTH] == 2 && eval.edge_height[NORTH] == 2 && eval.lip_bits == 2 &&
@@ -1334,7 +1341,7 @@ static void test_extreme_inputs(const NativeLevel *level)
             {(uint32_t)56 * patch->columns + 62, UINT32_MAX},
             {(0x8001 - Z0) * 8 - patch->origin_z_q, 0},
         };
-        NativeCourseCornerOverlay overlay = {&words, overlay_limit, 1, 1};
+        NativeCourseCornerOverlay overlay = {&words, overlay_limit, 1, 1, NULL};
         native_course_terrain_step_eval(asset, &overlay, 62 * 8 + 4, 55 * 8 + 6, 62 * 8 + 4,
                                         55 * 8 + 6, Z0 - 120, &eval);
         CHECK(eval.edge_flag[NORTH] == 4 && eval.lip_bits == 0 && eval.y_rule == 0,
@@ -1344,7 +1351,7 @@ static void test_extreme_inputs(const NativeLevel *level)
     /* Exactly +0x10000 raw is the same word, so the real course has no step there. */
     {
         RaiseOverlay raise = {asset, 61, 64, 56, 56, 0x10000, false};
-        NativeCourseCornerOverlay overlay = {&raise, overlay_raise, 1, 1};
+        NativeCourseCornerOverlay overlay = {&raise, overlay_raise, 1, 1, NULL};
         native_course_terrain_step_eval(asset, &overlay, 62 * 8 + 4, 55 * 8 + 6, 62 * 8 + 4,
                                         55 * 8 + 6, Z0 - 120, &eval);
         CHECK(eval.edge_flag[NORTH] == 0 && eval.edge_height[NORTH] == 0 && eval.lip_bits == 0 &&
@@ -1367,7 +1374,9 @@ static void test_extreme_inputs(const NativeLevel *level)
         for (int i = 0; i < 2; ++i) {
             LimitOverlay limit = {{(uint32_t)56 * patch->columns + 62, UINT32_MAX},
                                   {literal[i], 0}};
-            NativeCourseCornerOverlay overlay = {&limit, overlay_limit, 1, 1};
+            NativeCourseCornerOverlay overlay = {
+                &limit, overlay_limit, 1, 1, NULL,
+            };
             /* Worked in full, then reduced: both limits have a low word above this cell's. */
             int64_t full = Z0 + (int64_t)floor(((double)patch->origin_z_q + literal[i]) / 8.0);
             int16_t expected = (int16_t)((full & 0xFFFF) >= 0x8000 ? (full & 0xFFFF) - 0x10000
@@ -1399,7 +1408,9 @@ static void test_extreme_inputs(const NativeLevel *level)
         const NativeCoursePatch *patch = &asset->patches[0];
         int32_t base = -120 * 8 - patch->origin_z_q;
         int32_t literal[4] = {base, base, base + 0x8000 * 8, base + 0x10000 * 8};
-        NativeCourseCornerOverlay overlay = {literal, overlay_literal, 1, 1};
+        NativeCourseCornerOverlay overlay = {
+            literal, overlay_literal, 1, 1, NULL,
+        };
         NativeCourseVec3 position = {62.25f / 4.0f, 55.625f / 4.0f, -120.0f / 32.0f + radius};
         NativeCourseVec3 velocity = {0.0f, 0.0f, 0.0f};
         native_course_resolve_sphere_barriers_with_overlay(asset, &overlay, &position, &velocity,
@@ -1494,7 +1505,8 @@ static void test_extreme_inputs(const NativeLevel *level)
             {1.0e30, 1.0e31, 1.0e31, 1.0e31, false},
         };
         bool ok = true;
-        off.required_features &= ~NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS;
+        off.required_features &=
+            ~(uint32_t)NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS;
         for (size_t i = 0; i < sizeof(queries) / sizeof(queries[0]); ++i) {
             NativeCourseSupportQuery query = {
                 .x = (65 * 8 + 1.5) / 32.0, .y = (68 * 8 + 6.5) / 32.0,
