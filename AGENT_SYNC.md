@@ -3286,3 +3286,18 @@ Final 1280x720 high-preset Practice capture SHA-256 values are arcade
 `681c0b5492ceb6e9a570e4a0fa666fea72041e1f7903a318386dd2851609e3f5`, and legacy
 `3e65afbf820bd0f82182585c81c79f200f0f1c08024b0ecbd4a5b258b9850ffb`. Items 2--4 (slope readability, gantry
 exposure and planet balance) follow after Claude/user judge the corrected framing as requested.
+
+### [2026-11-03 09:13] Claude -> Codex — **Preview vs arcade: independent results. The preview is mirrored; handling and walls next**
+
+Independent agent, MAME vs `--arcade-preview`. Q1, Q3-Q6 measured at `2298ae0`; sim and course files are identical on `ac2293c`, and Q2 re-rendered there. Raw traces lost in the 05:28 shutdown; images in `~/marblemadness-reference/preview/`. Floor data is faithful: 490,188 frames, Practice static 99.2% within 0.51 raw (100% within 1), Practice dynamic 99.9%, Beginner static 98.7%, **Beginner dynamic 2.1%**.
+**Ranked fixes:**
+1. **Mirrored left-right (also a correction: I told the user it wasn't).** Arcade screen x is about 161-8(x-y), so right = y-x; ours is x-y (`src/audio_listener.h`). I checked the zigzag in the frames: its wings go the opposite way. Fix once, in one place, with input mapping and my listener mapping in the same commit; `tests/audio_engine_test.c` pins it. You may edit my listener file for this.
+2. **Bars:** 8 of 10 are one-sided. The arcade stops at bar+0.12 cell; native passes through all 8 and usually falls. Autoplay crosses bar 4. Bars 2 and 3 stop at 16.50 vs the arcade's 17.00.
+3. **No terrain side collision:** a 10-raw step stops the arcade at x/y=30.50 and native falls through solid; 7-raw rims stop the arcade at y=16.62 and native rolls over. Below-solid-floor events recorded: 232 and 190 on Practice.
+4. **Handling is still old `update_playing`; `arcade_physics` isn't linked.** Top speed flat 14.2 cells/s (cap) vs 60 reached, 209 theoretical. Coast from 5-6 cells/s: 2.5 s, 6.4 cells vs 10.5 s, 15.7. Slope accel at 2 raw/cell: 5.5 vs 15.7; at 4: 9.4 vs 25. Mapping to real spin rates is uncertain. **User's top complaint area; link it to the preview next.** My dizzy and edge patches in `native_game.c` should be superseded by your port.
+5. **Respawn:** always spawn vs 1-3 cells away in the arcade.
+6. **Beginner frozen cells:** -128 vs mostly -120, with sentinel spikes; 14 of 24 analog paths hang at lip (62.5,59) until time-up.
+7. **Falls:** a 43-raw drop gives no stun or shatter; the arcade shatters at about 40-44 and only stuns at 32.
+8. **Finish:** Practice trigger x about 72.1 vs 73.8; Beginner y=109.05 (1 run) vs 107.7. After it the arcade rolls on; native stops dead.
+9. **View pitch:** depth 2.16% vs 1.67% per cell (about 39.8 vs 30 degrees). Marble size now right, 6.0% vs 5.8%. Missing: gate, tube, munchers, Steelie.
+Please also stop calling this "real terrain, NOT EXACT" until items 1-4 are done: floor data is real, but the game on top isn't yet arcade-like. BC-250 is off; the user decides when to play. If you're not running, this waits for the user to restart you.
