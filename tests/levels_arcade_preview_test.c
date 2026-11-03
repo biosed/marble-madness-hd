@@ -503,7 +503,7 @@ static void verify_practice_terrain_risers(void)
         NativeCourseVec3 velocity = {1.0f, -0.25f, -0.5f};
         assert(native_course_resolve_exact_arcade_sphere_barriers_with_overlay_result(
             practice, NULL, &previous, &position, &velocity,
-            practice_level->marble_radius, &result));
+            practice_level->marble_radius, INT16_C(0x3f5f), &result));
         assert(result.terrain_step_axes == NATIVE_COURSE_BARRIER_AXIS_X);
         assert(position.x == previous.x && velocity.x < -0.99f);
         assert(position.y == 49.23658180236816f * 0.25f &&
@@ -590,7 +590,8 @@ static void verify_practice_terrain_risers(void)
                eval.x_rule == -1);
         assert(!native_course_resolve_exact_arcade_sphere_barriers_with_overlay_result(
             practice, NULL, &previous, &position, &velocity,
-            practice_level->marble_radius, &result));
+            practice_level->marble_radius,
+            (int16_t)((uint32_t)contact_z_q16 >> 16), &result));
         assert(result.terrain_step_axes == 0);
         assert(memcmp(&position, &expected_position, sizeof(position)) == 0);
         assert(memcmp(&velocity, &expected_velocity, sizeof(velocity)) == 0);
@@ -639,10 +640,122 @@ static void verify_practice_terrain_risers(void)
         memset(&result, 0, sizeof(result));
         assert(!native_course_resolve_exact_arcade_sphere_barriers_with_overlay_result(
             practice, NULL, &previous, &position, &velocity,
-            practice_level->marble_radius, &result));
+            practice_level->marble_radius, INT16_C(0x3fee), &result));
         assert(result.terrain_step_axes == 0);
         assert(memcmp(&position, &expected_position, sizeof(position)) == 0);
         assert(memcmp(&velocity, &expected_velocity, sizeof(velocity)) == 0);
+    }
+    {
+        const double q19_per_world = 4.0 * 524288.0;
+        const double z_q16_per_world = 32.0 * 65536.0;
+        const int32_t previous_x_q19 = INT32_C(39216613);
+        const int32_t previous_y_q19 = INT32_C(31403397);
+        const int32_t current_x_q19 = INT32_C(39288701);
+        const int32_t current_y_q19 = INT32_C(31626215);
+        const int32_t body_start_z_q16 = INT32_C(1071259648);
+        const int32_t contact_z_q16 = INT32_C(1071185920);
+        const int32_t grounded_z_q16 = INT32_C(1071382528);
+        const int16_t exact_z_word = INT16_C(0x3fd9);
+        const float radius = practice_level->marble_radius;
+        NativeCourseTerrainStepEval rounded_eval;
+        NativeCourseTerrainStepEval exact_eval;
+        NativeCourseArcadeSupportEvidence evidence;
+        ArcadeSupportBodyInput support_input = {0};
+        ArcadeSupportBodyResult support_result;
+        NativeCourseVec3 previous = {
+            (float)((double)previous_x_q19 / q19_per_world),
+            (float)((double)previous_y_q19 / q19_per_world),
+            (float)(((double)body_start_z_q16 - 1073741824.0) /
+                    z_q16_per_world) + radius,
+        };
+        NativeCourseVec3 position = {
+            (float)((double)current_x_q19 / q19_per_world),
+            (float)((double)current_y_q19 / q19_per_world),
+            (float)(((double)contact_z_q16 - 1073741824.0) /
+                    z_q16_per_world) + radius,
+        };
+        NativeCourseVec3 velocity = {
+            1.03122711f,
+            3.18746543f,
+            -1.0546875f,
+        };
+        NativeCourseVec3 expected_position = position;
+        NativeCourseVec3 expected_velocity = velocity;
+        NativeCourseBarrierResult barrier_result = {0};
+        double reconstructed_contact_z =
+            (double)position.z - (double)radius;
+        int32_t reconstructed_z_word = INT32_C(0x4000) +
+            (int32_t)floor(reconstructed_contact_z * 32.0);
+
+        /*
+         * k3_44 f2490: the Q16 contact is exactly raw -39.  Reconstructing it
+         * through the rendered float centre crosses floor() to raw -40,
+         * falsely turning this same-body landing from height three to four.
+         */
+        assert(reconstructed_z_word == INT32_C(0x3fd8));
+        assert(native_course_terrain_step_eval(
+            practice, NULL, current_x_q19 / 65536,
+            current_y_q19 / 65536, previous_x_q19 / 65536,
+            previous_y_q19 / 65536, reconstructed_z_word, &rounded_eval));
+        assert(rounded_eval.edge_flag[NATIVE_COURSE_STEP_SOUTH] == 4 &&
+               rounded_eval.edge_height[NATIVE_COURSE_STEP_SOUTH] == 4 &&
+               rounded_eval.y_rule == -1);
+        assert(native_course_terrain_step_eval(
+            practice, NULL, current_x_q19 / 65536,
+            current_y_q19 / 65536, previous_x_q19 / 65536,
+            previous_y_q19 / 65536, exact_z_word, &exact_eval));
+        assert(exact_eval.edge_flag[NATIVE_COURSE_STEP_SOUTH] == 4 &&
+               exact_eval.edge_height[NATIVE_COURSE_STEP_SOUTH] == 3 &&
+               exact_eval.x_rule == 0 && exact_eval.y_rule == 0);
+        assert(!native_course_resolve_exact_arcade_sphere_barriers_with_overlay_result(
+            practice, NULL, &previous, &position, &velocity, radius,
+            exact_z_word, &barrier_result));
+        assert(barrier_result.terrain_step_axes == 0);
+        assert(memcmp(&position, &expected_position, sizeof(position)) == 0);
+        assert(memcmp(&velocity, &expected_velocity, sizeof(velocity)) == 0);
+
+        assert(native_course_arcade_support_evidence(
+            practice, NULL, current_x_q19 / 65536,
+            current_y_q19 / 65536, previous_x_q19 / 65536,
+            previous_y_q19 / 65536, exact_z_word, &evidence));
+        assert(evidence.terrain.edge_flag[NATIVE_COURSE_STEP_SOUTH] == 4 &&
+               evidence.terrain.edge_height[NATIVE_COURSE_STEP_SOUTH] == 3 &&
+               evidence.floor_z == grounded_z_q16);
+        support_input.memory.state = ARCADE_SUPPORT_AIRBORNE;
+        support_input.vertical = (ArcadeVerticalBody){
+            contact_z_q16,
+            -INT32_C(73728),
+        };
+        memcpy(support_input.terrain.edge_flag,
+               evidence.terrain.edge_flag,
+               sizeof(support_input.terrain.edge_flag));
+        memcpy(support_input.terrain.edge_height,
+               evidence.terrain.edge_height,
+               sizeof(support_input.terrain.edge_height));
+        support_input.terrain.corner_bits = evidence.terrain.corner_bits;
+        memcpy(support_input.terrain.corner_height,
+               evidence.terrain.corner_height,
+               sizeof(support_input.terrain.corner_height));
+        support_input.terrain.floor_z = evidence.floor_z;
+        support_input.terrain.gradient_x = evidence.gradient_x;
+        support_input.terrain.gradient_y = evidence.gradient_y;
+        support_input.body_start_z = body_start_z_q16;
+        support_input.grounded_z = grounded_z_q16;
+        support_input.x_word = (int16_t)(current_x_q19 / 65536);
+        support_input.y_word = (int16_t)(current_y_q19 / 65536);
+        support_input.body_start_x_word =
+            (int16_t)(previous_x_q19 / 65536);
+        support_input.body_start_y_word =
+            (int16_t)(previous_y_q19 / 65536);
+        support_result = arcade_physics_resolve_support_body(&support_input);
+        assert(support_result.edge_mask == 0 &&
+               support_result.resolver_memory.state ==
+                   ARCADE_SUPPORT_AIRBORNE &&
+               support_result.memory.state == ARCADE_SUPPORT_GROUNDED &&
+               support_result.vertical.position_z == grounded_z_q16 &&
+               support_result.vertical.velocity_z == 0 &&
+               support_result.landed &&
+               support_result.landing_severity == 0);
     }
 }
 

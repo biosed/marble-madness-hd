@@ -2677,6 +2677,7 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                 native_course_resolve_exact_arcade_sphere_barriers_with_overlay_result(
                     game->level->course, overlay, &previous_position,
                     &position, &velocity, game->marble_radius,
+                    signed_high_word(game->arcade_vertical_body.position_z),
                     &barrier_result);
         } else if (game->level->arcade_physics_enabled) {
             hit_barrier =

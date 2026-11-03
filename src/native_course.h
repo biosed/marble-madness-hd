@@ -654,13 +654,15 @@ bool native_course_resolve_arcade_sphere_barriers_with_overlay_result(
  * Exact-support arcade response. The integer terrain-step rule is the sole
  * authority for visible-neighbour height changes; ordinary derived risers are
  * skipped, while raw-zero confinement remains because it has no floor word.
+ * exact_contact_z_word is the authoritative signed high word of the arcade
+ * contact-plane Q16 position; it is used only by the terrain-step evaluator.
  * If the asset cannot provide exact support evidence this behaves like the
  * ordinary arcade response.
  */
 bool native_course_resolve_exact_arcade_sphere_barriers_with_overlay_result(
     const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
     const NativeCourseVec3 *previous_position, NativeCourseVec3 *position,
-    NativeCourseVec3 *velocity, float radius,
+    NativeCourseVec3 *velocity, float radius, int16_t exact_contact_z_word,
     NativeCourseBarrierResult *result);
 
 #endif
