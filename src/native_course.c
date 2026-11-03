@@ -1870,7 +1870,7 @@ static void apply_terrain_step_lip(const NativeCourseAsset *asset,
 static uint8_t resolve_arcade_terrain_steps(
     const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
     const NativeCourseVec3 *previous_position, NativeCourseVec3 *position,
-    NativeCourseVec3 *velocity, float radius)
+    NativeCourseVec3 *velocity, float radius, bool terrain_step_authority)
 {
     const NativeCoursePatchExtension *extension = NULL;
     const NativeCoursePatch *patch;
@@ -1884,8 +1884,7 @@ static uint8_t resolve_arcade_terrain_steps(
     int32_t z_word;
     uint8_t stopped_axes = 0;
 
-    if ((asset->required_features &
-         NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS) == 0) {
+    if (!terrain_step_authority) {
         return 0;
     }
     patch = step_patch(asset, &extension);
@@ -2598,7 +2597,8 @@ static bool resolve_grid_barrier_kind(const NativeCourseAsset *asset,
                                       NativeCourseVec3 *velocity,
                                       float radius,
                                       uint16_t face_kind,
-                                      float restitution)
+                                      float restitution,
+                                      bool terrain_step_authority)
 {
     bool collided = false;
     for (size_t patch_index = 0; patch_index < asset->patch_count;
@@ -2675,6 +2675,17 @@ static bool resolve_grid_barrier_kind(const NativeCourseAsset *asset,
                             restitution > 0.0f,
                             &physical_zero_neighbor, &face);
                     }
+                    /*
+                     * Exact terrain-step evaluation is the sole authority for
+                     * visible-neighbour height changes.  A raw-zero neighbour
+                     * has no ROM floor word, so retain its separate physical
+                     * confinement face on the arcade response path.
+                     */
+                    if (exists && terrain_step_authority &&
+                        face_kind == NATIVE_COURSE_FACE_TERRAIN_RISER &&
+                        !physical_zero_neighbor) {
+                        continue;
+                    }
                     if (exists) {
                         bool hit;
                         if (face_kind == NATIVE_COURSE_FACE_TERRAIN_RISER &&
@@ -2707,9 +2718,10 @@ static bool resolve_sphere_barriers_response(
     const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
     const NativeCourseVec3 *previous_position, NativeCourseVec3 *position,
     NativeCourseVec3 *velocity, float radius, bool arcade_response,
-    NativeCourseBarrierResult *result)
+    bool exact_support_authority, NativeCourseBarrierResult *result)
 {
     uint8_t terrain_step_axes;
+    bool terrain_step_authority;
     bool collided = false;
     if (result != NULL) memset(result, 0, sizeof(*result));
     if (asset == NULL || position == NULL || velocity == NULL ||
@@ -2724,8 +2736,13 @@ static bool resolve_sphere_barriers_response(
         !isfinite(radius) || radius <= 0.0f) {
         return false;
     }
+    terrain_step_authority = native_course_arcade_support_available(asset) &&
+        ((asset->required_features &
+          NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS) != 0 ||
+         exact_support_authority);
     terrain_step_axes = resolve_arcade_terrain_steps(
-        asset, overlay, previous_position, position, velocity, radius);
+        asset, overlay, previous_position, position, velocity, radius,
+        terrain_step_authority);
     if (terrain_step_axes != 0) {
         collided = true;
         if (result != NULL) {
@@ -2741,19 +2758,22 @@ static bool resolve_sphere_barriers_response(
     for (int pass = 0; pass < 3; ++pass) {
         if (resolve_grid_barrier_kind(asset, overlay, previous_position,
                                       position, velocity, radius,
-                                      NATIVE_COURSE_FACE_UNDERSIDE, 0.0f)) {
+                                      NATIVE_COURSE_FACE_UNDERSIDE, 0.0f,
+                                      terrain_step_authority)) {
             collided = true;
         }
         if (resolve_grid_barrier_kind(asset, overlay, previous_position,
                                       position, velocity, radius,
                                       NATIVE_COURSE_FACE_WALL_COLUMN,
-                                      arcade_response ? 1.0f : 0.0f)) {
+                                      arcade_response ? 1.0f : 0.0f,
+                                      terrain_step_authority)) {
             collided = true;
         }
         if (resolve_grid_barrier_kind(asset, overlay, previous_position,
                                       position, velocity, radius,
                                       NATIVE_COURSE_FACE_TERRAIN_RISER,
-                                      arcade_response ? 1.0f : 0.0f)) {
+                                      arcade_response ? 1.0f : 0.0f,
+                                      terrain_step_authority)) {
             collided = true;
         }
     }
@@ -2771,7 +2791,7 @@ bool native_course_resolve_sphere_barriers_with_overlay(
     NativeCourseVec3 *position, NativeCourseVec3 *velocity, float radius)
 {
     return resolve_sphere_barriers_response(
-        asset, overlay, NULL, position, velocity, radius, false, NULL);
+        asset, overlay, NULL, position, velocity, radius, false, false, NULL);
 }
 
 bool native_course_resolve_sphere_barriers_with_overlay_result(
@@ -2780,7 +2800,8 @@ bool native_course_resolve_sphere_barriers_with_overlay_result(
     NativeCourseBarrierResult *result)
 {
     return resolve_sphere_barriers_response(
-        asset, overlay, NULL, position, velocity, radius, false, result);
+        asset, overlay, NULL, position, velocity, radius, false, false,
+        result);
 }
 
 bool native_course_resolve_arcade_sphere_barriers_with_overlay(
@@ -2790,7 +2811,7 @@ bool native_course_resolve_arcade_sphere_barriers_with_overlay(
 {
     return resolve_sphere_barriers_response(
         asset, overlay, previous_position, position, velocity, radius, true,
-        NULL);
+        false, NULL);
 }
 
 bool native_course_resolve_arcade_sphere_barriers_with_overlay_result(
@@ -2801,7 +2822,20 @@ bool native_course_resolve_arcade_sphere_barriers_with_overlay_result(
 {
     return resolve_sphere_barriers_response(
         asset, overlay, previous_position, position, velocity, radius, true,
-        result);
+        false, result);
+}
+
+bool native_course_resolve_exact_arcade_sphere_barriers_with_overlay_result(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    const NativeCourseVec3 *previous_position, NativeCourseVec3 *position,
+    NativeCourseVec3 *velocity, float radius,
+    NativeCourseBarrierResult *result)
+{
+    bool exact_support_authority =
+        native_course_arcade_support_available(asset);
+    return resolve_sphere_barriers_response(
+        asset, overlay, previous_position, position, velocity, radius, true,
+        exact_support_authority, result);
 }
 
 bool native_course_resolve_sphere_barriers(const NativeCourseAsset *asset,

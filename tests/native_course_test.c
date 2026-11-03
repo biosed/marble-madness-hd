@@ -1397,6 +1397,19 @@ static void test_terrain_riser_collision(void)
               "arcade terrain risers reflect normal speed and preserve tangent");
     }
     {
+        NativeCourseAsset malformed_steps = asset;
+        NativeCourseVec3 position = {0.35f, 0.125f, 0.155f};
+        NativeCourseVec3 velocity = {-1.0f, 0.25f, 0.0f};
+        malformed_steps.required_features |=
+            NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS;
+        CHECK(native_course_resolve_arcade_sphere_barriers_with_overlay(
+                  &malformed_steps, NULL, &position, &position, &velocity,
+                  0.155f) &&
+                  position.x > 0.4049f && near(velocity.x, 1.0, 0.0001) &&
+                  near(velocity.y, 0.25, 0.0001),
+              "an invalid exact-step contract retains ordinary riser confinement");
+    }
+    {
         NativeCourseVec3 legacy_position = {0.35f, 0.40f, 0.155f};
         NativeCourseVec3 legacy_velocity = {-1.0f, 0.25f, 0.0f};
         NativeCourseVec3 arcade_position = legacy_position;

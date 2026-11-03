@@ -489,6 +489,7 @@ static void verify_practice_terrain_risers(void)
     assert(riser_count == 74);
 
     {
+        NativeCourseBarrierResult result = {0};
         NativeCourseVec3 previous = {
             36.49001693725586f * 0.25f,
             49.42508888244629f * 0.25f,
@@ -500,9 +501,10 @@ static void verify_practice_terrain_risers(void)
             -160.5f / 32.0f + practice_level->marble_radius,
         };
         NativeCourseVec3 velocity = {1.0f, -0.25f, -0.5f};
-        assert(native_course_resolve_arcade_sphere_barriers_with_overlay(
+        assert(native_course_resolve_exact_arcade_sphere_barriers_with_overlay_result(
             practice, NULL, &previous, &position, &velocity,
-            practice_level->marble_radius));
+            practice_level->marble_radius, &result));
+        assert(result.terrain_step_axes == NATIVE_COURSE_BARRIER_AXIS_X);
         assert(position.x == previous.x && velocity.x < -0.99f);
         assert(position.y == 49.23658180236816f * 0.25f &&
                velocity.y < -0.24f);
@@ -553,6 +555,94 @@ static void verify_practice_terrain_risers(void)
         assert(position.z ==
                    -40.875f / 32.0f + practice_level->marble_radius &&
                velocity.z == -0.25f);
+    }
+    {
+        const double q19_per_world = 4.0 * 524288.0;
+        const double z_q16_per_world = 32.0 * 65536.0;
+        const int32_t previous_x_q19 = 25808511;
+        const int32_t previous_y_q19 = 29153623;
+        const int32_t current_x_q19 = 25569402;
+        const int32_t current_y_q19 = 29091279;
+        const int32_t contact_z_q16 = 1071923200;
+        NativeCourseTerrainStepEval eval;
+        NativeCourseVec3 previous = {
+            (float)((double)previous_x_q19 / q19_per_world),
+            (float)((double)previous_y_q19 / q19_per_world),
+            (float)(((double)contact_z_q16 - 1073741824.0) /
+                    z_q16_per_world) + practice_level->marble_radius,
+        };
+        NativeCourseVec3 position = {
+            (float)((double)current_x_q19 / q19_per_world),
+            (float)((double)current_y_q19 / q19_per_world),
+            previous.z,
+        };
+        NativeCourseVec3 velocity = {-3.42049575f, -0.891838014f, 0.0f};
+        NativeCourseVec3 expected_position = position;
+        NativeCourseVec3 expected_velocity = velocity;
+        NativeCourseBarrierResult result = {0};
+
+        assert(native_course_terrain_step_eval(
+            practice, NULL, current_x_q19 / 65536,
+            current_y_q19 / 65536, previous_x_q19 / 65536,
+            previous_y_q19 / 65536, contact_z_q16 / 65536, &eval));
+        assert(eval.edge_flag[NATIVE_COURSE_STEP_EAST] == 1 &&
+               eval.edge_height[NATIVE_COURSE_STEP_EAST] == 6 &&
+               eval.x_rule == -1);
+        assert(!native_course_resolve_exact_arcade_sphere_barriers_with_overlay_result(
+            practice, NULL, &previous, &position, &velocity,
+            practice_level->marble_radius, &result));
+        assert(result.terrain_step_axes == 0);
+        assert(memcmp(&position, &expected_position, sizeof(position)) == 0);
+        assert(memcmp(&velocity, &expected_velocity, sizeof(velocity)) == 0);
+    }
+    {
+        const double q19_per_world = 4.0 * 524288.0;
+        NativeCourseTerrainStepEval eval;
+        NativeCourseVec3 previous = {
+            (float)(12747111.0 / q19_per_world),
+            (float)(15330030.0 / q19_per_world),
+            -18.0f / 32.0f + practice_level->marble_radius,
+        };
+        NativeCourseVec3 position = {
+            (float)(12782272.0 / q19_per_world),
+            (float)(15361218.0 / q19_per_world),
+            previous.z,
+        };
+        NativeCourseVec3 velocity = {
+            0.50298214f,
+            0.446147889f,
+            0.0f,
+        };
+        NativeCourseVec3 expected_position = position;
+        NativeCourseVec3 expected_velocity = velocity;
+        NativeCourseVec3 ordinary_position = position;
+        NativeCourseVec3 ordinary_velocity = velocity;
+        NativeCourseBarrierResult result = {0};
+
+        assert(native_course_terrain_step_eval(
+            practice, NULL, 195, 234, 194, 233, 0x3fee, &eval));
+        assert(eval.edge_flag[NATIVE_COURSE_STEP_EAST] == 1 &&
+               eval.edge_height[NATIVE_COURSE_STEP_EAST] == 3 &&
+               eval.x_rule == 0 && eval.y_rule == 0);
+        assert(native_course_resolve_arcade_sphere_barriers_with_overlay_result(
+            practice, NULL, &previous, &ordinary_position,
+            &ordinary_velocity, practice_level->marble_radius, &result));
+        assert(result.terrain_step_axes == 0);
+        /* Captured false wall: cell 2954, West face side 3/subindices 6 and 7. */
+        assert(ordinary_position.x ==
+                   25.0f * 0.25f - practice_level->marble_radius &&
+               ordinary_position.y == expected_position.y &&
+               ordinary_position.z == expected_position.z &&
+               ordinary_velocity.x == -expected_velocity.x &&
+               ordinary_velocity.y == expected_velocity.y &&
+               ordinary_velocity.z == expected_velocity.z);
+        memset(&result, 0, sizeof(result));
+        assert(!native_course_resolve_exact_arcade_sphere_barriers_with_overlay_result(
+            practice, NULL, &previous, &position, &velocity,
+            practice_level->marble_radius, &result));
+        assert(result.terrain_step_axes == 0);
+        assert(memcmp(&position, &expected_position, sizeof(position)) == 0);
+        assert(memcmp(&velocity, &expected_velocity, sizeof(velocity)) == 0);
     }
 }
 
