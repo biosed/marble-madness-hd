@@ -1871,6 +1871,514 @@ static void test_arcade_terrain_step_corner_words(void)
           "so this cell's own corner is, over a signed-low diagonal");
 }
 
+/* Nine flat cells with their floor at word 0x4000; tests raise them in raw. */
+enum { STEP_Z0 = 0x4000 };
+
+typedef struct StepFixture {
+    NativeCourseType types[2];
+    NativeCoursePatch patch;
+    int32_t corners[36];
+    uint8_t render_masks[9];
+    NativeCourseCell cells[9];
+    NativeCoursePatchExtension patch_extension;
+    NativeCourseExtension extension;
+    NativeCourseAsset asset;
+} StepFixture;
+
+static void step_fixture_init(StepFixture *f)
+{
+    memset(f, 0, sizeof(*f));
+    f->types[1] = (NativeCourseType){
+        1, 0, 0, 0,
+        NATIVE_COURSE_TYPE_RENDER_TOP | NATIVE_COURSE_TYPE_TOP_COLLISION,
+    };
+    f->patch = (NativeCoursePatch){
+        .id = 92, .columns = 3, .rows = 3, .cell_size_q = 64,
+        .flags = NATIVE_COURSE_PATCH_CELL_CORNERS_I32,
+        .corner_height_count = 36, .cell_count = 9,
+    };
+    for (int i = 0; i < 9; ++i) {
+        f->render_masks[i] = 3;
+        f->cells[i] = (NativeCourseCell){
+            .region_id = 1, .type_id = 1, .triangle_mask = 3,
+        };
+    }
+    f->patch_extension = (NativeCoursePatchExtension){
+        .zero_sentinel_delta_q = -131072,
+        .flags = NATIVE_COURSE_PATCH_EXT_ZERO_SENTINEL,
+    };
+    f->extension = (NativeCourseExtension){
+        .byte_size = sizeof(f->extension),
+        .cell_corner_deltas_q32 = f->corners,
+        .cell_corner_delta_q32_count = 36,
+        .render_triangle_masks = f->render_masks,
+        .render_triangle_mask_count = 9,
+        .patch_extensions = &f->patch_extension,
+        .patch_extension_count = 1,
+    };
+    f->asset = (NativeCourseAsset){
+        .required_features = NATIVE_COURSE_FEATURE_CELL_CORNERS_I32 |
+                             NATIVE_COURSE_FEATURE_RENDER_MASKS |
+                             NATIVE_COURSE_FEATURE_ZERO_SENTINEL |
+                             NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS,
+        .types = f->types, .type_count = 2,
+        .patches = &f->patch, .patch_count = 1,
+        .cells = f->cells, .cell_count = 9,
+        .extension = &f->extension,
+    };
+}
+
+/* Corners in course order P00,P10,P01,P11. */
+static void step_corner(StepFixture *f, int a, int b, int corner, int raw)
+{
+    f->corners[(b * 3 + a) * 4 + corner] = raw * 8;
+}
+
+static void step_cell(StepFixture *f, int a, int b, int p00, int p10, int p01,
+                      int p11)
+{
+    step_corner(f, a, b, 0, p00);
+    step_corner(f, a, b, 1, p10);
+    step_corner(f, a, b, 2, p01);
+    step_corner(f, a, b, 3, p11);
+}
+
+/* The middle cell (1,1): eighths within it, its arrival delta, Z over the floor. */
+static NativeCourseTerrainStepEval step_at(const StepFixture *f, int fa, int fb,
+                                           int d5, int d6, int z_raw)
+{
+    NativeCourseTerrainStepEval eval;
+    memset(&eval, 0, sizeof(eval));
+    native_course_terrain_step_eval(&f->asset, NULL, 8 + fa, 8 + fb,
+                                    (1 + d5) * 8 + 4, (1 + d6) * 8 + 4,
+                                    STEP_Z0 + z_raw, &eval);
+    return eval;
+}
+
+static bool step_rules(const NativeCourseTerrainStepEval *eval, int x, int y)
+{
+    return eval->x_rule == x && eval->y_rule == y;
+}
+
+static void test_arcade_terrain_step_corner_rules(void)
+{
+    static const struct {
+        const char *name;
+        int a, b, corner;
+        uint8_t bit;
+        int index, fa, fb, x, y, no_d5, no_d6;
+    } diagonal[4] = {
+        {"north-west", 0, 2, 1, 0x01, 0, 3, 5, 1, -1, -1, 1},
+        {"north-east", 2, 2, 0, 0x02, 1, 5, 5, -1, -1, 1, 1},
+        {"south-east", 2, 0, 2, 0x04, 2, 5, 3, -1, 1, 1, -1},
+        {"south-west", 0, 0, 3, 0x08, 3, 3, 3, 1, 1, -1, -1},
+    };
+    static const struct {
+        const char *name;
+        int corner;
+        uint8_t bit;
+        int index, x, y;
+    } own[4] = {
+        {"north-west", 2, 0x10, 0, -1, 1},
+        {"north-east", 3, 0x20, 1, 1, 1},
+        {"south-east", 1, 0x40, 2, 1, -1},
+        {"south-west", 0, 0x80, 3, -1, -1},
+    };
+    StepFixture f;
+    NativeCourseTerrainStepEval e;
+
+    puts("arcade terrain step corner rules");
+    for (int i = 0; i < 4; ++i) {
+        const int x = diagonal[i].x;
+        const int y = diagonal[i].y;
+        const int fa = diagonal[i].fa;
+        const int fb = diagonal[i].fb;
+        step_fixture_init(&f);
+        step_corner(&f, diagonal[i].a, diagonal[i].b, diagonal[i].corner, 8);
+        e = step_at(&f, fa, fb, 0, 0, 0);
+        CHECK(e.corner_bits == diagonal[i].bit &&
+                  e.corner_height[diagonal[i].index] == 8 &&
+                  step_rules(&e, x, y),
+              "a %s diagonal corner stops both axes", diagonal[i].name);
+        e = step_at(&f, fa, fb, 0, 0, 4);
+        CHECK(step_rules(&e, x, y), "%s diagonal: h=4 stops", diagonal[i].name);
+        e = step_at(&f, fa, fb, 0, 0, 5);
+        CHECK(step_rules(&e, 0, 0), "%s diagonal: h=3 does not", diagonal[i].name);
+        e = step_at(&f, 4, fb, 0, 0, 0);
+        CHECK(step_rules(&e, 0, 0), "%s diagonal: eighth 4 in X is free", diagonal[i].name);
+        e = step_at(&f, fa, 4, 0, 0, 0);
+        CHECK(step_rules(&e, 0, 0), "%s diagonal: eighth 4 in Y is free", diagonal[i].name);
+        e = step_at(&f, 7 - fa, fb, 0, 0, 0);
+        CHECK(step_rules(&e, 0, 0), "%s diagonal: the far half in X is free", diagonal[i].name);
+        e = step_at(&f, fa, 7 - fb, 0, 0, 0);
+        CHECK(step_rules(&e, 0, 0), "%s diagonal: the far half in Y is free", diagonal[i].name);
+        e = step_at(&f, fa, fb, diagonal[i].no_d5, 0, 0);
+        CHECK(step_rules(&e, 0, 0), "%s diagonal: excluded arriving in X", diagonal[i].name);
+        e = step_at(&f, fa, fb, 0, diagonal[i].no_d6, 0);
+        CHECK(step_rules(&e, 0, 0), "%s diagonal: excluded arriving in Y", diagonal[i].name);
+        e = step_at(&f, fa, fb, -diagonal[i].no_d5, 0, 0);
+        CHECK(step_rules(&e, x, y), "%s diagonal: not excluded the other way in X",
+              diagonal[i].name);
+        e = step_at(&f, fa, fb, 0, -diagonal[i].no_d6, 0);
+        CHECK(step_rules(&e, x, y), "%s diagonal: not excluded the other way in Y",
+              diagonal[i].name);
+    }
+    for (int i = 0; i < 4; ++i) {
+        bool diagonal_entry = true;
+        step_fixture_init(&f);
+        step_corner(&f, 1, 1, own[i].corner, 8);
+        for (int d5 = -1; d5 <= 1; d5 += 2) {
+            for (int d6 = -1; d6 <= 1; d6 += 2) {
+                e = step_at(&f, 4, 4, d5, d6, 0);
+                diagonal_entry = diagonal_entry && e.corner_bits == own[i].bit &&
+                                 e.corner_height[own[i].index] == 8 &&
+                                 step_rules(&e, own[i].x, own[i].y);
+            }
+        }
+        CHECK(diagonal_entry, "this cell's %s corner stops a diagonal entry", own[i].name);
+        e = step_at(&f, 4, 4, 0, 1, 0);
+        CHECK(e.x_rule == 0, "own %s corner: no X stop without an X entry", own[i].name);
+        e = step_at(&f, 4, 4, 0, -1, 0);
+        CHECK(e.x_rule == 0, "own %s corner: nor from the other Y side", own[i].name);
+        e = step_at(&f, 4, 4, 1, 0, 0);
+        CHECK(e.y_rule == 0, "own %s corner: no Y stop without a Y entry", own[i].name);
+        e = step_at(&f, 4, 4, -1, 0, 0);
+        CHECK(e.y_rule == 0, "own %s corner: nor from the other X side", own[i].name);
+        e = step_at(&f, 4, 4, 1, 1, 4);
+        CHECK(step_rules(&e, own[i].x, own[i].y), "own %s corner: h=4 stops", own[i].name);
+        e = step_at(&f, 4, 4, 1, 1, 5);
+        CHECK(step_rules(&e, 0, 0), "own %s corner: h=3 does not", own[i].name);
+    }
+
+    /* Later rules override earlier ones, in the ROM's order. */
+    step_fixture_init(&f);
+    step_corner(&f, 1, 1, 1, 8);
+    step_corner(&f, 2, 2, 0, 8);
+    e = step_at(&f, 5, 5, -1, -1, 0);
+    CHECK(e.corner_bits == (0x40 | 0x02) && step_rules(&e, -1, -1),
+          "the north-east rule overrides the one before it");
+    step_fixture_init(&f);
+    step_corner(&f, 1, 1, 0, 8);
+    step_corner(&f, 2, 0, 2, 8);
+    e = step_at(&f, 5, 3, -1, 1, 0);
+    CHECK(e.corner_bits == (0x80 | 0x04) && step_rules(&e, -1, 1),
+          "the south-east rule overrides the one before it");
+    step_fixture_init(&f);
+    step_corner(&f, 1, 1, 2, 8);
+    step_corner(&f, 0, 0, 3, 8);
+    e = step_at(&f, 3, 3, 1, 1, 0);
+    CHECK(e.corner_bits == (0x10 | 0x08) && step_rules(&e, 1, 1),
+          "the south-west rule overrides the one before it");
+    step_fixture_init(&f);
+    step_corner(&f, 1, 1, 0, 8);
+    step_corner(&f, 0, 1, 3, 16);
+    e = step_at(&f, 2, 6, 1, 1, 0);
+    CHECK(e.edge_flag[NATIVE_COURSE_STEP_WEST] == 1 &&
+              e.edge_height[NATIVE_COURSE_STEP_WEST] == 12 &&
+              step_rules(&e, -1, -1),
+          "a corner rule overrides the cardinal rule before it");
+}
+
+static void test_arcade_terrain_step_lip_rules(void)
+{
+    static const struct {
+        const char *name;
+        int a, b, side;
+        uint8_t bit;
+        int inside_fa, inside_fb, outside_fa, outside_fb;
+        int table_a[4], table_b[4], table_entry[4];
+        int table_count;
+    } sides[4] = {
+        {"West", 0, 1, NATIVE_COURSE_STEP_WEST, 1, 1, 2, 4, 2,
+         {0, 1, 2, 3}, {2, 2, 2, 2}, {0, 0, 1, 2}, 4},
+        {"North", 1, 2, NATIVE_COURSE_STEP_NORTH, 2, 2, 6, 2, 4,
+         {2, 2, 2, 0}, {7, 6, 5, 0}, {0, 0, 1, 0}, 3},
+        {"East", 2, 1, NATIVE_COURSE_STEP_EAST, 4, 6, 2, 4, 2,
+         {7, 6, 5, 0}, {2, 2, 2, 0}, {0, 0, 1, 0}, 3},
+        {"South", 1, 0, NATIVE_COURSE_STEP_SOUTH, 8, 2, 1, 2, 4,
+         {2, 2, 2, 2}, {0, 1, 2, 3}, {0, 0, 1, 2}, 4},
+    };
+    StepFixture f;
+    NativeCourseTerrainStepEval e;
+
+    puts("arcade terrain step lip rules");
+    for (int i = 0; i < 4; ++i) {
+        const int fa = sides[i].inside_fa;
+        const int fb = sides[i].inside_fb;
+        step_fixture_init(&f);
+        step_cell(&f, sides[i].a, sides[i].b, 16, 16, 16, 16);
+        e = step_at(&f, fa, fb, 0, 0, 17);
+        CHECK(e.lip_bits == 0, "%s lip: not at h=-1", sides[i].name);
+        e = step_at(&f, fa, fb, 0, 0, 16);
+        CHECK(e.lip_bits == sides[i].bit && e.lip_z_word == STEP_Z0 + 16,
+              "%s lip: h=0 holds at the edge", sides[i].name);
+        e = step_at(&f, fa, fb, 0, 0, 13);
+        CHECK(e.lip_bits == sides[i].bit && e.lip_z_word == STEP_Z0 + 16,
+              "%s lip: h=3 holds at the edge", sides[i].name);
+        e = step_at(&f, fa, fb, 0, 0, 12);
+        CHECK(e.lip_bits == 0, "%s lip: not at h=4", sides[i].name);
+        e = step_at(&f, sides[i].outside_fa, sides[i].outside_fb, 0, 0, 13);
+        CHECK(e.lip_bits == 0, "%s lip: not at eighth 4", sides[i].name);
+        for (int t = 0; t < sides[i].table_count; ++t) {
+            e = step_at(&f, sides[i].table_a[t], sides[i].table_b[t], 0, 0, 13);
+            CHECK(e.lip_z_word == STEP_Z0 + 16 - sides[i].table_entry[t],
+                  "%s lip: %d eighths in holds %d below the edge", sides[i].name, t,
+                  sides[i].table_entry[t]);
+        }
+        step_fixture_init(&f);
+        step_cell(&f, sides[i].a, sides[i].b, -16, -16, -16, -16);
+        e = step_at(&f, fa, fb, 0, 0, -2);
+        CHECK(e.edge_flag[sides[i].side] == 4 &&
+                  e.edge_height[sides[i].side] == 2 && e.lip_bits == 0,
+              "%s lip: not when this cell is the higher one", sides[i].name);
+        /* The same over a sloped neighbour, which is flag 3: one shared corner moves. */
+        step_corner(&f, sides[i].a, sides[i].b,
+                    sides[i].side == NATIVE_COURSE_STEP_WEST    ? 1
+                    : sides[i].side == NATIVE_COURSE_STEP_SOUTH ? 2
+                                                                : 0,
+                    -8);
+        e = step_at(&f, fa, fb, 0, 0, -2);
+        CHECK(e.edge_flag[sides[i].side] == 3 && e.lip_bits == 0,
+              "%s lip: nor over a sloped lower neighbour", sides[i].name);
+    }
+
+    /* Two bits: the lowest table entry sets the hold, and the first side wins a tie. */
+    step_fixture_init(&f);
+    step_cell(&f, 0, 1, 3, 3, 3, 3);
+    step_cell(&f, 1, 0, 2, 2, 2, 2);
+    e = step_at(&f, 3, 1, 0, 0, 0);
+    CHECK(e.lip_bits == (1 | 8) && e.lip_z_word == STEP_Z0 + 2,
+          "the South lip's lower table entry sets the hold over the West's");
+    step_fixture_init(&f);
+    step_cell(&f, 0, 1, 2, 2, 2, 2);
+    step_cell(&f, 1, 0, 3, 3, 3, 3);
+    e = step_at(&f, 0, 3, 0, 0, 0);
+    CHECK(e.lip_bits == (1 | 8) && e.lip_z_word == STEP_Z0 + 2,
+          "the West lip's lower table entry sets the hold over the South's");
+    step_fixture_init(&f);
+    step_cell(&f, 0, 1, 1, 1, 1, 1);
+    step_cell(&f, 1, 0, 3, 3, 3, 3);
+    e = step_at(&f, 0, 0, 0, 0, 0);
+    CHECK(e.lip_bits == (1 | 8) && e.lip_z_word == STEP_Z0 + 1,
+          "West wins a table tie with South");
+    step_fixture_init(&f);
+    step_cell(&f, 1, 2, 1, 1, 1, 1);
+    step_cell(&f, 2, 1, 3, 3, 3, 3);
+    e = step_at(&f, 7, 7, 0, 0, 0);
+    CHECK(e.lip_bits == (2 | 4) && e.lip_z_word == STEP_Z0 + 1,
+          "North wins a table tie with East");
+}
+
+static NativeCourseCornerOverlayResult step_overlay_everywhere(
+    const void *context, uint32_t patch_id, uint32_t cell_index, uint8_t corner,
+    int32_t *delta_q)
+{
+    (void)context;
+    (void)patch_id;
+    (void)cell_index;
+    (void)corner;
+    *delta_q = 0;
+    return NATIVE_COURSE_CORNER_VALUE;
+}
+
+static void test_arcade_terrain_step_off_grid(void)
+{
+    StepFixture f;
+    NativeCourseTerrainStepEval e;
+
+    puts("arcade terrain step grid limits");
+    step_fixture_init(&f);
+    /* (0,2) is what an unchecked cell index past the right column would read. */
+    step_cell(&f, 0, 2, 8, 8, 8, 8);
+    CHECK(native_course_terrain_step_eval(&f.asset, NULL, 3 * 8 + 4, 8 + 4,
+                                          3 * 8 + 4, 8 + 4, 0, &e) &&
+              e.edge_flag[NATIVE_COURSE_STEP_WEST] == 2 &&
+              e.edge_flag[NATIVE_COURSE_STEP_NORTH] == 0 &&
+              e.edge_flag[NATIVE_COURSE_STEP_SOUTH] == 0 &&
+              e.edge_flag[NATIVE_COURSE_STEP_EAST] == 0,
+          "past the right column there is no floor and no wrapped row");
+    step_fixture_init(&f);
+    /* (2,0) is what an unchecked negative column in row 1 would read. */
+    step_cell(&f, 2, 0, 8, 8, 8, 8);
+    CHECK(native_course_terrain_step_eval(&f.asset, NULL, -4, 8 + 4, -4, 8 + 4,
+                                          0, &e) &&
+              e.edge_flag[NATIVE_COURSE_STEP_EAST] == 2 &&
+              e.edge_flag[NATIVE_COURSE_STEP_NORTH] == 0 &&
+              e.edge_flag[NATIVE_COURSE_STEP_SOUTH] == 0 &&
+              e.edge_flag[NATIVE_COURSE_STEP_WEST] == 0,
+          "before the left column there is no floor either");
+    step_fixture_init(&f);
+    CHECK(native_course_terrain_step_eval(&f.asset, NULL, 8 + 4, -4, 8 + 4, -4,
+                                          0, &e) &&
+              e.edge_flag[NATIVE_COURSE_STEP_NORTH] == 2 &&
+              e.edge_flag[NATIVE_COURSE_STEP_SOUTH] == 0,
+          "below the first row");
+    CHECK(native_course_terrain_step_eval(&f.asset, NULL, 8 + 4, 3 * 8 + 4, 8 + 4,
+                                          3 * 8 + 4, 0, &e) &&
+              e.edge_flag[NATIVE_COURSE_STEP_SOUTH] == 2 &&
+              e.edge_flag[NATIVE_COURSE_STEP_NORTH] == 0,
+          "past the last row");
+    {
+        /* An overlay answers for any index, so only the grid check keeps it off. */
+        NativeCourseCornerOverlay overlay = {NULL, step_overlay_everywhere, 1, 1};
+        CHECK(native_course_terrain_step_eval(&f.asset, &overlay, 8 + 4, -4, 8 + 4,
+                                              -4, 0, &e) &&
+                  e.edge_flag[NATIVE_COURSE_STEP_NORTH] == 2,
+              "below the first row an overlay is not consulted");
+        CHECK(native_course_terrain_step_eval(&f.asset, &overlay, -4, 8 + 4, -4,
+                                              8 + 4, 0, &e) &&
+                  e.edge_flag[NATIVE_COURSE_STEP_EAST] == 2,
+              "nor before the left column");
+    }
+}
+
+/* World position at the middle of an eighth in the middle cell. */
+static float step_world(double eighths)
+{
+    return (float)((8.0 + eighths) / 32.0);
+}
+
+static bool step_barrier_stops(const StepFixture *f, double fa, double fb,
+                               float vx, float vy, double contact_raw,
+                               double slope, bool *restored)
+{
+    const float radius = 0.155f;
+    float x = step_world(fa);
+    float y = step_world(fb);
+    NativeCourseVec3 position = {
+        x, y, (float)(contact_raw / 32.0 + radius * slope),
+    };
+    NativeCourseVec3 velocity = {vx, vy, 0.0f};
+    bool hit = native_course_resolve_sphere_barriers(&f->asset, &position,
+                                                     &velocity, radius);
+    if (restored != NULL) {
+        *restored = hit &&
+                    position.x == (velocity.x != vx ? x - vx / 120.0f : x) &&
+                    position.y == (velocity.y != vy ? y - vy / 120.0f : y) &&
+                    (velocity.x == vx || velocity.x == -vx) &&
+                    (velocity.y == vy || velocity.y == -vy);
+    }
+    return hit;
+}
+
+static void test_arcade_terrain_step_response(void)
+{
+    static const struct {
+        const char *name;
+        int a, b;
+        double fa, fb;
+        float into_x, into_y;
+    } sides[4] = {
+        {"West", 0, 1, 1.5, 2.5, -1.0f, 0.0f},
+        {"North", 1, 2, 2.5, 6.5, 0.0f, 1.0f},
+        {"East", 2, 1, 6.5, 2.5, 1.0f, 0.0f},
+        {"South", 1, 0, 2.5, 1.5, 0.0f, -1.0f},
+    };
+    StepFixture f;
+    bool restored;
+
+    puts("arcade terrain step response");
+    for (int i = 0; i < 4; ++i) {
+        const float into_x = sides[i].into_x;
+        const float into_y = sides[i].into_y;
+        const float tangent_x = into_y != 0.0f ? 0.25f : 0.0f;
+        const float tangent_y = into_x != 0.0f ? 0.25f : 0.0f;
+        step_fixture_init(&f);
+        step_cell(&f, sides[i].a, sides[i].b, 16, 16, 16, 16);
+        CHECK(step_barrier_stops(&f, sides[i].fa, sides[i].fb, into_x + tangent_x,
+                                 into_y + tangent_y, 0.0, 1.0, &restored) &&
+                  restored,
+              "%s step: moving in restores that axis and reverses only it", sides[i].name);
+        CHECK(!step_barrier_stops(&f, sides[i].fa, sides[i].fb, -into_x + tangent_x,
+                                  -into_y + tangent_y, 0.0, 1.0, NULL),
+              "%s step: moving away is free", sides[i].name);
+        CHECK(!step_barrier_stops(&f, sides[i].fa, sides[i].fb, tangent_x, tangent_y,
+                                  0.0, 1.0, NULL),
+              "%s step: moving along it is free", sides[i].name);
+    }
+
+    /* How the native Z becomes a word: snapped to the floor when close to it. */
+    step_fixture_init(&f);
+    step_cell(&f, 0, 1, 3, 3, 3, 3);
+    CHECK(!step_barrier_stops(&f, 1.5, 2.5, -0.1f, 0.0f, -0.95, 1.0, NULL),
+          "just within a raw below the floor snaps up, so h=3 misses");
+    CHECK(step_barrier_stops(&f, 1.5, 2.5, -0.1f, 0.0f, -1.05, 1.0, NULL),
+          "just beyond it does not snap, so h=5 stops");
+    step_fixture_init(&f);
+    step_cell(&f, 0, 1, 4, 4, 4, 4);
+    CHECK(step_barrier_stops(&f, 1.5, 2.5, -0.1f, 0.0f, 0.95, 1.0, NULL),
+          "just within a raw above the floor keeps the floor word, so h=4 stops");
+    CHECK(!step_barrier_stops(&f, 1.5, 2.5, -0.1f, 0.0f, 1.05, 1.0, NULL),
+          "just beyond it reads its own word, so h=3 misses");
+
+    /*
+     * A saddle cell, so the triangle matters: at (1,5) the floor is +8 raw on the
+     * triangle fb>=fa, and -8 on the other. The contact sits lower by the radius
+     * over the slope: sqrt(1+(16^2+16^2)/64) = 3.
+     */
+    step_fixture_init(&f);
+    step_cell(&f, 1, 1, 0, 16, 16, 0);
+    step_cell(&f, 0, 1, 12, 12, 12, 12);
+    CHECK(step_barrier_stops(&f, 1.5, 5.5, -0.1f, 0.0f, 7.5, 3.0, NULL),
+          "a saddle's floor word comes from the right triangle and slope: h=4 stops");
+    step_cell(&f, 0, 1, 11, 11, 11, 11);
+    CHECK(!step_barrier_stops(&f, 1.5, 5.5, -0.1f, 0.0f, 7.5, 3.0, NULL),
+          "and h=3 misses");
+
+    /* The word snapped to is the earlier position's, the arcade's Z lag. */
+    step_fixture_init(&f);
+    step_cell(&f, 1, 1, 0, 16, 0, 16);
+    step_cell(&f, 0, 1, 9, 9, 9, 9);
+    CHECK(!step_barrier_stops(&f, 2.95, 2.5, -0.375f, 0.0f, 5.2, sqrt(5.0), NULL),
+          "Z snaps to the floor at the previous eighth: h=3 misses");
+    step_cell(&f, 0, 1, 10, 10, 10, 10);
+    CHECK(step_barrier_stops(&f, 2.95, 2.5, -0.375f, 0.0f, 5.2, sqrt(5.0), NULL),
+          "and h=4 stops");
+
+    /* Slopes of -0x8000 on both axes make a slope square of 2^31 in an int. */
+    step_fixture_init(&f);
+    f.corners[(4) * 4 + 0] = 0;
+    f.corners[(4) * 4 + 1] = 0;
+    f.corners[(4) * 4 + 2] = 0x8000 * 8;
+    f.corners[(4) * 4 + 3] = 0x10000 * 8;
+    CHECK(step_barrier_stops(&f, 2.5, 5.5, 0.0f, 0.25f, -28672.0 + 0.5,
+                             sqrt(1.0 + 2147483648.0 / 64.0), NULL),
+          "both slopes at -0x8000 still snap to the floor word, and the rule fires");
+}
+
+static void test_arcade_terrain_step_support(void)
+{
+    static const struct {
+        int top, fa;
+        double probe, expect;
+        const char *name;
+    } cases[] = {
+        {2, 1, 0.0, 2.0, "a 2-raw edge lifts the floor to it"},
+        {3, 1, -1.2, 3.0, "a probe 1.2 raw under the floor still snaps, h=3 lifts"},
+        {3, 1, -1.3, 0.0, "1.3 raw under does not snap, h=5 does not lift"},
+        {4, 1, 1.2, 0.0, "1.2 raw over still snaps, h=4 does not lift"},
+        {4, 1, 1.3, 4.0, "1.3 raw over reads its own word, h=3 lifts"},
+        {1, 3, 0.0, 0.0, "a hold below the floor does not lower it"},
+    };
+    StepFixture f;
+
+    puts("arcade terrain step support lift");
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        NativeCourseSupportQuery query = {
+            .x = step_world(cases[i].fa + 0.5), .y = step_world(2.5),
+            .probe_z = cases[i].probe / 32.0,
+            .max_above = 0.5, .max_below = 2.0, .preferred_skin = 0.5,
+            .preferred = native_course_invalid_face_ref(),
+        };
+        NativeCourseTopSample top;
+        step_fixture_init(&f);
+        step_cell(&f, 0, 1, cases[i].top, cases[i].top, cases[i].top, cases[i].top);
+        CHECK(native_course_find_support(&f.asset, &query, &top) &&
+                  near(top.height * 32.0, cases[i].expect, 0.000001),
+              "%s (%.3f)", cases[i].name, top.height * 32.0);
+    }
+}
+
 static void test_arcade_terrain_step_contract(void)
 {
     NativeCourseType types[2] = {
@@ -1981,6 +2489,11 @@ int main(void)
     test_terrain_riser_collision();
     test_arcade_terrain_step_contract();
     test_arcade_terrain_step_corner_words();
+    test_arcade_terrain_step_corner_rules();
+    test_arcade_terrain_step_lip_rules();
+    test_arcade_terrain_step_off_grid();
+    test_arcade_terrain_step_response();
+    test_arcade_terrain_step_support();
     test_raw_zero_terrain_side();
     test_malformed_data();
     if (failures != 0) {

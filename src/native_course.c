@@ -1415,8 +1415,8 @@ static void step_cell_corners(
         }
         /*
          * Q/8 of a 33-bit sum fits int32, even for an extreme overlay value.
-         * The 68010 compares only the low word, so reduce before any test; a
-         * low word of 0 is then no floor, as it is in the ROM.
+         * The 68010 compares only the low word, so reduce before any test. A
+         * low word of 0 is then the same number as the no-floor sentinel.
          */
         corners[corner] = step_s16((int32_t)(
             STEP_Z_ORIGIN_WORD +
@@ -1746,7 +1746,9 @@ static void apply_terrain_step_lip(const NativeCourseAsset *asset,
     /*
      * The arrival exclusion needs only the previous cell. The caller's
      * preferred face is where the marble last stood, so it supplies that cell.
-     * With no such face, the marble is taken to be in the same cell.
+     * With no such face, the marble is taken to be in the same cell. A face
+     * more than one cell away was left behind by a flight, not by the last
+     * tick, and a cell beyond the 16-bit word range cannot be an arrival cell.
      */
     previous_x_word = x_word;
     previous_y_word = y_word;
@@ -1756,8 +1758,11 @@ static void apply_terrain_step_lip(const NativeCourseAsset *asset,
         query->preferred.cell_index / patch->columns < patch->rows) {
         uint32_t column = query->preferred.cell_index % patch->columns;
         uint32_t row = query->preferred.cell_index / patch->columns;
-        /* A cell beyond the 16-bit word range cannot be an arrival cell. */
-        if (column <= STEP_MAX_CELL && row <= STEP_MAX_CELL) {
+        int32_t a = step_asr(x_word, STEP_WORDS_PER_CELL_LOG2);
+        int32_t b = step_asr(y_word, STEP_WORDS_PER_CELL_LOG2);
+        if (column <= STEP_MAX_CELL && row <= STEP_MAX_CELL &&
+            (int32_t)column - a >= -1 && (int32_t)column - a <= 1 &&
+            (int32_t)row - b >= -1 && (int32_t)row - b <= 1) {
             previous_x_word = (int32_t)(column << STEP_WORDS_PER_CELL_LOG2);
             previous_y_word = (int32_t)(row << STEP_WORDS_PER_CELL_LOG2);
         }

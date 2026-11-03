@@ -115,8 +115,24 @@ Known limits, each deliberate:
 - The lip's arrival exclusion takes the previous cell from the support query's
   preferred face, which is where the marble last stood: one 1/120 s tick back
   on the ground. The arcade's is one 30 Hz body back, so the native exclusion
-  needs about four times the speed to reach the half cell in one step. Matching
-  the arcade's window would need `native_game.c` to pass the body start.
+  needs about four times the speed to reach the half cell in one step. In the
+  air the game keeps that face until the next contact, unlike the ROM's
+  (`0x12202`), so a landing beside the last contact can skip one tick of lift. A
+  face more than one cell away is ignored. Matching the arcade would need
+  `native_game.c` to pass the body start.
+- The lift is stateless. The ROM's lip state machine (`0x163A0..0x16650`,
+  `0x163F6`, `0x12450`), with its remembered cell, sink and fall rules, is not
+  ported: the marble is held only while the support query still finds a lip. A
+  held marble's Z can therefore snap back to the floor word. At word (523,549),
+  Z -136.375, moving west, the ROM has `h=3` and passes, while native has `h=4`
+  and reflects. Likewise, native opens the x=65 ramp tip only at eighths 6 and
+  7, while a live marble carried along the tip at held Z crossed at y=68.47.
+- The player-confinement band (`0x122E0..0x12326`,
+  `4 <= y_word - x_word + 0x88 <= 0x11C`) is not ported, so no restore or slide
+  happens at its limit, and a marble can leave the band and fall.
+- Mixed-zero cells are not snapped to a floor word in the native Z, where the ROM
+  computes the floor numerically; the replay covers the evaluator only, since it
+  feeds in ROM Z, and it does not exercise the native Z conversion.
 - Side faces are not rendered by this rule, so low-side wedges remain visible.
 
 ## Practice/Beginner dynamic owners

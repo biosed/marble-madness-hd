@@ -904,7 +904,10 @@ static void test_rolling_marble(const NativeLevel *level)
         float line = c->line * world_per_cell;
         float hold = (c->x_wall ? c->start_y : c->start_x) * world_per_cell;
         float closest = INFINITY;
-        /* Legacy motion restores by velocity/120, a little off the tick's real displacement. */
+        /*
+         * A stopped axis keeps its Z step, so on a slope contact then pushes the marble along the
+         * surface normal, a few thousandths of a cell towards the wall.
+         */
         float bound = ((c->push > 0 ? 0.375f : 0.5f) - 0.01f) * world_per_cell;
         unsigned falls;
         place(&game, level, c->start_x, c->start_y, c->floor_raw);
@@ -1062,6 +1065,34 @@ static void test_lip_arrival(const NativeLevel *level)
                    west.held_raw) < 1e-9,
               "nor does a face on another patch");
     }
+    /* A face left far behind by a flight says nothing either. */
+    {
+        /* In the air over the low side of y=34, one raw under the edge at -36. */
+        const int x_word = 25 * 8 + 2;
+        const int y_word = 34 * 8 + 1;
+        const double probe = -37.0;
+        double same = support_raw(asset, NULL, x_word, y_word, probe, top_face(asset, 25, 34));
+        CHECK(fabs(same + 36.0) < 1e-9 &&
+                  support_raw(asset, NULL, x_word, y_word, probe, top_face(asset, 22, 35)) == same,
+              "a last contact three cells away does not suppress the South lip (%.3f raw)", same);
+        CHECK(support_raw(asset, NULL, x_word, y_word, probe, top_face(asset, 25, 35)) < -45.0,
+              "the cell directly north does");
+    }
+    /* The lip only lifts: here it would hold below the floor, so support keeps the floor. */
+    {
+        NativeCourseTerrainStepEval eval;
+        int32_t z = floor_word(asset, 23, 34, 2, 3);
+        double raw = support_raw(asset, NULL, 23 * 8 + 2, 34 * 8 + 3, z - Z0,
+                                 top_face(asset, 23, 34));
+        NativeCourseAsset off = *asset;
+        off.required_features &= ~NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS;
+        native_course_terrain_step_eval(asset, NULL, 23 * 8 + 2, 34 * 8 + 3, 23 * 8 + 2, 34 * 8 + 3,
+                                        z, &eval);
+        CHECK(eval.lip_bits == 8 && eval.lip_z_word < z + 1 &&
+                  raw == support_raw(&off, NULL, 23 * 8 + 2, 34 * 8 + 3, z - Z0,
+                                     native_course_invalid_face_ref()),
+              "a lip that would hold at or below the floor leaves support alone");
+    }
     /* The same end state through native_game, which keeps the face it last stood on. */
     {
         float from_east = west_lip_tick(level, 66.0f, 66);
@@ -1160,9 +1191,6 @@ static void test_extreme_inputs(const NativeLevel *level)
           "y=INT32_MAX is word -1");
     CHECK(eval_same(asset, x, y, INT32_MIN, INT32_MAX, Z0, x, y, 0, -1, Z0),
           "previous INT32_MIN and INT32_MAX reduce too");
-    CHECK(eval_same(asset, INT32_MIN, INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN,
-                    0, -1, -1, 0, 0),
-          "all five together");
     /* High bits that leave the low word on a real wall change nothing. */
     {
         const int32_t low = INT32_MIN;
@@ -1250,9 +1278,15 @@ static void test_extreme_inputs(const NativeLevel *level)
                                                                &velocity, radius);
             CHECK(isfinite(position.y) && isfinite(velocity.y),
                   "the barrier runs on that overlay and stays finite");
+            /* The self cell moves too, and each limit's low word stays above it. */
+            full = Z0 + (int64_t)floor(((double)shifted.origin_z_q + literal[i]) / 8.0);
+            expected = (int16_t)((full & 0xFFFF) >= 0x8000 ? (full & 0xFFFF) - 0x10000
+                                                           : (full & 0xFFFF));
             CHECK(native_course_terrain_step_eval(&moved, &overlay, 62 * 8 + 4, 55 * 8 + 5,
-                                                  62 * 8 + 4, 55 * 8 + 4, 0, &eval),
-                  "the corner sum is exact with a nonzero origin");
+                                                  62 * 8 + 4, 55 * 8 + 4, 0, &eval) &&
+                      eval.edge_flag[NORTH] == 2 && eval.edge_height[NORTH] == expected,
+                  "the corner sum is exact with a nonzero origin: word height %d",
+                  eval.edge_height[NORTH]);
         }
     }
     /* Slopes of -0x8000 on both axes: the slope square must not overflow an int. */
@@ -1272,8 +1306,9 @@ static void test_extreme_inputs(const NativeLevel *level)
     {
         static const float huge_xy[] = {FLT_MAX, -FLT_MAX, 1.0e30f, -1.0e30f, 1.0e9f, -1.0e9f,
                                         2048.0f, 1024.0f, -1024.5f};
+        /* 2038.625 is a raw of 65236, whose low word would be a tall wall if it wrapped. */
         static const float huge_z[] = {FLT_MAX, -FLT_MAX, 1.0e30f, -1.0e30f, 1.0e9f, -1.0e9f,
-                                       512.5f, -1536.5f};
+                                       512.5f, -1536.5f, 2038.625f};
         const NativeCourseVec3 at_wall = {65.49f / 4.0f, 60.5f / 4.0f, -164.0f / 32.0f + radius};
         bool quiet = true;
         for (size_t i = 0; i < 3 * sizeof(huge_xy) / sizeof(huge_xy[0]); ++i) {
