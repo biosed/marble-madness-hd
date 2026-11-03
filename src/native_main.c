@@ -2,7 +2,6 @@
 #include "hd_gpu.h"
 #include "levels.h"
 #include "levels_arcade_preview.h"
-#include "arcade_input_sdl.h"
 #include "native_game.h"
 
 #include <SDL3/SDL.h>
@@ -518,6 +517,25 @@ static int run_benchmark(const Options *options)
     return ok ? 0 : 1;
 }
 
+static void update_key(uint32_t *input, SDL_Keycode key, bool down, bool *running)
+{
+    uint32_t bit = 0;
+    switch (key) {
+    case SDLK_ESCAPE:
+        if (down) *running = false;
+        return;
+    case SDLK_UP: case SDLK_W: bit = INPUT_UP; break;
+    case SDLK_DOWN: case SDLK_S: bit = INPUT_DOWN; break;
+    case SDLK_LEFT: case SDLK_A: bit = INPUT_LEFT; break;
+    case SDLK_RIGHT: case SDLK_D: bit = INPUT_RIGHT; break;
+    case SDLK_RETURN: case SDLK_SPACE: bit = INPUT_START; break;
+    case SDLK_R: bit = INPUT_RESTART; break;
+    default: return;
+    }
+    if (down) *input |= bit;
+    else *input &= ~bit;
+}
+
 static int level_index_for_key(SDL_Keycode key)
 {
     switch (key) {
@@ -529,6 +547,17 @@ static int level_index_for_key(SDL_Keycode key)
     case SDLK_6: return 5;
     default: return -1;
     }
+}
+
+static float gamepad_axis(Sint16 value)
+{
+    const float dead_zone = 0.16f;
+    float normalized = value >= 0 ? (float)value / 32767.0f
+                                  : (float)value / 32768.0f;
+    float magnitude = fabsf(normalized);
+    if (magnitude <= dead_zone) return 0;
+    magnitude = (magnitude - dead_zone) / (1.0f - dead_zone);
+    return normalized < 0 ? -magnitude : magnitude;
 }
 
 static SDL_Gamepad *open_first_gamepad(void)
@@ -546,15 +575,77 @@ static SDL_Gamepad *open_first_gamepad(void)
     return gamepad;
 }
 
-static NativeControls legacy_controls(uint32_t keyboard, float pad_x,
-                                      float pad_y, float mouse_x,
-                                      float mouse_y, uint32_t actions)
+static int16_t trackball_count(float value)
 {
-    float screen_x = mouse_x + pad_x +
-                     arcade_key_axis(keyboard, INPUT_RIGHT, INPUT_LEFT);
-    float screen_y = mouse_y + pad_y +
-                     arcade_key_axis(keyboard, INPUT_DOWN, INPUT_UP);
-    return native_controls_from_screen(screen_x, screen_y, actions);
+    long rounded = lroundf(value);
+    if (rounded < INT16_MIN) return INT16_MIN;
+    if (rounded > INT16_MAX) return INT16_MAX;
+    return (int16_t)rounded;
+}
+
+static NativeControls interactive_controls(uint32_t keyboard,
+                                           SDL_Gamepad *gamepad,
+                                           float mouse_x, float mouse_y,
+                                           float raw_mouse_x,
+                                           float raw_mouse_y,
+                                           bool arcade_physics,
+                                           int16_t *trackball_x,
+                                           int16_t *trackball_y)
+{
+    float screen_x = arcade_physics ? 0.0f : mouse_x;
+    float screen_y = arcade_physics ? 0.0f : mouse_y;
+    uint32_t actions = keyboard & (INPUT_START | INPUT_RESTART);
+    NativeControls controls;
+    *trackball_x = 0;
+    *trackball_y = 0;
+
+    if ((keyboard & INPUT_UP) != 0) {
+        screen_y -= 1.0f;
+    }
+    if ((keyboard & INPUT_DOWN) != 0) {
+        screen_y += 1.0f;
+    }
+    if ((keyboard & INPUT_LEFT) != 0) {
+        screen_x -= 1.0f;
+    }
+    if ((keyboard & INPUT_RIGHT) != 0) {
+        screen_x += 1.0f;
+    }
+
+    if (gamepad != NULL) {
+        screen_x += gamepad_axis(
+            SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX));
+        screen_y += gamepad_axis(
+            SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY));
+        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_LEFT)) {
+            screen_x -= 1;
+        }
+        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) {
+            screen_x += 1;
+        }
+        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_UP)) {
+            screen_y -= 1;
+        }
+        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_DOWN)) {
+            screen_y += 1;
+        }
+        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_START) ||
+            SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH)) {
+            actions |= INPUT_START;
+        }
+        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_BACK)) {
+            actions |= INPUT_RESTART;
+        }
+    }
+
+    controls = native_controls_from_screen(screen_x, screen_y, actions);
+    if (arcade_physics) {
+        float world_x = marble_world_x(raw_mouse_x, raw_mouse_y);
+        float world_y = marble_world_y(raw_mouse_x, raw_mouse_y);
+        *trackball_x = trackball_count(world_x);
+        *trackball_y = trackball_count(-world_y);
+    }
+    return controls;
 }
 
 static void rumble_for_events(SDL_Gamepad *gamepad, const NativeGame *game)
@@ -631,9 +722,13 @@ static int run_interactive(const Options *options)
     SDL_Gamepad *gamepad = NULL;
     NativeAudio *audio = NULL;
     NativeGame game;
-    NativeInputEvents input = {0, 0, 0, true};
+    bool running = true;
+    uint32_t input = 0;
     size_t selected_level_index = options->level_index;
-    ArcadeInteractiveInput arcade_input;
+    float mouse_x = 0;
+    float mouse_y = 0;
+    float raw_mouse_x = 0;
+    float raw_mouse_y = 0;
     uint64_t previous_time;
     double accumulator = 0;
     int result = 1;
@@ -665,33 +760,52 @@ static int run_interactive(const Options *options)
         fprintf(stderr, "audio disabled: %s\n", SDL_GetError());
     }
     native_game_init(&game, selected_level(options));
-    arcade_interactive_init(&arcade_input);
     previous_time = SDL_GetTicksNS();
 
-    while (input.running) {
+    while (running) {
         SDL_Event event;
         uint64_t now;
         double elapsed;
         while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_EVENT_KEY_DOWN) {
+            if (event.type == SDL_EVENT_QUIT) {
+                running = false;
+            } else if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
                 int selected = level_index_for_key(event.key.key);
-                if (!arcade_preview_selected(options) && selected >= 0 &&
+                if (!arcade_preview_selected(options) &&
+                    event.type == SDL_EVENT_KEY_DOWN && selected >= 0 &&
                     (size_t)selected < native_level_count() &&
                     game.mode != GAME_PLAYING) {
                     selected_level_index = (size_t)selected;
                     native_game_init(
                         &game, native_level_by_index(selected_level_index));
-                    input.keyboard = 0;
+                    input = 0;
                 }
-            }
-            if (native_input_handle_event(&input, &arcade_input, &game, &event)) {
-                continue;
-            }
-            if (native_input_handle_gamepad_connection(&gamepad, &arcade_input,
-                                                       &event)) {
-                continue;
-            }
-            if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+                update_key(&input, event.key.key, event.type == SDL_EVENT_KEY_DOWN, &running);
+            } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
+                if (game.level->arcade_physics_enabled) {
+                    raw_mouse_x += event.motion.xrel;
+                    raw_mouse_y += event.motion.yrel;
+                } else {
+                    mouse_x = fmaxf(-1.0f, fminf(1.0f,
+                        mouse_x + event.motion.xrel * 0.025f));
+                    mouse_y = fmaxf(-1.0f, fminf(1.0f,
+                        mouse_y + event.motion.yrel * 0.025f));
+                }
+            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                       event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                uint32_t bit = event.button.button == SDL_BUTTON_LEFT
+                                   ? INPUT_START :
+                               event.button.button == SDL_BUTTON_RIGHT
+                                   ? INPUT_RESTART : 0;
+                if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) input |= bit;
+                else input &= ~bit;
+            } else if (event.type == SDL_EVENT_GAMEPAD_ADDED && gamepad == NULL) {
+                gamepad = SDL_OpenGamepad(event.gdevice.which);
+            } else if (event.type == SDL_EVENT_GAMEPAD_REMOVED && gamepad != NULL &&
+                       event.gdevice.which == SDL_GetGamepadID(gamepad)) {
+                SDL_CloseGamepad(gamepad);
+                gamepad = NULL;
+            } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
                        !arcade_preview_selected(options) &&
                        gamepad != NULL && game.mode != GAME_PLAYING &&
                        event.gbutton.which == SDL_GetGamepadID(gamepad)) {
@@ -714,22 +828,18 @@ static int run_interactive(const Options *options)
         previous_time = now;
         if (elapsed > 0.1) elapsed = 0.1;
         accumulator += elapsed;
-        arcade_input_reconcile_mouse(window, &game, &arcade_input);
         while (accumulator >= 1.0 / 120.0) {
-            float pad_x = 0;
-            float pad_y = 0;
-            uint32_t actions = input.keyboard & (INPUT_START | INPUT_RESTART);
-            NativeControls controls;
-            native_gamepad_screen_axes(gamepad, &pad_x, &pad_y, &actions);
-            if (game.level->arcade_physics_enabled) {
-                controls = arcade_interactive_tick(&arcade_input, &game,
-                                                   input.keyboard, pad_x, pad_y,
-                                                   actions);
-            } else {
-                controls = legacy_controls(input.keyboard, pad_x, pad_y,
-                                           input.legacy_mouse_x,
-                                           input.legacy_mouse_y, actions);
-            }
+            int16_t trackball_x;
+            int16_t trackball_y;
+            NativeControls controls = interactive_controls(
+                input, gamepad, mouse_x, mouse_y,
+                raw_mouse_x, raw_mouse_y,
+                game.level->arcade_physics_enabled,
+                &trackball_x, &trackball_y);
+            raw_mouse_x = 0;
+            raw_mouse_y = 0;
+            native_game_add_trackball_counts(
+                &game, trackball_x, trackball_y);
             bool advance_pressed =
                 (controls.actions & INPUT_START) != 0 &&
                 (game.previous_input & INPUT_START) == 0;
@@ -743,8 +853,8 @@ static int run_interactive(const Options *options)
             native_game_update_controls(&game, 1.0f / 120.0f, controls);
             rumble_for_events(gamepad, &game);
             native_audio_update(audio, &game);
-            input.legacy_mouse_x *= expf(-8.0f / 120.0f);
-            input.legacy_mouse_y *= expf(-8.0f / 120.0f);
+            mouse_x *= expf(-8.0f / 120.0f);
+            mouse_y *= expf(-8.0f / 120.0f);
             accumulator -= 1.0 / 120.0;
         }
         {

@@ -70,20 +70,6 @@ ARCADE_PREVIEW_LEVEL_TEST_OBJECTS := $(BUILD)/levels_arcade_preview_test.o \
 	$(ARCADE_DYNAMIC_OBJECT) $(BUILD)/native_game.o \
 	$(BUILD)/native_course_dynamic.o $(BUILD)/arcade_physics.o \
 	$(BUILD)/native_course.o
-ARCADE_INPUT_WINDUP_TEST_OBJECTS := $(BUILD)/arcade_input_windup_test.o \
-	$(BUILD)/levels_arcade_preview.o \
-	$(BUILD)/native_course_arcade_preview_practice.o \
-	$(BUILD)/native_course_arcade_preview_beginner.o \
-	$(ARCADE_DYNAMIC_OBJECT) $(BUILD)/native_game.o \
-	$(BUILD)/native_course_dynamic.o $(BUILD)/arcade_physics.o \
-	$(BUILD)/native_course.o
-ARCADE_INPUT_SDL_TEST_OBJECTS := $(BUILD)/arcade_input_sdl_test.o \
-	$(BUILD)/levels_arcade_preview.o \
-	$(BUILD)/native_course_arcade_preview_practice.o \
-	$(BUILD)/native_course_arcade_preview_beginner.o \
-	$(ARCADE_DYNAMIC_OBJECT) $(BUILD)/native_game.o \
-	$(BUILD)/native_course_dynamic.o $(BUILD)/arcade_physics.o \
-	$(BUILD)/native_course.o
 BEGINNER_STEP_RULE_TEST_OBJECTS := $(BUILD)/beginner_step_rule_test.o \
 	$(BUILD)/levels_arcade_preview.o \
 	$(BUILD)/native_course_arcade_preview_practice.o \
@@ -200,8 +186,7 @@ $(ARCADE_DYNAMIC_C) $(ARCADE_DYNAMIC_H) &: \
 		--out-dir $(ARCADE_PREVIEW_GENERATED_DIR)
 
 $(BUILD)/native_main.o: src/native_main.c src/levels_arcade_preview.h \
-		src/native_game.h src/native_course_dynamic.h src/screen_basis.h \
-		src/arcade_input_windup.h src/arcade_input_sdl.h | $(BUILD)
+		src/native_game.h src/native_course_dynamic.h src/screen_basis.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/levels_arcade_preview.o: src/levels_arcade_preview.c \
@@ -255,17 +240,6 @@ $(BUILD)/native_arcade_runtime_test.o: tests/native_arcade_runtime_test.c \
 		src/levels_arcade_preview.h $(ARCADE_DYNAMIC_H) | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/arcade_input_sdl_test.o: tests/arcade_input_sdl_test.c \
-		src/arcade_input_sdl.h src/arcade_input_windup.h src/levels_arcade_preview.h \
-		src/native_game.h src/native_course.h src/native_course_dynamic.h \
-		src/screen_basis.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
-
-$(BUILD)/arcade_input_windup_test.o: tests/arcade_input_windup_test.c \
-		src/arcade_input_windup.h src/levels_arcade_preview.h src/native_game.h \
-		src/native_course.h src/native_course_dynamic.h src/screen_basis.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
-
 $(BUILD)/levels_arcade_preview_test.o: tests/levels_arcade_preview_test.c \
 		src/levels_arcade_preview.h src/native_game.h src/native_course.h \
 		src/native_course_dynamic.h src/native_arcade_runtime.h \
@@ -315,12 +289,6 @@ $(BUILD)/native-arcade-runtime-test: $(NATIVE_ARCADE_RUNTIME_TEST_OBJECTS)
 $(BUILD)/levels-arcade-preview-test: $(ARCADE_PREVIEW_LEVEL_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
-$(BUILD)/arcade-input-sdl-test: $(ARCADE_INPUT_SDL_TEST_OBJECTS)
-	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
-
-$(BUILD)/arcade-input-windup-test: $(ARCADE_INPUT_WINDUP_TEST_OBJECTS)
-	$(CC) $(LDFLAGS) $^ -lm -o $@
-
 $(BUILD)/beginner-step-rule-test: $(BEGINNER_STEP_RULE_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
@@ -330,7 +298,6 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	$(BUILD)/native-arcade-stream-test $(BUILD)/native-arcade-actors-test \
 	$(BUILD)/native-arcade-runtime-test $(BUILD)/native-arcade-respawn-test \
 	$(BUILD)/levels-arcade-preview-test $(BUILD)/beginner-step-rule-test \
-	$(BUILD)/arcade-input-windup-test $(BUILD)/arcade-input-sdl-test \
 	arcade-preview-assets
 	PYTHONDONTWRITEBYTECODE=1 python3 tools/compile_courses.py \
 		$(COURSE_FIXTURE_JSON) --out-dir $(COURSE_GENERATED_DIR) --check
@@ -367,8 +334,6 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/native-arcade-respawn-test
 	./$(BUILD)/levels-arcade-preview-test
 	./$(BUILD)/beginner-step-rule-test
-	./$(BUILD)/arcade-input-windup-test
-	./$(BUILD)/arcade-input-sdl-test
 
 dist: CFLAGS := $(filter-out -Werror,$(CFLAGS))
 dist: dist-core
