@@ -293,6 +293,7 @@ static void test_identity_and_validation(void)
     NativeArcadePresentationSnapshot padded_a;
     NativeArcadePresentationSnapshot padded_b;
     NativeArcadePresentationSnapshot invalid;
+    size_t slot;
 
     CHECK(fixture(&actors, players, &timers), "identity fixture");
     CHECK(native_arcade_actors_stream(&actors, -1, 0, NULL),
@@ -367,6 +368,20 @@ static void test_identity_and_validation(void)
           "validation ignores object padding");
 
     invalid = snapshot;
+    invalid.generation = 1;
+    reseal(&invalid);
+    CHECK(!native_arcade_presentation_snapshot_valid(&invalid),
+          "nonzero publication generation rejects all-zero live spawn identities");
+    invalid = snapshot;
+    for (slot = 0; slot < NATIVE_ARCADE_PRESENTATION_ENTITY_COUNT; ++slot) {
+        if (invalid.entities[slot].present != 0) {
+            invalid.entities[slot].render_identity.spawn_generation = slot + 1;
+        }
+    }
+    reseal(&invalid);
+    CHECK(!native_arcade_presentation_snapshot_valid(&invalid),
+          "zero candidate generation rejects publication spawn identities");
+    invalid = snapshot;
     invalid.entities[PLAYER_0].render_identity.spawn_generation = 1;
     reseal(&invalid);
     CHECK(!native_arcade_presentation_snapshot_valid(&invalid),
@@ -387,6 +402,21 @@ static void test_identity_and_validation(void)
     reseal(&invalid);
     CHECK(!native_arcade_presentation_snapshot_valid(&invalid),
           "bad Steelie source rejected");
+    invalid = snapshot;
+    invalid.entities[PLAYER_0].active = 4;
+    reseal(&invalid);
+    CHECK(!native_arcade_presentation_snapshot_valid(&invalid),
+          "unknown caller-owned player active value rejected");
+    invalid = snapshot;
+    invalid.entities[PLAYER_0].support = 3;
+    reseal(&invalid);
+    CHECK(!native_arcade_presentation_snapshot_valid(&invalid),
+          "unknown caller-owned player support value rejected");
+    invalid = snapshot;
+    invalid.entities[PLAYER_0].state = UINT8_MAX;
+    reseal(&invalid);
+    CHECK(native_arcade_presentation_snapshot_valid(&invalid),
+          "raw caller-owned player state byte deliberately remains open");
     invalid = snapshot;
     invalid.entities[SLINKY_3].frame_box.width ^= 1;
     reseal(&invalid);
@@ -437,6 +467,14 @@ static void test_capture_failures_are_atomic(void)
     CHECK_CAPTURE_FAIL(capture(players, 1, &actors, &timers, &output),
                        "wrong player index");
     players[0].index = 0;
+    players[0].active = 4;
+    CHECK_CAPTURE_FAIL(capture(players, 1, &actors, &timers, &output),
+                       "unknown player active value");
+    players[0].active = NATIVE_ARCADE_BODY_LIVE;
+    players[0].support = 3;
+    CHECK_CAPTURE_FAIL(capture(players, 1, &actors, &timers, &output),
+                       "unknown player support value");
+    players[0].support = NATIVE_ARCADE_SUPPORT_GROUNDED;
     actors.slinkies[0].path = UINT8_C(0xff);
     CHECK_CAPTURE_FAIL(capture(players, 1, &actors, &timers, &output),
                        "invalid actor pool");

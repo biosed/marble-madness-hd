@@ -25,6 +25,13 @@ This is why the state-3 tube hold disappears, but the state number alone is
 not a valid presentation predicate. `$59` is not actor-pool state, so the
 capture caller must supply one timer per player and Steelie.
 
+Caller-owned player `active` is bounded to the exact known body values 0..3,
+and `support` to grounded/edge/airborne 0..2. The raw player state byte remains
+open deliberately: the public actor API validates caller-owned players only by
+slot index, its header does not enumerate the complete state machine, and the
+draw evidence itself requires otherwise unnamed states 9 and 10 plus state 11.
+Restricting that byte to the currently named constants would reject exact data.
+
 Slinky state 5 keeps the Slinky visible through its swallow animation. The
 captured player enters state 7 and is explicitly not drawn until the actor
 finishes the transaction and requests respawn. Steelie state 2 remains present

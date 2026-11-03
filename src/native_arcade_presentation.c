@@ -287,6 +287,8 @@ static bool body_entity_valid(
     }
     if (kind == NATIVE_ARCADE_PRESENTATION_PLAYER) {
         return entity->source == entity->render_identity.slot &&
+               entity->active <= NATIVE_ARCADE_BODY_STATE_3 &&
+               entity->support <= NATIVE_ARCADE_SUPPORT_AIRBORNE &&
                entity->shatter_tick == 0 &&
                entity->shatter_frame == 0;
     }
@@ -337,22 +339,19 @@ static bool slinky_entity_valid(
 static bool snapshot_spawn_generations_valid(
     const NativeArcadePresentationSnapshot *snapshot)
 {
-    bool candidate = true;
-    bool publication = true;
     size_t slot;
 
     for (slot = 0; slot < NATIVE_ARCADE_PRESENTATION_ENTITY_COUNT; ++slot) {
         const NativeArcadePresentationEntity *entity =
             &snapshot->entities[slot];
-        candidate = candidate &&
-                    entity->render_identity.spawn_generation == 0;
-        publication =
-            publication &&
-            (entity->present != 0
-                 ? entity->render_identity.spawn_generation != 0
-                 : entity->render_identity.spawn_generation == 0);
+        if (snapshot->generation == 0) {
+            if (entity->render_identity.spawn_generation != 0) return false;
+        } else if ((entity->present != 0) !=
+                   (entity->render_identity.spawn_generation != 0)) {
+            return false;
+        }
     }
-    return candidate || publication;
+    return true;
 }
 
 bool native_arcade_presentation_snapshot_valid(
