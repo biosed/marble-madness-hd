@@ -177,6 +177,19 @@ static bool sidecar_targets_asset(const NativeCourseDynamicSidecar *sidecar,
     return true;
 }
 
+bool native_course_dynamic_sidecar_targets_course(
+    const NativeCourseDynamicSidecar *sidecar,
+    const NativeCourseAsset *asset)
+{
+    return native_course_dynamic_validate_sidecar(sidecar) &&
+           native_course_validate(asset, NULL) &&
+           asset->content_hash == sidecar->asset_content_hash &&
+           asset->course_id == sidecar->course_id &&
+           asset->version_major == sidecar->asset_version_major &&
+           asset->version_minor == sidecar->asset_version_minor &&
+           sidecar_targets_asset(sidecar, asset);
+}
+
 static bool queue_state(NativeCourseDynamicRuntime *runtime,
                         size_t owner_index, uint16_t state_index)
 {
@@ -555,22 +568,22 @@ bool native_course_dynamic_tick_120hz(NativeCourseDynamicRuntime *runtime)
 }
 
 static NativeCourseCornerOverlayResult overlay_lookup(
-    const NativeCourseDynamicRuntime *runtime, const uint16_t *words,
+    const NativeCourseDynamicSidecar *sidecar, const uint16_t *words,
     uint32_t patch_id, uint32_t cell_index, uint8_t corner_index,
     int32_t *delta_q)
 {
     size_t i;
-    if (runtime == NULL || runtime->sidecar == NULL || delta_q == NULL) {
+    if (sidecar == NULL || words == NULL || delta_q == NULL) {
         return NATIVE_COURSE_CORNER_UNBOUND;
     }
-    for (i = 0; i < runtime->sidecar->binding_count; ++i) {
+    for (i = 0; i < sidecar->binding_count; ++i) {
         const NativeCourseDynamicCornerBinding *binding =
-            &runtime->sidecar->bindings[i];
+            &sidecar->bindings[i];
         if (binding->patch_id != patch_id || binding->cell_index != cell_index ||
             binding->corner_index != corner_index) {
             continue;
         }
-        return resolve_binding(runtime->sidecar, binding, words, delta_q);
+        return resolve_binding(sidecar, binding, words, delta_q);
     }
     return NATIVE_COURSE_CORNER_UNBOUND;
 }
@@ -580,7 +593,8 @@ static NativeCourseCornerOverlayResult current_lookup(
     uint8_t corner_index, int32_t *delta_q)
 {
     const NativeCourseDynamicRuntime *runtime = context;
-    return overlay_lookup(runtime, runtime != NULL ? runtime->words : NULL,
+    return overlay_lookup(runtime != NULL ? runtime->sidecar : NULL,
+                          runtime != NULL ? runtime->words : NULL,
                           patch_id, cell_index, corner_index, delta_q);
 }
 
@@ -589,7 +603,7 @@ static NativeCourseCornerOverlayResult previous_lookup(
     uint8_t corner_index, int32_t *delta_q)
 {
     const NativeCourseDynamicRuntime *runtime = context;
-    return overlay_lookup(runtime,
+    return overlay_lookup(runtime != NULL ? runtime->sidecar : NULL,
                           runtime != NULL ? runtime->previous_words : NULL,
                           patch_id, cell_index, corner_index, delta_q);
 }
@@ -641,6 +655,85 @@ NativeCourseCornerOverlay native_course_dynamic_overlay_previous(
         .generation = runtime != NULL ? runtime->previous_geometry_epoch : 0,
         .validate_current = NULL,
     };
+    return overlay;
+}
+
+bool native_course_dynamic_snapshot_valid(
+    const NativeCourseDynamicSnapshot *snapshot)
+{
+    return snapshot != NULL && snapshot->sidecar != NULL &&
+           snapshot->sidecar_identity != 0 &&
+           snapshot->sidecar_identity == snapshot->sidecar->identity &&
+           native_course_dynamic_validate_sidecar(snapshot->sidecar);
+}
+
+bool native_course_dynamic_snapshot(
+    const NativeCourseDynamicRuntime *runtime,
+    NativeCourseDynamicSnapshot *snapshot)
+{
+    NativeCourseDynamicSnapshot next = {0};
+    if (runtime == NULL || snapshot == NULL || runtime->sidecar == NULL ||
+        runtime->sidecar_identity == 0 ||
+        runtime->sidecar_identity != runtime->sidecar->identity ||
+        runtime->owner_count != runtime->sidecar->program_count ||
+        runtime->tick_phase >= NATIVE_COURSE_DYNAMIC_TICKS_PER_BODY ||
+        !native_course_dynamic_validate_sidecar(runtime->sidecar)) {
+        return false;
+    }
+    next.sidecar = runtime->sidecar;
+    next.sidecar_identity = runtime->sidecar_identity;
+    next.generation = runtime->generation;
+    next.previous_generation = runtime->previous_generation;
+    next.geometry_epoch = runtime->geometry_epoch;
+    next.previous_geometry_epoch = runtime->previous_geometry_epoch;
+    memcpy(next.words, runtime->words, sizeof(next.words));
+    memcpy(next.previous_words, runtime->previous_words,
+           sizeof(next.previous_words));
+    *snapshot = next;
+    return true;
+}
+
+static NativeCourseCornerOverlayResult snapshot_current_lookup(
+    const void *context, uint32_t patch_id, uint32_t cell_index,
+    uint8_t corner_index, int32_t *delta_q)
+{
+    const NativeCourseDynamicSnapshot *snapshot = context;
+    return overlay_lookup(snapshot != NULL ? snapshot->sidecar : NULL,
+                          snapshot != NULL ? snapshot->words : NULL,
+                          patch_id, cell_index, corner_index, delta_q);
+}
+
+static NativeCourseCornerOverlayResult snapshot_previous_lookup(
+    const void *context, uint32_t patch_id, uint32_t cell_index,
+    uint8_t corner_index, int32_t *delta_q)
+{
+    const NativeCourseDynamicSnapshot *snapshot = context;
+    return overlay_lookup(snapshot != NULL ? snapshot->sidecar : NULL,
+                          snapshot != NULL ? snapshot->previous_words : NULL,
+                          patch_id, cell_index, corner_index, delta_q);
+}
+
+NativeCourseCornerOverlay native_course_dynamic_snapshot_overlay_current(
+    const NativeCourseDynamicSnapshot *snapshot)
+{
+    NativeCourseCornerOverlay overlay = {0};
+    if (!native_course_dynamic_snapshot_valid(snapshot)) return overlay;
+    overlay.context = snapshot;
+    overlay.lookup = snapshot_current_lookup;
+    overlay.identity = snapshot->sidecar_identity;
+    overlay.generation = snapshot->geometry_epoch;
+    return overlay;
+}
+
+NativeCourseCornerOverlay native_course_dynamic_snapshot_overlay_previous(
+    const NativeCourseDynamicSnapshot *snapshot)
+{
+    NativeCourseCornerOverlay overlay = {0};
+    if (!native_course_dynamic_snapshot_valid(snapshot)) return overlay;
+    overlay.context = snapshot;
+    overlay.lookup = snapshot_previous_lookup;
+    overlay.identity = snapshot->sidecar_identity;
+    overlay.generation = snapshot->previous_geometry_epoch;
     return overlay;
 }
 

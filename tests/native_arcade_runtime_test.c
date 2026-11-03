@@ -45,7 +45,9 @@ static void harness_full_setup(RuntimeHarness *harness,
 {
     const NativeArcadeRuntime *descriptor = level->arcade_runtime;
     assert(descriptor != NULL);
-    assert(descriptor->dispatcher == NULL && descriptor->landing == NULL);
+    assert(descriptor->tables != NULL);
+    assert(descriptor->tables->dispatcher == NULL &&
+           descriptor->tables->landing == NULL);
     assert(native_arcade_stream_setup(&harness->stream, &descriptor->stream,
                                       descriptor->stream.axis_min,
                                       counter_mode));

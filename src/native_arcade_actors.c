@@ -16,6 +16,29 @@ static uint32_t state_hash_i32(uint32_t hash, int32_t value)
     return hash;
 }
 
+static uint64_t table_hash_byte(uint64_t hash, uint8_t value)
+{
+    return (hash ^ value) * UINT64_C(1099511628211);
+}
+
+static uint64_t table_hash_u64(uint64_t hash, uint64_t value)
+{
+    unsigned byte;
+    for (byte = 0; byte < 8; ++byte) {
+        hash = table_hash_byte(hash, (uint8_t)(value >> (byte * 8)));
+    }
+    return hash;
+}
+
+static uint64_t table_hash_domain(uint64_t hash, const char *domain)
+{
+    while (*domain != '\0') {
+        hash = table_hash_byte(hash, (uint8_t)*domain);
+        ++domain;
+    }
+    return hash;
+}
+
 #define HASH_FIELD(hash_, object_, field_) \
     ((hash_) = state_hash_i32((hash_), (object_)->field_))
 
@@ -618,6 +641,100 @@ bool native_arcade_actors_tables_valid(void)
         }
     }
     return true;
+}
+
+uint64_t native_arcade_actors_table_identity(unsigned race)
+{
+    uint64_t hash = UINT64_C(14695981039346656037);
+    size_t record_index;
+    size_t item_index;
+    int anim_index;
+
+    if (race > NATIVE_ARCADE_RACE_BEGINNER ||
+        !native_arcade_actors_tables_valid()) {
+        return 0;
+    }
+    hash = table_hash_domain(hash, "native-arcade-actor-tables-v1");
+    hash = table_hash_byte(hash, (uint8_t)race);
+
+    if (race == NATIVE_ARCADE_RACE_PRACTICE) {
+        /* Practice has no Slinky or Steelie records. */
+        hash = table_hash_u64(hash, 0);
+        hash = table_hash_u64(hash, 0);
+        hash = table_hash_u64(hash, 0);
+        hash = table_hash_u64(hash, 0);
+        hash = table_hash_u64(hash, 0);
+        return hash;
+    }
+
+    hash = table_hash_u64(hash, SLINKY_RECORD_COUNT);
+    for (record_index = 0; record_index < SLINKY_RECORD_COUNT;
+         ++record_index) {
+        const SlinkyRecord *record = &beginner_slinkies[record_index];
+        hash = table_hash_byte(hash, (uint8_t)record->window_min);
+        hash = table_hash_byte(hash, (uint8_t)record->window_max);
+        hash = table_hash_byte(hash, record->layer);
+        hash = table_hash_byte(hash, record->waypoint_count);
+        for (item_index = 0; item_index < record->waypoint_count;
+             ++item_index) {
+            const SlinkyWaypoint *waypoint = &record->waypoints[item_index];
+            hash = table_hash_byte(hash, (uint8_t)waypoint->x);
+            hash = table_hash_byte(hash, (uint8_t)waypoint->y);
+            hash = table_hash_byte(hash, (uint8_t)waypoint->next);
+        }
+    }
+
+    hash = table_hash_u64(hash, STEELIE_RECORD_COUNT);
+    for (record_index = 0; record_index < STEELIE_RECORD_COUNT;
+         ++record_index) {
+        const SteelieRecord *record = &beginner_steelies[record_index];
+        hash = table_hash_byte(hash, (uint8_t)record->window_min);
+        hash = table_hash_byte(hash, (uint8_t)record->window_max);
+        hash = table_hash_byte(hash, (uint8_t)record->despawn_max);
+        hash = table_hash_byte(hash, record->layer);
+        hash = table_hash_byte(hash, record->node_count);
+        for (item_index = 0; item_index < record->node_count; ++item_index) {
+            const SteelieNode *node = &record->nodes[item_index];
+            unsigned link;
+            hash = table_hash_byte(hash, (uint8_t)node->x);
+            hash = table_hash_byte(hash, (uint8_t)node->y);
+            for (link = 0; link < 4; ++link) {
+                hash = table_hash_byte(hash, node->links[link]);
+            }
+        }
+    }
+
+    hash = table_hash_u64(hash, NATIVE_ARCADE_SLINKY_ANIM_COUNT);
+    for (anim_index = 0; anim_index < NATIVE_ARCADE_SLINKY_ANIM_COUNT;
+         ++anim_index) {
+        const SlinkyAnimTable *anim = &slinky_anims[anim_index];
+        hash = table_hash_u64(hash, (uint64_t)(uint16_t)anim->count);
+        for (item_index = 0; item_index < (size_t)anim->count; ++item_index) {
+            const NativeArcadeSlinkyBox *frame = &anim->frames[item_index];
+            hash = table_hash_byte(hash, (uint8_t)frame->x);
+            hash = table_hash_byte(hash, (uint8_t)frame->y);
+            hash = table_hash_byte(hash, (uint8_t)frame->width);
+            hash = table_hash_byte(hash, (uint8_t)frame->height);
+        }
+    }
+
+    hash = table_hash_u64(
+        hash, sizeof(slinky_lunge_height) / sizeof(slinky_lunge_height[0]));
+    for (item_index = 0;
+         item_index < sizeof(slinky_lunge_height) /
+                          sizeof(slinky_lunge_height[0]);
+         ++item_index) {
+        hash = table_hash_byte(hash, (uint8_t)slinky_lunge_height[item_index]);
+    }
+    hash = table_hash_u64(
+        hash, sizeof(contact_separation) / sizeof(contact_separation[0]));
+    for (item_index = 0;
+         item_index < sizeof(contact_separation) /
+                          sizeof(contact_separation[0]);
+         ++item_index) {
+        hash = table_hash_byte(hash, (uint8_t)contact_separation[item_index]);
+    }
+    return hash;
 }
 
 /* ---- Slinky ---- */

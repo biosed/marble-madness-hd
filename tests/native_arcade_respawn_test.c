@@ -147,6 +147,30 @@ static void test_table_identity(void)
                                             sizeof(practice_table)), "practice");
     CHECK(native_arcade_respawn_table_valid(beginner_table,
                                             sizeof(beginner_table)), "beginner");
+    CHECK(native_arcade_respawn_descriptor_valid(
+              &native_arcade_respawn_practice),
+          "promoted practice descriptor");
+    CHECK(native_arcade_respawn_descriptor_valid(
+              &native_arcade_respawn_beginner),
+          "promoted beginner descriptor");
+    CHECK(native_arcade_respawn_practice.byte_count == sizeof(practice_table),
+          "promoted practice size");
+    CHECK(native_arcade_respawn_beginner.byte_count == sizeof(beginner_table),
+          "promoted beginner size");
+    CHECK(memcmp(native_arcade_respawn_practice.bytes, practice_table,
+                 sizeof(practice_table)) == 0,
+          "promoted practice bytes");
+    CHECK(memcmp(native_arcade_respawn_beginner.bytes, beginner_table,
+                 sizeof(beginner_table)) == 0,
+          "promoted beginner bytes");
+    CHECK(native_arcade_respawn_practice.identity ==
+              native_arcade_respawn_table_identity(
+                  practice_table, sizeof(practice_table)),
+          "promoted practice identity");
+    CHECK(native_arcade_respawn_beginner.identity ==
+              native_arcade_respawn_table_identity(
+                  beginner_table, sizeof(beginner_table)),
+          "promoted beginner identity");
     {
         int repeats = 0;
         for (i = 4; i + 4 < sizeof(beginner_table); i += 4) {

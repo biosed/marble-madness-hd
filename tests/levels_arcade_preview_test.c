@@ -773,8 +773,9 @@ static void verify_level(size_t index, const char *slug)
     assert(strcmp(native_arcade_preview_slug(index), slug) == 0);
     assert(native_arcade_preview_known_gaps(index) != NULL);
     assert(level->arcade_runtime != NULL);
-    assert(level->arcade_runtime->dispatcher == NULL);
-    assert(level->arcade_runtime->landing == NULL);
+    assert(level->arcade_runtime->tables != NULL);
+    assert(level->arcade_runtime->tables->dispatcher == NULL);
+    assert(level->arcade_runtime->tables->landing == NULL);
     assert(fabsf(level->marble_radius - 0.155f) < 0.000001f);
     assert(fabsf(level->time_limit - 60.0f) < 0.000001f);
     if (index == NATIVE_ARCADE_PREVIEW_PRACTICE) {

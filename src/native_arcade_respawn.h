@@ -10,9 +10,11 @@
  * FUN_17CB8, in the 68000's 16-bit arithmetic. Evidence: work/respawn_rule/RULE.md.
  *
  * Dormant. Nothing in the game calls this yet: it needs one owner for the live and
- * saved logical layers, an overlay- and layer-aware ground lookup, a per-body actor
- * snapshot and a runtime table descriptor first. It reads no ROM, keeps no state
- * and calls no game, course, render or audio code.
+ * saved logical layers, an exact current-overlay ground lookup, a per-body actor
+ * snapshot and a validated runtime binding first. Placement looks up the floor
+ * before committing the target live layer, so the lookup has no logical-layer
+ * input. This module reads no ROM, keeps no state and calls no game, course, render
+ * or audio code.
  *
  * Words are position high words, 8 to the cell. The ROM's write of the hit slot to
  * $40046A is not modelled; nothing here reads it.
@@ -69,12 +71,30 @@ typedef struct NativeArcadeRespawnTarget {
 } NativeArcadeRespawnTarget;
 
 /*
+ * Immutable per-race evidence. identity is FNV-1a over exactly byte_count table
+ * bytes. The pointer and C struct representation never participate.
+ */
+typedef struct NativeArcadeRespawnTable {
+    const uint8_t *bytes;
+    uint32_t byte_count;
+    uint64_t identity;
+} NativeArcadeRespawnTable;
+
+/* Audited from the logical 68010 image documented in the source file. */
+extern const NativeArcadeRespawnTable native_arcade_respawn_practice;
+extern const NativeArcadeRespawnTable native_arcade_respawn_beginner;
+
+/*
  * A table is (cell x, cell y, layer, 0) records in ROM order, ending FF FF FF 00.
  * Stricter than the ROM, which stops at any x of FF: a layer of 0x80 or more could
  * never match the sign-extended saved layer, so it's rejected. All six arcade tables
  * pass. Repeated records are real (Beginner repeats 113,98,12) and are allowed.
  */
 bool native_arcade_respawn_table_valid(const uint8_t *table, size_t byte_count);
+uint64_t native_arcade_respawn_table_identity(const uint8_t *table,
+                                              size_t byte_count);
+bool native_arcade_respawn_descriptor_valid(
+    const NativeArcadeRespawnTable *table);
 
 /* False on a bad table, query or occupancy, leaving target untouched. Otherwise
  * target always holds an answer, total failure included. */

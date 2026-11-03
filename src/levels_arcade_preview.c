@@ -26,23 +26,76 @@ static const NativeFinishLine beginner_finish_lines[] = {
     {NATIVE_FINISH_AXIS_Y, 1, 27.25f, 27.5f, 28.5f},
 };
 
-/* Data-only descriptors. NativeGame does not consume or tick these yet. */
-static const NativeArcadeRuntime practice_arcade_runtime = {
+/*
+ * Data-only descriptors. NativeGame does not consume or tick these yet. The
+ * identities are recomputed and cross-wired in native_arcade_runtime_binding_test.
+ */
+static const NativeArcadeRaceTables practice_arcade_tables = {
+    .identity = UINT64_C(0x0dc752de30adb126),
+    .schema_major = NATIVE_ARCADE_RUNTIME_SCHEMA_MAJOR,
+    .schema_minor = NATIVE_ARCADE_RUNTIME_SCHEMA_MINOR,
+    .components = NATIVE_ARCADE_RUNTIME_REGION |
+                  NATIVE_ARCADE_RUNTIME_RESPAWN,
     .race = NATIVE_ARCADE_RACE_PRACTICE,
-    .stream = {-16144, 360, NATIVE_ARCADE_STREAM_RAW_Z_ORIGIN,
-               NATIVE_ARCADE_STREAM_SELECT_MIN},
-    .dynamic = &native_course_arcade_preview_practice_dynamic,
+    .region = &native_arcade_region_practice,
+    .respawn = &native_arcade_respawn_practice,
     .dispatcher = NULL,
     .landing = NULL,
 };
 
-static const NativeArcadeRuntime beginner_arcade_runtime = {
+static const NativeArcadeRaceTables beginner_arcade_tables = {
+    .identity = UINT64_C(0x0d86dce9a7554126),
+    .schema_major = NATIVE_ARCADE_RUNTIME_SCHEMA_MAJOR,
+    .schema_minor = NATIVE_ARCADE_RUNTIME_SCHEMA_MINOR,
+    .components = NATIVE_ARCADE_RUNTIME_REGION |
+                  NATIVE_ARCADE_RUNTIME_RESPAWN,
     .race = NATIVE_ARCADE_RACE_BEGINNER,
-    .stream = {-16152, 920, NATIVE_ARCADE_STREAM_RAW_Z_ORIGIN,
-               NATIVE_ARCADE_STREAM_SELECT_MIN},
-    .dynamic = &native_course_arcade_preview_beginner_dynamic,
+    .region = &native_arcade_region_beginner,
+    .respawn = &native_arcade_respawn_beginner,
     .dispatcher = NULL,
     .landing = NULL,
+};
+
+static const NativeArcadeRuntime practice_arcade_runtime = {
+    .identity = UINT64_C(0xbadb3cf52dc0aa52),
+    .schema_major = NATIVE_ARCADE_RUNTIME_SCHEMA_MAJOR,
+    .schema_minor = NATIVE_ARCADE_RUNTIME_SCHEMA_MINOR,
+    .components = NATIVE_ARCADE_RUNTIME_PARTIAL_COMPONENTS,
+    .race = NATIVE_ARCADE_RACE_PRACTICE,
+    .course_id = NATIVE_COURSE_ID_PRACTICE,
+    .course_version_major = 1,
+    .course_version_minor = 1,
+    .course_content_hash = UINT64_C(0x61b4740925e5a40b),
+    .stream = {-16144, 360, NATIVE_ARCADE_STREAM_RAW_Z_ORIGIN,
+               NATIVE_ARCADE_STREAM_SELECT_MIN},
+    .setup_previous_sector = NATIVE_ARCADE_SETUP_PREVIOUS_SECTOR,
+    .setup_sector = NATIVE_ARCADE_SETUP_SECTOR,
+    .dynamic = &native_course_arcade_preview_practice_dynamic,
+    .dynamic_identity = NATIVE_ARCADE_PRACTICE_DYNAMIC_IDENTITY,
+    .tables = &practice_arcade_tables,
+    .tables_identity = UINT64_C(0x0dc752de30adb126),
+    .actor_tables_identity = UINT64_C(0xf5ac6be2b2edc7f3),
+};
+
+static const NativeArcadeRuntime beginner_arcade_runtime = {
+    .identity = UINT64_C(0x7c0d706f377e9e0a),
+    .schema_major = NATIVE_ARCADE_RUNTIME_SCHEMA_MAJOR,
+    .schema_minor = NATIVE_ARCADE_RUNTIME_SCHEMA_MINOR,
+    .components = NATIVE_ARCADE_RUNTIME_PARTIAL_COMPONENTS,
+    .race = NATIVE_ARCADE_RACE_BEGINNER,
+    .course_id = NATIVE_COURSE_ID_BEGINNER,
+    .course_version_major = 1,
+    .course_version_minor = 1,
+    .course_content_hash = UINT64_C(0xc55dfb5534fab531),
+    .stream = {-16152, 920, NATIVE_ARCADE_STREAM_RAW_Z_ORIGIN,
+               NATIVE_ARCADE_STREAM_SELECT_MIN},
+    .setup_previous_sector = NATIVE_ARCADE_SETUP_PREVIOUS_SECTOR,
+    .setup_sector = NATIVE_ARCADE_SETUP_SECTOR,
+    .dynamic = &native_course_arcade_preview_beginner_dynamic,
+    .dynamic_identity = NATIVE_ARCADE_BEGINNER_DYNAMIC_IDENTITY,
+    .tables = &beginner_arcade_tables,
+    .tables_identity = UINT64_C(0x0d86dce9a7554126),
+    .actor_tables_identity = UINT64_C(0xc1b6a55ebf2554ad),
 };
 
 static const NativeLevel arcade_preview_practice = {

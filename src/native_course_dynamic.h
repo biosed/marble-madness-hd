@@ -166,6 +166,22 @@ typedef struct NativeCourseDynamicRuntime {
     NativeCourseDynamicInput input;
 } NativeCourseDynamicRuntime;
 
+/*
+ * Owned immutable copy for one transaction. The sidecar pointer addresses
+ * validated immutable data only; both word arrays are copied, so overlay lookup
+ * never aliases a mutable NativeCourseDynamicRuntime.
+ */
+typedef struct NativeCourseDynamicSnapshot {
+    const NativeCourseDynamicSidecar *sidecar;
+    uint64_t sidecar_identity;
+    uint64_t generation;
+    uint64_t previous_generation;
+    uint64_t geometry_epoch;
+    uint64_t previous_geometry_epoch;
+    uint16_t words[NATIVE_COURSE_DYNAMIC_WORD_COUNT];
+    uint16_t previous_words[NATIVE_COURSE_DYNAMIC_WORD_COUNT];
+} NativeCourseDynamicSnapshot;
+
 /* Power-on equivalent: the only API that clears the global word table. */
 void native_course_dynamic_power_on(NativeCourseDynamicRuntime *runtime);
 
@@ -192,6 +208,10 @@ bool native_course_dynamic_stream_owner(
 
 bool native_course_dynamic_validate_sidecar(
     const NativeCourseDynamicSidecar *sidecar);
+/* Full read-only binding check, including every target patch/cell. */
+bool native_course_dynamic_sidecar_targets_course(
+    const NativeCourseDynamicSidecar *sidecar,
+    const NativeCourseAsset *asset);
 uint64_t native_course_dynamic_sidecar_hash(
     const NativeCourseDynamicSidecar *sidecar);
 uint64_t native_course_dynamic_state_hash(
@@ -206,5 +226,16 @@ NativeCourseCornerOverlay native_course_dynamic_overlay_current(
     const NativeCourseDynamicRuntime *runtime);
 NativeCourseCornerOverlay native_course_dynamic_overlay_previous(
     const NativeCourseDynamicRuntime *runtime);
+
+/* Failure leaves snapshot untouched. Snapshot overlays borrow only snapshot. */
+bool native_course_dynamic_snapshot(
+    const NativeCourseDynamicRuntime *runtime,
+    NativeCourseDynamicSnapshot *snapshot);
+bool native_course_dynamic_snapshot_valid(
+    const NativeCourseDynamicSnapshot *snapshot);
+NativeCourseCornerOverlay native_course_dynamic_snapshot_overlay_current(
+    const NativeCourseDynamicSnapshot *snapshot);
+NativeCourseCornerOverlay native_course_dynamic_snapshot_overlay_previous(
+    const NativeCourseDynamicSnapshot *snapshot);
 
 #endif

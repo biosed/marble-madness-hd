@@ -252,6 +252,13 @@ bool native_arcade_actors_valid(const NativeArcadeActors *actors);
 bool native_arcade_actors_tables_valid(void);
 
 /*
+ * Domain-separated FNV-1a-64 over the immutable compiled tables for one race.
+ * Every scalar is encoded explicitly; table pointers and C padding are never
+ * part of the identity. Zero means the race is unsupported or tables invalid.
+ */
+uint64_t native_arcade_actors_table_identity(unsigned race);
+
+/*
  * Deterministic FNV-1a over every owned field by name and slot order.  The
  * operational ground callback and context are deliberately excluded.
  */
