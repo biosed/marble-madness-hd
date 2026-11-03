@@ -377,6 +377,13 @@ void arcade_physics_vertical_edge_step(ArcadeVerticalBody *body)
     body->position_z = wrap_add_i32(body->position_z, body->velocity_z);
 }
 
+bool arcade_physics_height_fall(ArcadeSupportState support_state,
+                                int32_t grounded_z, int32_t current_z)
+{
+    return support_state == ARCADE_SUPPORT_AIRBORNE &&
+           wrap_sub_i32(grounded_z, current_z) > INT32_C(0x800000);
+}
+
 uint8_t arcade_physics_landing_severity(int32_t grounded_z,
                                         int32_t landing_z)
 {

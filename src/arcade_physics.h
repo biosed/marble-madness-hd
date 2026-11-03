@@ -166,6 +166,11 @@ int32_t arcade_physics_apply_gravity(int32_t velocity_z);
 void arcade_physics_vertical_air_step(ArcadeVerticalBody *body);
 void arcade_physics_vertical_edge_step(ArcadeVerticalBody *body);
 
+/* ROM 0x12490/0x1269E: only state 2 dies, after a wrapped signed-long
+ * saved-ground minus current-Z difference strictly exceeds 0x800000. */
+bool arcade_physics_height_fall(ArcadeSupportState support_state,
+                                int32_t grounded_z, int32_t current_z);
+
 uint8_t arcade_physics_landing_severity(int32_t grounded_z,
                                         int32_t landing_z);
 bool arcade_physics_add_stun(ArcadeStunState *stun, uint8_t severity);

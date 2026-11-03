@@ -117,6 +117,40 @@ static void test_slope_and_gravity(void)
           "state-2 gravity precedes exact arcade Z integration");
 }
 
+static void test_height_fall_rule(void)
+{
+    const int32_t current = INT32_C(0x12345678);
+
+    puts("strict wrapped height-fall rule");
+    CHECK(!arcade_physics_height_fall(
+              ARCADE_SUPPORT_GROUNDED, current + INT32_C(0x800001), current),
+          "state 0 never enters the ROM fall branch");
+    CHECK(!arcade_physics_height_fall(
+              ARCADE_SUPPORT_EDGE, current + INT32_C(0x800001), current),
+          "state 1 never enters the ROM fall branch");
+    CHECK(!arcade_physics_height_fall(
+              ARCADE_SUPPORT_AIRBORNE, current + INT32_C(0x7fffff), current),
+          "state 2 survives one raw below the threshold");
+    CHECK(!arcade_physics_height_fall(
+              ARCADE_SUPPORT_AIRBORNE, current + INT32_C(0x800000), current),
+          "state 2 survives exactly 0x800000");
+    CHECK(arcade_physics_height_fall(
+              ARCADE_SUPPORT_AIRBORNE, current + INT32_C(0x800001), current),
+          "state 2 dies one raw beyond the threshold");
+
+    CHECK(!arcade_physics_height_fall(
+              ARCADE_SUPPORT_AIRBORNE, INT32_MAX, INT32_MIN),
+          "sub.l wraps INT32_MAX - INT32_MIN to signed -1");
+    CHECK(!arcade_physics_height_fall(
+              ARCADE_SUPPORT_AIRBORNE,
+              INT32_MIN + INT32_C(0x7fffff), INT32_MAX),
+          "a wrapped difference of exactly 0x800000 survives");
+    CHECK(arcade_physics_height_fall(
+              ARCADE_SUPPORT_AIRBORNE,
+              INT32_MIN + INT32_C(0x800000), INT32_MAX),
+          "a wrapped difference of 0x800001 dies");
+}
+
 static void test_support_transaction_golden_vectors(void)
 {
     const ArcadePlanarStep se32 = {
@@ -1027,6 +1061,7 @@ int main(void)
     test_drag_modes();
     test_live_mame_flat_trace();
     test_slope_and_gravity();
+    test_height_fall_rule();
     test_support_transaction_golden_vectors();
     test_terrain_push_exhaustive();
     test_terrain_push_capture_vectors();

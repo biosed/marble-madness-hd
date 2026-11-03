@@ -870,6 +870,100 @@ static void verify_practice_marble_rolls(void)
     assert(game.marble_angular_velocity.y * game.marble_velocity.x > 0);
 }
 
+static bool has_game_event(const NativeGame *game, NativeGameEventType type)
+{
+    size_t i;
+    for (i = 0; i < game->event_count; ++i) {
+        if (game->events[i].type == type) return true;
+    }
+    return false;
+}
+
+/* ROM 0x12490/0x1269E has no time limit: a state-2 flight survives while its
+ * wrapped saved-ground drop remains at or below 0x800000. */
+static void verify_practice_fall_uses_height_not_time(void)
+{
+    const NativeLevel *level =
+        native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_PRACTICE);
+    NativeControls idle = {0.0f, 0.0f, 0};
+    static NativeGame game;
+    int i;
+
+    native_game_init(&game, level);
+    native_game_start(&game);
+    while (game.countdown_time > 0) {
+        native_game_update_controls(&game, 1.0f / 120.0f, idle);
+    }
+    game.marble_position.z += 16.0f;
+    game.previous_marble_position = game.marble_position;
+    game.arcade_vertical_body.position_z += 16 * 32 * 65536;
+    game.arcade_vertical_body.velocity_z = 0x100000;
+    game.grounded = false;
+    game.arcade_support_state = ARCADE_SUPPORT_AIRBORNE;
+    game.arcade_vertical_airborne = true;
+    game.arcade_grounded_z_q16 = game.arcade_vertical_body.position_z;
+    game.arcade_body_time = 0;
+    game.fall_time = 0;
+    for (i = 0; i < 144; ++i) {
+        native_game_update_controls(&game, 1.0f / 120.0f, idle);
+        assert(!has_game_event(&game, GAME_EVENT_FALL));
+    }
+    assert(game.fall_time > 1.10f);
+    assert(game.falls == 0 && game.mode == GAME_PLAYING);
+    assert(game.arcade_support_state == ARCADE_SUPPORT_AIRBORNE);
+}
+
+static void verify_practice_landing_precedes_height_fall(void)
+{
+    const NativeLevel *level =
+        native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_PRACTICE);
+    NativeControls idle = {0.0f, 0.0f, 0};
+    static NativeGame game;
+    int i;
+
+    native_game_init(&game, level);
+    native_game_start(&game);
+    while (game.countdown_time > 0) {
+        native_game_update_controls(&game, 1.0f / 120.0f, idle);
+    }
+    game.grounded = false;
+    game.arcade_support_state = ARCADE_SUPPORT_AIRBORNE;
+    game.arcade_vertical_airborne = true;
+    game.arcade_vertical_body.velocity_z = 0;
+    game.arcade_grounded_z_q16 =
+        game.arcade_vertical_body.position_z + 0x800001;
+    game.arcade_body_time = 0;
+    for (i = 0; i < 4; ++i) {
+        native_game_update_controls(&game, 1.0f / 120.0f, idle);
+    }
+    assert(game.arcade_support_state == ARCADE_SUPPORT_GROUNDED);
+    assert(game.falls == 0 && game.shatter_time > 0);
+    assert(has_game_event(&game, GAME_EVENT_SHATTER));
+    assert(!has_game_event(&game, GAME_EVENT_FALL));
+}
+
+static void verify_legacy_fall_rule_is_unchanged(void)
+{
+    const NativeLevel *level =
+        native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_BEGINNER);
+    NativeControls idle = {0.0f, 0.0f, 0};
+    static NativeGame game;
+
+    native_game_init(&game, level);
+    native_game_start(&game);
+    while (game.countdown_time > 0) {
+        native_game_update_controls(&game, 1.0f / 120.0f, idle);
+    }
+    game.marble_position.z += 16.0f;
+    game.previous_marble_position = game.marble_position;
+    game.marble_velocity = (Vec3){0, 0, 0};
+    game.grounded = false;
+    game.fall_time = 1.11f;
+    native_game_update_controls(&game, 1.0f / 120.0f, idle);
+    assert(game.falls == 1);
+    assert(has_game_event(&game, GAME_EVENT_FALL));
+}
+
 int main(void)
 {
     verify_level(NATIVE_ARCADE_PREVIEW_PRACTICE, "practice");
@@ -877,6 +971,9 @@ int main(void)
     verify_practice_bar_collisions();
     verify_practice_arcade_bar_boxes();
     verify_practice_terrain_risers();
+    verify_practice_fall_uses_height_not_time();
+    verify_practice_landing_precedes_height_fall();
+    verify_legacy_fall_rule_is_unchanged();
     verify_practice_marble_rolls();
     assert(native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_COUNT) == NULL);
     assert(native_arcade_preview_slug(NATIVE_ARCADE_PREVIEW_COUNT) == NULL);

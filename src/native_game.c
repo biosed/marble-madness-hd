@@ -3146,7 +3146,16 @@ arcade_interpolation_only:
         advance_race_clock(game, dt);
         return;
     }
-    if (game->marble_position.z < -14.0f || game->fall_time > 1.10f) {
+    if (arcade_exact_course) {
+        /* ROM 0x12490/0x1269E: state 2 and wrapped saved z - z > 0x800000. */
+        if (arcade_physics_height_fall(
+                game->arcade_support_state,
+                game->arcade_grounded_z_q16,
+                game->arcade_vertical_body.position_z)) {
+            respawn(game, true);
+        }
+    } else if (game->marble_position.z < -14.0f ||
+               game->fall_time > 1.10f) {
         respawn(game, true);
     }
 
