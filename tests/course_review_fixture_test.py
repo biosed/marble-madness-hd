@@ -220,6 +220,21 @@ class PracticeReviewFixtureTests(unittest.TestCase):
             )
             self.assertEqual(list(Path(temporary).iterdir()), [output])
 
+    def test_cli_refuses_the_production_course_tree(self) -> None:
+        forbidden = REVIEW_DIR / "practice.review-fixture.generated.json"
+        self.assertFalse(forbidden.exists())
+        result = subprocess.run(
+            [sys.executable, str(BUILDER_PATH), "--out", str(forbidden)],
+            cwd=ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must stay outside", result.stderr)
+        self.assertFalse(forbidden.exists())
+
     def test_production_compiler_rejects_only_at_known_route_gate(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -88,6 +88,15 @@ def sha256(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def require_nonproduction_output(path: Path) -> None:
+    production_root = (ROOT / "data" / "courses").resolve()
+    resolved = path.resolve()
+    if resolved == production_root or resolved.is_relative_to(production_root):
+        raise ValueError(
+            f"review fixture output must stay outside {production_root}: {path}"
+        )
+
+
 def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
     result = {}
     for key, value in pairs:
@@ -464,6 +473,7 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
+        require_nonproduction_output(args.out)
         payload = canonical_bytes(build_payload(args.review_dir))
         if args.check:
             if args.out.read_bytes() != payload:
