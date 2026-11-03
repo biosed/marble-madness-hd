@@ -48,6 +48,8 @@ ARCADE_PHYSICS_TEST_OBJECTS := $(BUILD)/arcade_physics_test.o \
 NATIVE_ARCADE_STREAM_TEST_OBJECTS := $(BUILD)/native_arcade_stream_test.o \
 	$(BUILD)/native_arcade_stream.o $(BUILD)/native_course_dynamic.o \
 	$(BUILD)/native_course.o
+NATIVE_ARCADE_ACTORS_TEST_OBJECTS := $(BUILD)/native_arcade_actors_test.o \
+	$(BUILD)/native_arcade_actors.o $(BUILD)/arcade_physics.o
 ARCADE_PREVIEW_LEVEL_TEST_OBJECTS := $(BUILD)/levels_arcade_preview_test.o \
 	$(BUILD)/levels_arcade_preview.o \
 	$(BUILD)/native_course_arcade_preview_practice.o \
@@ -86,6 +88,10 @@ $(BUILD)/arcade_physics.o: src/arcade_physics.c src/arcade_physics.h | $(BUILD)
 
 $(BUILD)/native_arcade_stream.o: src/native_arcade_stream.c \
 		src/native_arcade_stream.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/native_arcade_actors.o: src/native_arcade_actors.c \
+		src/native_arcade_actors.h src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/audio_smoke_test.o: tests/audio_smoke.c src/audio.h src/native_game.h | $(BUILD)
@@ -181,6 +187,10 @@ $(BUILD)/native_arcade_stream_test.o: tests/native_arcade_stream_test.c \
 		src/native_course.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/native_arcade_actors_test.o: tests/native_arcade_actors_test.c \
+		src/native_arcade_actors.h src/arcade_physics.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/levels_arcade_preview_test.o: tests/levels_arcade_preview_test.c \
 		src/levels_arcade_preview.h src/native_game.h src/native_course.h \
 		src/native_course_dynamic.h | $(BUILD)
@@ -217,6 +227,9 @@ $(BUILD)/arcade-physics-test: $(ARCADE_PHYSICS_TEST_OBJECTS)
 $(BUILD)/native-arcade-stream-test: $(NATIVE_ARCADE_STREAM_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
+$(BUILD)/native-arcade-actors-test: $(NATIVE_ARCADE_ACTORS_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -lm -o $@
+
 $(BUILD)/levels-arcade-preview-test: $(ARCADE_PREVIEW_LEVEL_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
@@ -226,8 +239,9 @@ $(BUILD)/beginner-step-rule-test: $(BEGINNER_STEP_RULE_TEST_OBJECTS)
 check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	$(BUILD)/native-game-test $(BUILD)/native-course-test \
 	$(BUILD)/native-course-dynamic-test $(BUILD)/arcade-physics-test \
-	$(BUILD)/native-arcade-stream-test $(BUILD)/levels-arcade-preview-test \
-	$(BUILD)/beginner-step-rule-test arcade-preview-assets
+	$(BUILD)/native-arcade-stream-test $(BUILD)/native-arcade-actors-test \
+	$(BUILD)/levels-arcade-preview-test $(BUILD)/beginner-step-rule-test \
+	arcade-preview-assets
 	PYTHONDONTWRITEBYTECODE=1 python3 tools/compile_courses.py \
 		$(COURSE_FIXTURE_JSON) --out-dir $(COURSE_GENERATED_DIR) --check
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/course_compiler_test.py
@@ -252,6 +266,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/native-course-dynamic-test
 	./$(BUILD)/arcade-physics-test
 	./$(BUILD)/native-arcade-stream-test
+	./$(BUILD)/native-arcade-actors-test
 	./$(BUILD)/levels-arcade-preview-test
 	./$(BUILD)/beginner-step-rule-test
 
