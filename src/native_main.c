@@ -216,7 +216,65 @@ static uint32_t headless_demo_input(unsigned step)
     return 0;
 }
 
-static uint32_t autoplay_input(const NativeGame *game)
+typedef struct AutoplayState {
+    size_t course_route_index;
+    unsigned observed_falls;
+    bool initialized;
+} AutoplayState;
+
+static bool autoplay_course_target(const NativeGame *game,
+                                   AutoplayState *state,
+                                   float *target_x,
+                                   float *target_y)
+{
+    const NativeCourseAsset *course = game->level->course;
+    size_t index;
+    float radius;
+
+    if (course == NULL || course->route == NULL || course->route_count < 2) {
+        return false;
+    }
+    /* Re-acquire the closest route node after a checkpoint respawn. */
+    if (!state->initialized || state->observed_falls != game->falls) {
+        float nearest_distance_squared = INFINITY;
+        size_t nearest = 0;
+        for (size_t i = 0; i < course->route_count; ++i) {
+            float node_x = native_course_q_to_float(course->route[i].x_q);
+            float node_y = native_course_q_to_float(course->route[i].y_q);
+            float node_dx = node_x - game->marble_position.x;
+            float node_dy = node_y - game->marble_position.y;
+            float node_distance_squared =
+                node_dx * node_dx + node_dy * node_dy;
+            if (node_distance_squared < nearest_distance_squared) {
+                nearest_distance_squared = node_distance_squared;
+                nearest = i;
+            }
+        }
+        index = nearest;
+        state->observed_falls = game->falls;
+        state->initialized = true;
+    } else {
+        index = state->course_route_index;
+        if (index >= course->route_count) index = course->route_count - 1;
+    }
+
+    while (index + 1 < course->route_count) {
+        const NativeCourseRouteNode *node = &course->route[index];
+        float node_x = native_course_q_to_float(node->x_q);
+        float node_y = native_course_q_to_float(node->y_q);
+        float dx = node_x - game->marble_position.x;
+        float dy = node_y - game->marble_position.y;
+        radius = native_course_q_to_float(node->radius_q);
+        if (dx * dx + dy * dy > radius * radius) break;
+        ++index;
+    }
+    state->course_route_index = index;
+    *target_x = native_course_q_to_float(course->route[index].x_q);
+    *target_y = native_course_q_to_float(course->route[index].y_q);
+    return true;
+}
+
+static uint32_t autoplay_input(const NativeGame *game, AutoplayState *state)
 {
     unsigned surface = game->current_surface;
     float target_x;
@@ -231,33 +289,35 @@ static uint32_t autoplay_input(const NativeGame *game)
     float horizontal;
     float vertical;
     uint32_t input = 0;
-    if (surface + 1 < game->level->surface_count) {
-        const CourseSurface *current = &game->level->surfaces[surface];
-        const CourseSurface *next = &game->level->surfaces[surface + 1];
-        float next_x = (next->x0 + next->x1) * 0.5f;
-        float next_y = (next->y0 + next->y1) * 0.5f;
-        float margin_x = fminf(game->marble_radius + 0.15f,
-                               (current->x1 - current->x0) * 0.45f);
-        float margin_y = fminf(game->marble_radius + 0.15f,
-                               (current->y1 - current->y0) * 0.45f);
-        float transition_x;
-        float transition_y;
-        float transition_length;
+    if (!autoplay_course_target(game, state, &target_x, &target_y)) {
+        if (surface + 1 < game->level->surface_count) {
+            const CourseSurface *current = &game->level->surfaces[surface];
+            const CourseSurface *next = &game->level->surfaces[surface + 1];
+            float next_x = (next->x0 + next->x1) * 0.5f;
+            float next_y = (next->y0 + next->y1) * 0.5f;
+            float margin_x = fminf(game->marble_radius + 0.15f,
+                                   (current->x1 - current->x0) * 0.45f);
+            float margin_y = fminf(game->marble_radius + 0.15f,
+                                   (current->y1 - current->y0) * 0.45f);
+            float transition_x;
+            float transition_y;
+            float transition_length;
 
-        target_x = fmaxf(current->x0 + margin_x,
-                         fminf(current->x1 - margin_x, next_x));
-        target_y = fmaxf(current->y0 + margin_y,
-                         fminf(current->y1 - margin_y, next_y));
-        transition_x = next_x - target_x;
-        transition_y = next_y - target_y;
-        transition_length = hypotf(transition_x, transition_y);
-        if (transition_length > 0.001f) {
-            target_x += transition_x / transition_length;
-            target_y += transition_y / transition_length;
+            target_x = fmaxf(current->x0 + margin_x,
+                             fminf(current->x1 - margin_x, next_x));
+            target_y = fmaxf(current->y0 + margin_y,
+                             fminf(current->y1 - margin_y, next_y));
+            transition_x = next_x - target_x;
+            transition_y = next_y - target_y;
+            transition_length = hypotf(transition_x, transition_y);
+            if (transition_length > 0.001f) {
+                target_x += transition_x / transition_length;
+                target_y += transition_y / transition_length;
+            }
+        } else {
+            target_x = game->level->goal.x;
+            target_y = game->level->goal.y;
         }
-    } else {
-        target_x = game->level->goal.x;
-        target_y = game->level->goal.y;
     }
     dx = target_x - game->marble_position.x;
     dy = target_y - game->marble_position.y;
@@ -339,12 +399,13 @@ static uint32_t autoplay_input(const NativeGame *game)
 static int run_headless(const Options *options)
 {
     NativeGame game;
+    AutoplayState autoplay = {0};
     const NativeLevel *level = selected_level(options);
     unsigned step;
     native_game_init(&game, level);
     native_game_start(&game);
     for (step = 0; step < options->steps; ++step) {
-        uint32_t input = options->autoplay ? autoplay_input(&game)
+        uint32_t input = options->autoplay ? autoplay_input(&game, &autoplay)
                                            : headless_demo_input(step);
         native_game_update(&game, 1.0f / 120.0f, input);
         if (options->autoplay && game.mode != GAME_PLAYING) {
@@ -382,6 +443,7 @@ static int run_preview(const Options *options)
 {
     NativeGame game;
     RenderView view;
+    AutoplayState autoplay = {0};
     unsigned step;
     int result = 1;
 
@@ -393,7 +455,7 @@ static int run_preview(const Options *options)
     native_game_start(&game);
     for (step = 0; step < options->steps; ++step) {
         native_game_update(&game, 1.0f / 120.0f,
-                           options->autoplay ? autoplay_input(&game)
+                           options->autoplay ? autoplay_input(&game, &autoplay)
                                              : headless_demo_input(step));
     }
     view = native_game_render_view(&game, 1.0f);

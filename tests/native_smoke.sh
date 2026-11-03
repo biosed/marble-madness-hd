@@ -88,5 +88,13 @@ printf '%s\n' "$beginner_a" | grep -q ' radius=0.1550 '
 test "$(printf '%s\n' "$beginner_start" | sed -n 's/.* position=\([^ ]*\) .*/\1/p')" != \
     "$(printf '%s\n' "$beginner_a" | sed -n 's/.* position=\([^ ]*\) .*/\1/p')"
 
+for preview in practice beginner; do
+    finish=$($program --headless --autoplay --arcade-preview "$preview" \
+        --steps 12000 2>/dev/null)
+    printf '%s\n' "$finish" | grep -q "level=preview-$preview "
+    printf '%s\n' "$finish" | grep -q ' mode=2 '
+    printf '%s\n' "$finish" | grep -q 'falls=0 '
+done
+
 printf 'native smoke tests passed\n'
 

@@ -138,6 +138,30 @@ SPECS = {
     ),
 }
 
+# Preview-only navigation through the frozen Beginner terrain.  Each point is
+# the centre of a reviewed, visible, collidable cell.  The break between the
+# two sections is intentional: the frozen snapshot has no connected deck from
+# (85, 86) to (84, 91), but the latter deck is 1.5 world units lower and close
+# enough for a controlled roll-off.  This remains an estimated gameplay route,
+# not an arcade-authored checkpoint or timing claim.
+BEGINNER_ROUTE_CELL_SECTIONS = (
+    (
+        (27, 13), (23, 17), (23, 23), (25, 25), (25, 32),
+        (24, 33), (24, 34), (33, 34), (34, 35), (35, 35),
+        (36, 36), (45, 36), (45, 43), (54, 52), (59, 52),
+        (62, 55), (62, 64), (63, 65), (63, 67), (64, 68),
+        (65, 68), (65, 62), (67, 60), (67, 59), (68, 59),
+        (68, 65), (70, 67), (71, 67), (71, 65), (73, 63),
+        (76, 63), (77, 64), (77, 69), (78, 70), (85, 70),
+        (86, 71), (86, 85), (85, 86),
+    ),
+    (
+        (84, 91), (83, 92), (83, 95), (87, 99), (89, 99),
+        (90, 100), (100, 100), (104, 104), (109, 104),
+        (111, 106), (111, 109),
+    ),
+)
+
 # The centerlines remain explicitly inferred.  The script/tag/box chain was
 # independently reproduced from the pinned assembled-program evidence.
 PRACTICE_PROXY_BARS = (
@@ -482,6 +506,59 @@ def _practice_walls_and_provenance() -> tuple[list[dict], list[dict]]:
     return walls, provenance
 
 
+def _cell_centre_route_position_q(patch: dict, a: int, b: int) -> list[int]:
+    if not (0 <= a < patch["columns"] and 0 <= b < patch["rows"]):
+        raise ValueError(f"estimated route cell {(a, b)} is outside the patch")
+    cell = patch["cell_rows"][b][a]
+    render_mask = patch["render_triangle_rows"][b][a]
+    if cell[1] == 0 or cell[2] & 3 == 0 or render_mask == 0:
+        raise ValueError(f"estimated route cell {(a, b)} has no visible support")
+    heights = patch["cell_height_rows_q32"][b][a]
+    if min(heights) == patch["zero_sentinel_delta_q"]:
+        raise ValueError(f"estimated route cell {(a, b)} uses unresolved zero sentinel")
+    # At the cell centre both canonical triangles meet on their diagonal.
+    # Diagonal-0 joins corners 00/11; diagonal-1 joins corners 10/01.
+    diagonal_heights = (
+        (heights[1], heights[2]) if cell[2] & 4
+        else (heights[0], heights[3])
+    )
+    if sum(diagonal_heights) % 2:
+        raise ValueError(f"estimated route cell {(a, b)} has a fractional centre height")
+    return [
+        a * CELL_SIZE_Q + CELL_SIZE_Q // 2,
+        b * CELL_SIZE_Q + CELL_SIZE_Q // 2,
+        sum(diagonal_heights) // 2,
+    ]
+
+
+def _preview_route(name: str, patch: dict, spec: PreviewSpec) -> list[dict]:
+    if name == "practice":
+        positions = [list(spec.start_q), list(spec.goal_q)]
+        radii = [115] * len(positions)
+    else:
+        positions = [
+            _cell_centre_route_position_q(patch, a, b)
+            for section in BEGINNER_ROUTE_CELL_SECTIONS
+            for a, b in section
+        ]
+        if positions[0] != list(spec.start_q) or positions[-1] != list(spec.goal_q):
+            raise ValueError("Beginner navigation endpoints changed")
+        radii = [32] * len(positions)
+        radii[0] = 115
+        radii[-1] = 115
+    return [
+        {
+            "flags": ((1 if index == 0 else 0) |
+                      (2 if index + 1 == len(positions) else 0)),
+            "patch_id": 0,
+            "position_q": position,
+            "radius_q": radii[index],
+            "region_id": 0,
+        }
+        for index, position in enumerate(positions)
+    ]
+
+
 def _build_course(
     name: str, stage: dict, map_level: dict, dynamic_level: dict
 ) -> tuple[dict, dict]:
@@ -498,11 +575,7 @@ def _build_course(
     walls, bar_provenance = (
         _practice_walls_and_provenance() if name == "practice" else ([], [])
     )
-    route = [
-        {"flags": 1, "patch_id": 0, "position_q": list(spec.start_q), "radius_q": 115, "region_id": 0},
-        {"flags": 0, "patch_id": 0, "position_q": list(spec.approach_q), "radius_q": 115, "region_id": 0},
-        {"flags": 2, "patch_id": 0, "position_q": list(spec.goal_q), "radius_q": 115, "region_id": 0},
-    ]
+    route = _preview_route(name, patch, spec)
     heights = [
         value
         for row in patch["cell_height_rows_q32"]
@@ -545,7 +618,7 @@ def _build_course(
             "goal_cell": list(spec.goal_cell),
             "goal_radius_q": 115,
             "materials": "neutral preview stone/goal and proxy-bar presentation; not arcade-authored material proof",
-            "route_positions_q": [list(spec.start_q), list(spec.approach_q), list(spec.goal_q)],
+            "route_positions_q": [node["position_q"] for node in route],
             "time_limit_seconds": spec.time_limit_seconds,
         },
         "frozen_dynamic_state": {

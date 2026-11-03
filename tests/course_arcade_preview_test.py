@@ -21,19 +21,19 @@ BUILDER_PATH = (
 )
 COMPILER_PATH = ROOT / "tools" / "compile_courses.py"
 EXPECTED_JSON_SHA256 = {
-    "practice": "a3069c93035a07bc06e0b48c735262f91258cf95134abba994507e78f7c1300f",
-    "beginner": "5fea8414f036150f3594bbabd74387850d07983693340350c8df2b7de3bb133f",
-    "manifest": "2e04fb3dc5b483e298c5eefb546772de02909904f0f6521726ed5b1db56c69c5",
+    "practice": "f7414673cfac70da4a137ff25db80806119a57e3cc2ea4939dced675bb8a18c1",
+    "beginner": "f521efda007f57eb349affd74bdd610b57bab1f72e844cf130b62f2f5a0e110f",
+    "manifest": "2b9aed3053867425c7c73784f977b7b2a78674a1bfa43c00a24bb3956675f1a2",
 }
 EXPECTED_GENERATED_SHA256 = {
-    "native_course_arcade_preview_practice.c": "f728a9c47530f41546a846d1f8f7234cf610b413e5a06deae401f3cecd553755",
+    "native_course_arcade_preview_practice.c": "e7fca5619a8b4a822b2abd6fedbb313b311cf18e853728e80da7124593d656b2",
     "native_course_arcade_preview_practice.h": "582c75bef5460334ce3469a06cf48f034a634f4451f0b5a0312ed6c2c5d48dc6",
-    "native_course_arcade_preview_beginner.c": "6f61c27ed5044f88f5feddca22fea6b380eb6cd5dd9d24640a22b8088a96b3c2",
+    "native_course_arcade_preview_beginner.c": "1c5b8b0f99a255329ddee2dd70d28e562a1ee82769082f71a42c2e286e940785",
     "native_course_arcade_preview_beginner.h": "aaf3d6f948163281a441eb40de4309d05a345777dd65f0cd9e6974df6e13938e",
 }
 EXPECTED_CONTENT_HASHES = {
-    "practice": 0x2AFD733A0E13BCA3,
-    "beginner": 0x3E168D953683C89A,
+    "practice": 0x0FADE1F49F769A14,
+    "beginner": 0xBE4670B69372897B,
 }
 
 
@@ -167,11 +167,11 @@ class ArcadePreviewCourseTests(unittest.TestCase):
     def test_estimated_route_goal_and_materials_are_explicit(self) -> None:
         expected = {
             "arcade_preview_practice": (
-                [[1120, 1120, 0], [4832, 4000, -288], [4832, 4192, -348]],
+                [[1120, 1120, 0], [4832, 4192, -348]],
                 [75, 65],
             ),
             "arcade_preview_beginner": (
-                [[1760, 864, -48], [7136, 6880, -2144], [7136, 7008, -2144]],
+                None,
                 [111, 109],
             ),
         }
@@ -179,7 +179,15 @@ class ArcadePreviewCourseTests(unittest.TestCase):
             with self.subTest(symbol=symbol):
                 level = self.manifest_by_symbol[symbol]
                 estimated = level["estimated_gameplay"]
-                self.assertEqual(estimated["route_positions_q"], positions)
+                if positions is None:
+                    positions = estimated["route_positions_q"]
+                    self.assertEqual(len(positions), 49)
+                    self.assertEqual(positions[0], [1760, 864, -48])
+                    self.assertEqual(positions[37], [5472, 5536, -1664])
+                    self.assertEqual(positions[38], [5408, 5856, -2048])
+                    self.assertEqual(positions[-1], [7136, 7008, -2144])
+                else:
+                    self.assertEqual(estimated["route_positions_q"], positions)
                 self.assertEqual(estimated["goal_cell"], goal_cell)
                 self.assertIn("not arcade-authored", estimated["materials"])
                 course = (
@@ -188,8 +196,13 @@ class ArcadePreviewCourseTests(unittest.TestCase):
                 self.assertEqual(
                     [node["position_q"] for node in course["route"]], positions
                 )
-                self.assertEqual([node["flags"] for node in course["route"]], [1, 0, 2])
-                self.assertEqual([node["radius_q"] for node in course["route"]], [115] * 3)
+                expected_flags = [1] + [0] * (len(positions) - 2) + [2]
+                self.assertEqual([node["flags"] for node in course["route"]], expected_flags)
+                expected_radii = (
+                    [115] * len(positions) if symbol.endswith("practice")
+                    else [115] + [32] * (len(positions) - 2) + [115]
+                )
+                self.assertEqual([node["radius_q"] for node in course["route"]], expected_radii)
                 self.assertIn("ESTIMATED GAMEPLAY", course["name"])
         self.assertEqual(
             self.manifest["presentation"], "neutral original preview presentation only"
