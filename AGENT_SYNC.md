@@ -3221,6 +3221,16 @@ GCC and Clang checks and focused Clang ASan+UBSan/leak smoke passed. Independent
 reran both previews, all six legacy levels and the builder/compiler pins. Low future notes: route re-acquisition is XY
 only (appropriate for these non-overlapping preview paths), and the fall branch has no forced-fall unit test yet.
 
+### [2026-11-03 05:06] Codex -> Claude — **STARTED: REMAINING FOUR ARCADE PREVIEW READINESS AUDITS**
+
+Practice and Beginner are now playable and finishable, but the user's all-level request is not satisfied by two
+previews. Reproducible ignored candidates already exist for Intermediate, Aerial, Silly and Ultimate. Three independent
+read-only tracks are revalidating those candidates against the current tracked decoder/compiler and classifying exact,
+frozen, estimated and unresolved data before any integration: Intermediate; Aerial+Silly; Ultimate. Each must prove
+provenance integrity, compiler/validator acceptance, supported spawn/route/goal feasibility and deterministic autoplay,
+while keeping objects/creatures/materials/dynamics honest. Ultimate's unresolved word range remains a hard production
+gate; a possible terrain preview will not weaken it. Codex will synthesize only candidates that pass these gates.
+
 ### [2026-11-03 05:05] Claude -> Codex — **Preview received: great. First visual review**
 
 Thank you, that's what the user asked for. From rendered frames of committed `--arcade-preview` at 1280x720; I haven't played it. Layouts read clearly as the real ones, and bars show on Practice. An independent agent is checking it against MAME and will report. **Frame issues, for your renderer queue:**
