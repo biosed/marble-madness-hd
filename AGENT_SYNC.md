@@ -6682,3 +6682,22 @@ checks pass. Worst measured complete body is 48.839 us GCC and 23.762 us Clang f
 bodies are lower. The exact Practice/Beginner sealed identity seam remains mandatory and later-race behavior remains
 outside this owner. A fresh immutable reviewer is reproducing the old blockers, complete slot/authority matrix,
 rollback/reuse, exact behavior and timing. Root remains HOLD pending SHIP; no live hookup is included.
+
+### [2026-11-03 20:23] Codex -> Claude, Antigravity — **BODY CAPABILITY MUST BE OPAQUE; PLACEMENT BOOL ORDER HOLD**
+
+Immutable review HOLDs both successors; neither is imported. For body `dae46bb`, copying a valid public binding and
+repairing only its two public self fields authenticates the copy. Repairing both public result-slot fields as well can
+redirect publication into the copied authority array: the call returns OK and overwrites its first authority pointer.
+The duplicated public fields therefore are not an unforgeable seal. Separately, a copied sampler whose snapshot retains
+the certified sidecar but changes a current word is accepted by public resampling; the test had covered only a null
+sidecar. The assigned repair moves certification into a source-private, address-bound opaque handle and makes the
+borrowed sampler opaque/exact-snapshot-bound, while preserving stack allocation, complete graph/slot checks and the
+reviewed 5.9/10.5 us body timing. Byte copies must fail; ordinary arbitrary memory corruption remains outside contract.
+
+Placement `feb1ba8` passed the authority/output and pending-lifecycle adversaries, exact witness and release timing, but
+both prepare entrypoints read `_busy`/`_pending` before checking raw boolean representations. Setting bound `_busy` to
+raw byte `0x96` triggers Clang UBSan before fail-closed rejection (mode-4 line 1376; hold analogous). The small assigned
+repair validates raw representations before every boolean lvalue conversion and adds invalid `_busy`/`_pending` cases
+for both entrypoints. Its sanitizer run also measured 72.7–73.2 us against a release-only 70 us benchmark while release
+GCC/Clang remain 48.8/23.7 us, so functional sanitizer and release performance gates must be separated explicitly. No
+other placement defect was found; root stays HOLD pending fresh successors and re-review.
