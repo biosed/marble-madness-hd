@@ -18,6 +18,15 @@ static size_t cancel_order_count;
         }                                                                    \
     } while (0)
 
+typedef struct ReentryProbe {
+    NativeArcadeEventRouter *router;
+    const NativeArcadeEventRoutePlan *plan;
+    const NativeArcadeEventSinkBinding *bindings;
+    const NativeArcadeEventRouteTicket *ticket;
+    bool clobber_live_lease;
+    unsigned attempts;
+} ReentryProbe;
+
 typedef struct MockSink {
     NativeArcadeEventRoute route;
     size_t capacity;
@@ -31,7 +40,37 @@ typedef struct MockSink {
     NativeArcadeRawEvent reserved[NATIVE_ARCADE_EVENT_JOURNAL_CAPACITY];
     NativeArcadeRawEvent released[NATIVE_ARCADE_EVENT_JOURNAL_CAPACITY];
     NativeArcadeEventSinkToken token;
+    ReentryProbe *reentry;
 } MockSink;
+
+static void attempt_reentry(ReentryProbe *probe)
+{
+    NativeArcadeEventRouter before;
+    NativeArcadeEventRouteTicket scratch;
+    NativeArcadeEventRouteTicket scratch_before;
+    if (probe == NULL) return;
+    memcpy(&before, probe->router, sizeof(before));
+    memset(&scratch, 0xa5, sizeof(scratch));
+    memcpy(&scratch_before, &scratch, sizeof(scratch_before));
+    ++probe->attempts;
+    CHECK(!native_arcade_event_router_power_on(probe->router),
+          "callback cannot power-on/reset a live router");
+    CHECK(!native_arcade_event_router_reset(probe->router),
+          "callback cannot reset a busy router");
+    CHECK(!native_arcade_event_router_reserve(
+              probe->router, probe->plan, probe->bindings, &scratch) &&
+              memcmp(&scratch, &scratch_before, sizeof(scratch)) == 0,
+          "callback cannot start a nested reservation");
+    CHECK(!native_arcade_event_router_cancel(probe->router, probe->ticket),
+          "callback cannot cancel the outer reservation");
+    CHECK(!native_arcade_event_router_release(probe->router, probe->ticket),
+          "callback cannot release the outer reservation twice");
+    CHECK(memcmp(probe->router, &before, sizeof(before)) == 0,
+          "rejected callback operations leave the busy router byte-exact");
+    if (probe->clobber_live_lease) {
+        memset(&probe->router->lease, 0, sizeof(probe->router->lease));
+    }
+}
 
 static bool mock_reserve(void *context,
                          NativeArcadeEventRoute route,
@@ -44,6 +83,7 @@ static bool mock_reserve(void *context,
     MockSink *sink = context;
     size_t i;
     ++sink->reserve_calls;
+    attempt_reentry(sink->reentry);
     CHECK(route == sink->route, "reserve route %d expected %d", (int)route,
           (int)sink->route);
     CHECK(router_generation != 0, "reservation generation is nonzero");
@@ -63,6 +103,7 @@ static void mock_cancel(void *context,
 {
     MockSink *sink = context;
     ++sink->cancel_calls;
+    attempt_reentry(sink->reentry);
     CHECK(route == sink->route, "cancel route matches binding");
     CHECK(token->words[0] == sink->token.words[0] &&
               token->words[1] == sink->token.words[1],
@@ -81,6 +122,7 @@ static void mock_release(void *context,
     MockSink *sink = context;
     size_t i;
     ++sink->release_calls;
+    attempt_reentry(sink->reentry);
     CHECK(route == sink->route, "release route matches binding");
     CHECK(token->words[0] == sink->token.words[0] &&
               token->words[1] == sink->token.words[1],
@@ -125,6 +167,12 @@ static void bind_sinks(
         bindings[route].cancel = mock_cancel;
         bindings[route].release = mock_release;
     }
+}
+
+static void power_on_router(NativeArcadeEventRouter *router)
+{
+    CHECK(native_arcade_event_router_power_on(router),
+          "zero-initialized router storage powers on");
 }
 
 static NativeArcadeEventJournal all_routes_journal(void)
@@ -228,7 +276,7 @@ static void test_reservation_failure_is_atomic(void)
 {
     NativeArcadeEventJournal journal = all_routes_journal();
     NativeArcadeEventRoutePlan plan;
-    NativeArcadeEventRouter router;
+    NativeArcadeEventRouter router = {0};
     NativeArcadeEventRouter before;
     NativeArcadeEventRouteTicket ticket;
     NativeArcadeEventRouteTicket ticket_before;
@@ -239,7 +287,7 @@ static void test_reservation_failure_is_atomic(void)
     puts("all-or-nothing reservation");
     CHECK(native_arcade_event_route_plan_build(&journal, &plan),
           "failure fixture plan builds");
-    native_arcade_event_router_power_on(&router);
+    power_on_router(&router);
     init_sinks(sinks);
     bind_sinks(sinks, bindings);
     sinks[NATIVE_ARCADE_EVENT_ROUTE_RAW_AUDIO].fail_reserve = true;
@@ -314,10 +362,12 @@ static void test_release_order_and_stale_tickets(void)
 {
     NativeArcadeEventJournal journal = all_routes_journal();
     NativeArcadeEventRoutePlan plan;
-    NativeArcadeEventRouter router;
+    NativeArcadeEventRouter router = {0};
     NativeArcadeEventRouter before;
+    NativeArcadeEventRouter forged;
     NativeArcadeEventRouteTicket ticket;
     NativeArcadeEventRouteTicket stale;
+    NativeArcadeEventRouteTicket forged_ticket;
     NativeArcadeEventSinkBinding bindings[NATIVE_ARCADE_EVENT_ROUTE_COUNT];
     MockSink sinks[NATIVE_ARCADE_EVENT_ROUTE_COUNT];
     bool gameplay_published = false;
@@ -325,7 +375,7 @@ static void test_release_order_and_stale_tickets(void)
     puts("release after publication");
     CHECK(native_arcade_event_route_plan_build(&journal, &plan),
           "release fixture plan builds");
-    native_arcade_event_router_power_on(&router);
+    power_on_router(&router);
     init_sinks(sinks);
     bind_sinks(sinks, bindings);
     CHECK(native_arcade_event_router_reserve(
@@ -334,6 +384,20 @@ static void test_release_order_and_stale_tickets(void)
               router.state.phase == NATIVE_ARCADE_EVENT_ROUTE_RESERVED &&
               router.state.generation == 1,
           "all complete subsequences reserve under generation one");
+    forged = router;
+    forged_ticket = ticket;
+    forged.state.active_plan_identity ^= UINT64_C(1);
+    forged.state.identity =
+        native_arcade_event_route_state_identity(&forged.state);
+    forged_ticket.plan_identity = forged.state.active_plan_identity;
+    forged_ticket.state_identity = forged.state.identity;
+    memcpy(&before, &forged, sizeof(before));
+    CHECK(!native_arcade_event_route_state_valid(&forged.state) &&
+              !native_arcade_event_router_release(&forged, &forged_ticket) &&
+              !native_arcade_event_router_cancel(&forged, &forged_ticket) &&
+              memcmp(&forged, &before, sizeof(forged)) == 0 &&
+              sinks[NATIVE_ARCADE_EVENT_ROUTE_GAMEPLAY].release_calls == 0,
+          "re-sealed forged active plan/ticket cannot publish or cancel");
     stale = ticket;
     --stale.generation;
     memcpy(&before, &router, sizeof(before));
@@ -372,7 +436,7 @@ static void test_cancel_reverse_order_and_generation(void)
 {
     NativeArcadeEventJournal journal = all_routes_journal();
     NativeArcadeEventRoutePlan plan;
-    NativeArcadeEventRouter router;
+    NativeArcadeEventRouter router = {0};
     NativeArcadeEventRouteTicket first;
     NativeArcadeEventRouteTicket second;
     NativeArcadeEventSinkBinding bindings[NATIVE_ARCADE_EVENT_ROUTE_COUNT];
@@ -381,7 +445,7 @@ static void test_cancel_reverse_order_and_generation(void)
     puts("cancel and generation ownership");
     CHECK(native_arcade_event_route_plan_build(&journal, &plan),
           "cancel fixture plan builds");
-    native_arcade_event_router_power_on(&router);
+    power_on_router(&router);
     init_sinks(sinks);
     bind_sinks(sinks, bindings);
     cancel_order_count = 0;
@@ -413,10 +477,10 @@ static void test_zero_routes_wrap_and_pointer_free_state(void)
     NativeArcadeEventJournal journal = all_routes_journal();
     NativeArcadeEventRoutePlan empty_plan;
     NativeArcadeEventRoutePlan plan;
-    NativeArcadeEventRouter empty_router;
+    NativeArcadeEventRouter empty_router = {0};
     NativeArcadeEventRouter wrapped;
-    NativeArcadeEventRouter first_router;
-    NativeArcadeEventRouter second_router;
+    NativeArcadeEventRouter first_router = {0};
+    NativeArcadeEventRouter second_router = {0};
     NativeArcadeEventRouter before;
     NativeArcadeEventRouteTicket ticket;
     NativeArcadeEventRouteTicket first_ticket;
@@ -431,7 +495,7 @@ static void test_zero_routes_wrap_and_pointer_free_state(void)
     CHECK(native_arcade_event_route_plan_build(&empty, &empty_plan) &&
               empty_plan.count == 0,
           "empty journal with carried sequence builds empty plan");
-    native_arcade_event_router_power_on(&empty_router);
+    power_on_router(&empty_router);
     CHECK(native_arcade_event_router_reserve(
               &empty_router, &empty_plan, NULL, &ticket) &&
               empty_router.state.count == 0 &&
@@ -453,8 +517,8 @@ static void test_zero_routes_wrap_and_pointer_free_state(void)
 
     CHECK(native_arcade_event_route_plan_build(&journal, &plan),
           "pointer exclusion fixture plan builds");
-    native_arcade_event_router_power_on(&first_router);
-    native_arcade_event_router_power_on(&second_router);
+    power_on_router(&first_router);
+    power_on_router(&second_router);
     init_sinks(first_sinks);
     init_sinks(second_sinks);
     second_sinks[NATIVE_ARCADE_EVENT_ROUTE_GAMEPLAY].token_seed += 99;
@@ -477,7 +541,7 @@ static void test_full_capacity_without_truncation(void)
 {
     NativeArcadeEventJournal journal = {0};
     NativeArcadeEventRoutePlan plan;
-    NativeArcadeEventRouter router;
+    NativeArcadeEventRouter router = {0};
     NativeArcadeEventRouteTicket ticket;
     NativeArcadeEventSinkBinding
         bindings[NATIVE_ARCADE_EVENT_ROUTE_COUNT] = {{0}};
@@ -517,7 +581,7 @@ static void test_full_capacity_without_truncation(void)
     bindings[NATIVE_ARCADE_EVENT_ROUTE_RAW_AUDIO].reserve = mock_reserve;
     bindings[NATIVE_ARCADE_EVENT_ROUTE_RAW_AUDIO].cancel = mock_cancel;
     bindings[NATIVE_ARCADE_EVENT_ROUTE_RAW_AUDIO].release = mock_release;
-    native_arcade_event_router_power_on(&router);
+    power_on_router(&router);
     CHECK(native_arcade_event_router_reserve(
               &router, &plan, bindings, &ticket) &&
               sink.reserved_count == NATIVE_ARCADE_EVENT_JOURNAL_CAPACITY &&
@@ -533,6 +597,77 @@ static void test_full_capacity_without_truncation(void)
           "complete 710-entry subsequence releases without truncation");
 }
 
+static void attach_reentry_probe(
+    MockSink sinks[NATIVE_ARCADE_EVENT_ROUTE_COUNT], ReentryProbe *probe)
+{
+    size_t route;
+    for (route = 0; route < NATIVE_ARCADE_EVENT_ROUTE_COUNT; ++route) {
+        sinks[route].reentry = probe;
+    }
+}
+
+static void test_reentrant_callbacks(void)
+{
+    NativeArcadeEventJournal journal = all_routes_journal();
+    NativeArcadeEventRoutePlan plan;
+    NativeArcadeEventRouter router = {0};
+    NativeArcadeEventRouteTicket ticket = {0};
+    NativeArcadeEventSinkBinding bindings[NATIVE_ARCADE_EVENT_ROUTE_COUNT];
+    MockSink sinks[NATIVE_ARCADE_EVENT_ROUTE_COUNT];
+    ReentryProbe probe = {0};
+
+    puts("callback reentrancy and immutable dispatch snapshot");
+    CHECK(native_arcade_event_route_plan_build(&journal, &plan),
+          "reentry fixture plan builds");
+    power_on_router(&router);
+    CHECK(!native_arcade_event_router_power_on(&router),
+          "power-on cannot reset an initialized router");
+    CHECK(native_arcade_event_router_reset(&router) &&
+              router.state.generation == 0,
+          "checked idle reset retains the generation");
+    init_sinks(sinks);
+    bind_sinks(sinks, bindings);
+    probe.router = &router;
+    probe.plan = &plan;
+    probe.bindings = bindings;
+    probe.ticket = &ticket;
+    attach_reentry_probe(sinks, &probe);
+    CHECK(native_arcade_event_router_reserve(
+              &router, &plan, bindings, &ticket) &&
+              probe.attempts == NATIVE_ARCADE_EVENT_ROUTE_COUNT,
+          "all reserve callbacks reject power-on/reset and nested operations");
+
+    probe.attempts = 0;
+    probe.clobber_live_lease = true;
+    CHECK(native_arcade_event_router_release(&router, &ticket) &&
+              native_arcade_event_router_valid(&router) &&
+              probe.attempts == NATIVE_ARCADE_EVENT_ROUTE_COUNT &&
+              sinks[NATIVE_ARCADE_EVENT_ROUTE_GAMEPLAY].release_calls == 1 &&
+              sinks[NATIVE_ARCADE_EVENT_ROUTE_RAW_AUDIO].release_calls == 1 &&
+              sinks[NATIVE_ARCADE_EVENT_ROUTE_PRESENTATION].release_calls == 1,
+          "immutable snapshot completes all three releases despite live-lease clobber");
+
+    init_sinks(sinks);
+    bind_sinks(sinks, bindings);
+    memset(&ticket, 0, sizeof(ticket));
+    probe.ticket = &ticket;
+    probe.attempts = 0;
+    probe.clobber_live_lease = false;
+    attach_reentry_probe(sinks, &probe);
+    CHECK(native_arcade_event_router_reserve(
+              &router, &plan, bindings, &ticket),
+          "second reentry fixture reserves");
+    probe.attempts = 0;
+    probe.clobber_live_lease = true;
+    CHECK(native_arcade_event_router_cancel(&router, &ticket) &&
+              native_arcade_event_router_valid(&router) &&
+              probe.attempts == NATIVE_ARCADE_EVENT_ROUTE_COUNT &&
+              sinks[NATIVE_ARCADE_EVENT_ROUTE_GAMEPLAY].cancel_calls == 1 &&
+              sinks[NATIVE_ARCADE_EVENT_ROUTE_RAW_AUDIO].cancel_calls == 1 &&
+              sinks[NATIVE_ARCADE_EVENT_ROUTE_PRESENTATION].cancel_calls == 1,
+          "immutable snapshot completes all three cancels despite live-lease clobber");
+}
+
 int main(void)
 {
     test_plan_classification_and_validation();
@@ -541,6 +676,7 @@ int main(void)
     test_cancel_reverse_order_and_generation();
     test_zero_routes_wrap_and_pointer_free_state();
     test_full_capacity_without_truncation();
+    test_reentrant_callbacks();
     if (failures != 0) {
         fprintf(stderr, "%d event-router check(s) failed\n", failures);
         return 1;

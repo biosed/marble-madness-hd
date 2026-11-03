@@ -7,6 +7,9 @@ enum {
     ROUTER_PHASE_BUSY = 0xff,
 };
 
+static const uint64_t ROUTER_INITIALIZATION_COOKIE =
+    UINT64_C(0x4e41524556545231);
+
 _Static_assert(NATIVE_ARCADE_EVENT_ROUTE_COUNT == 3,
                "route identity assumes exactly three destinations");
 _Static_assert(NATIVE_ARCADE_EVENT_JOURNAL_CAPACITY <= UINT16_MAX,
@@ -153,28 +156,43 @@ static bool chronological_journal_valid(
     return native_arcade_event_journal_valid(&journal);
 }
 
-uint64_t native_arcade_event_route_plan_identity(
-    const NativeArcadeEventRoutePlan *plan)
+static uint64_t route_plan_identity_fields(
+    uint64_t journal_identity,
+    uint64_t journal_last_sequence,
+    uint16_t schema_major,
+    uint16_t schema_minor,
+    uint16_t count,
+    const uint16_t route_count[NATIVE_ARCADE_EVENT_ROUTE_COUNT],
+    const uint8_t *routes)
 {
     uint64_t hash = UINT64_C(14695981039346656037);
     size_t i;
+    hash = hash_domain(hash, "native-arcade-event-route-plan-v1");
+    hash = hash_u64(hash, journal_identity);
+    hash = hash_u64(hash, journal_last_sequence);
+    hash = hash_u16(hash, schema_major);
+    hash = hash_u16(hash, schema_minor);
+    hash = hash_u16(hash, count);
+    for (i = 0; i < NATIVE_ARCADE_EVENT_ROUTE_COUNT; ++i) {
+        hash = hash_u16(hash, route_count[i]);
+    }
+    for (i = 0; i < count; ++i) {
+        hash = hash_byte(hash, routes[i]);
+    }
+    return hash;
+}
+
+uint64_t native_arcade_event_route_plan_identity(
+    const NativeArcadeEventRoutePlan *plan)
+{
     if (plan == NULL ||
         plan->count > NATIVE_ARCADE_EVENT_JOURNAL_CAPACITY) {
         return 0;
     }
-    hash = hash_domain(hash, "native-arcade-event-route-plan-v1");
-    hash = hash_u64(hash, plan->journal_identity);
-    hash = hash_u64(hash, plan->journal_last_sequence);
-    hash = hash_u16(hash, plan->schema_major);
-    hash = hash_u16(hash, plan->schema_minor);
-    hash = hash_u16(hash, plan->count);
-    for (i = 0; i < NATIVE_ARCADE_EVENT_ROUTE_COUNT; ++i) {
-        hash = hash_u16(hash, plan->route_count[i]);
-    }
-    for (i = 0; i < plan->count; ++i) {
-        hash = hash_byte(hash, plan->route[i]);
-    }
-    return hash;
+    return route_plan_identity_fields(
+        plan->journal_identity, plan->journal_last_sequence,
+        plan->schema_major, plan->schema_minor, plan->count, plan->route_count,
+        plan->route);
 }
 
 bool native_arcade_event_route_plan_valid(
@@ -263,12 +281,19 @@ static bool grouped_journal_valid(const NativeArcadeEventRouteState *state)
 {
     NativeArcadeEventJournal journal = {0};
     bool seen[NATIVE_ARCADE_EVENT_JOURNAL_CAPACITY] = {false};
+    uint8_t routes[NATIVE_ARCADE_EVENT_JOURNAL_CAPACITY] = {0};
     uint64_t first_sequence;
     size_t offset = 0;
     size_t route;
     if (state->count == 0) {
         return chronological_journal_valid(
-            state->journal_identity, state->journal_last_sequence, 0, NULL);
+                   state->journal_identity, state->journal_last_sequence, 0,
+                   NULL) &&
+               state->active_plan_identity == route_plan_identity_fields(
+                   state->journal_identity, state->journal_last_sequence,
+                   NATIVE_ARCADE_EVENT_ROUTE_SCHEMA_MAJOR,
+                   NATIVE_ARCADE_EVENT_ROUTE_SCHEMA_MINOR, 0,
+                   state->route_count, routes);
     }
     if (state->journal_last_sequence < state->count) return false;
     first_sequence = state->journal_last_sequence - state->count + 1;
@@ -297,12 +322,18 @@ static bool grouped_journal_valid(const NativeArcadeEventRouteState *state)
                 return false;
             }
             seen[sequence_offset] = true;
+            routes[sequence_offset] = (uint8_t)route;
             previous_sequence = event->sequence;
         }
         offset += state->route_count[route];
     }
     if (offset != state->count) return false;
-    return native_arcade_event_journal_valid(&journal);
+    return native_arcade_event_journal_valid(&journal) &&
+           state->active_plan_identity == route_plan_identity_fields(
+               state->journal_identity, state->journal_last_sequence,
+               NATIVE_ARCADE_EVENT_ROUTE_SCHEMA_MAJOR,
+               NATIVE_ARCADE_EVENT_ROUTE_SCHEMA_MINOR, state->count,
+               state->route_count, routes);
 }
 
 bool native_arcade_event_route_state_valid(
@@ -351,7 +382,9 @@ static bool token_zero(const NativeArcadeEventSinkToken *token)
 bool native_arcade_event_router_valid(const NativeArcadeEventRouter *router)
 {
     size_t route;
-    if (router == NULL || !native_arcade_event_route_state_valid(&router->state)) {
+    if (router == NULL ||
+        router->initialization_cookie != ROUTER_INITIALIZATION_COOKIE ||
+        !native_arcade_event_route_state_valid(&router->state)) {
         return false;
     }
     for (route = 0; route < NATIVE_ARCADE_EVENT_ROUTE_COUNT; ++route) {
@@ -384,12 +417,27 @@ static void state_power_on(NativeArcadeEventRouteState *state,
     *state = next;
 }
 
-void native_arcade_event_router_power_on(NativeArcadeEventRouter *router)
+bool native_arcade_event_router_power_on(NativeArcadeEventRouter *router)
 {
     NativeArcadeEventRouter next = {0};
-    if (router == NULL) return;
+    if (router == NULL || router->initialization_cookie != 0) return false;
+    next.initialization_cookie = ROUTER_INITIALIZATION_COOKIE;
     state_power_on(&next.state, 0);
     *router = next;
+    return true;
+}
+
+bool native_arcade_event_router_reset(NativeArcadeEventRouter *router)
+{
+    NativeArcadeEventRouter next = {0};
+    if (router == NULL || !native_arcade_event_router_valid(router) ||
+        router->state.phase != NATIVE_ARCADE_EVENT_ROUTE_IDLE) {
+        return false;
+    }
+    next.initialization_cookie = ROUTER_INITIALIZATION_COOKIE;
+    state_power_on(&next.state, router->state.generation);
+    *router = next;
+    return true;
 }
 
 static bool binding_complete(const NativeArcadeEventSinkBinding *binding)
@@ -440,6 +488,7 @@ bool native_arcade_event_router_reserve(
         }
     }
 
+    next.initialization_cookie = ROUTER_INITIALIZATION_COOKIE;
     next.state.generation = router->state.generation + 1;
     next.state.active_plan_identity = plan->identity;
     next.state.journal_identity = plan->journal_identity;
@@ -517,21 +566,24 @@ bool native_arcade_event_router_cancel(
     NativeArcadeEventRouter *router,
     const NativeArcadeEventRouteTicket *ticket)
 {
+    NativeArcadeEventRouter snapshot;
     NativeArcadeEventRouter next = {0};
     uint64_t generation;
     size_t route;
     if (!ticket_matches(router, ticket)) return false;
-    generation = router->state.generation;
+    memcpy(&snapshot, router, sizeof(snapshot));
+    generation = snapshot.state.generation;
     router->state.phase = ROUTER_PHASE_BUSY;
     for (route = NATIVE_ARCADE_EVENT_ROUTE_COUNT; route != 0; --route) {
         size_t cancel_route = route - 1;
-        if (router->lease.held[cancel_route]) {
-            router->lease.binding[cancel_route].cancel(
-                router->lease.binding[cancel_route].context,
+        if (snapshot.lease.held[cancel_route]) {
+            snapshot.lease.binding[cancel_route].cancel(
+                snapshot.lease.binding[cancel_route].context,
                 (NativeArcadeEventRoute)cancel_route,
-                &router->lease.token[cancel_route]);
+                &snapshot.lease.token[cancel_route]);
         }
     }
+    next.initialization_cookie = ROUTER_INITIALIZATION_COOKIE;
     state_power_on(&next.state, generation);
     *router = next;
     return true;
@@ -541,24 +593,27 @@ bool native_arcade_event_router_release(
     NativeArcadeEventRouter *router,
     const NativeArcadeEventRouteTicket *ticket)
 {
+    NativeArcadeEventRouter snapshot;
     NativeArcadeEventRouter next = {0};
     uint64_t generation;
     size_t offset = 0;
     size_t route;
     if (!ticket_matches(router, ticket)) return false;
-    generation = router->state.generation;
+    memcpy(&snapshot, router, sizeof(snapshot));
+    generation = snapshot.state.generation;
     router->state.phase = ROUTER_PHASE_BUSY;
     for (route = 0; route < NATIVE_ARCADE_EVENT_ROUTE_COUNT; ++route) {
-        if (router->lease.held[route]) {
-            router->lease.binding[route].release(
-                router->lease.binding[route].context,
+        if (snapshot.lease.held[route]) {
+            snapshot.lease.binding[route].release(
+                snapshot.lease.binding[route].context,
                 (NativeArcadeEventRoute)route,
-                &router->lease.token[route],
-                &router->state.entries[offset],
-                router->state.route_count[route]);
+                &snapshot.lease.token[route],
+                &snapshot.state.entries[offset],
+                snapshot.state.route_count[route]);
         }
-        offset += router->state.route_count[route];
+        offset += snapshot.state.route_count[route];
     }
+    next.initialization_cookie = ROUTER_INITIALIZATION_COOKIE;
     state_power_on(&next.state, generation);
     *router = next;
     return true;

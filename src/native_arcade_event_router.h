@@ -116,6 +116,8 @@ typedef struct NativeArcadeEventRouteLease {
 } NativeArcadeEventRouteLease;
 
 typedef struct NativeArcadeEventRouter {
+    /* Operational initialization marker; excluded from semantic identity. */
+    uint64_t initialization_cookie;
     NativeArcadeEventRouteState state;
     /* Operational only: excluded from native_arcade_event_route_state_identity. */
     NativeArcadeEventRouteLease lease;
@@ -136,7 +138,14 @@ uint64_t native_arcade_event_route_state_identity(
 bool native_arcade_event_route_state_valid(
     const NativeArcadeEventRouteState *state);
 bool native_arcade_event_router_valid(const NativeArcadeEventRouter *router);
-void native_arcade_event_router_power_on(NativeArcadeEventRouter *router);
+
+/*
+ * First initialization requires zero-initialized storage.  It cannot be used
+ * as a reset and therefore fails during a sink callback.  reset accepts only
+ * an already-valid idle router and never rewinds its generation.
+ */
+bool native_arcade_event_router_power_on(NativeArcadeEventRouter *router);
+bool native_arcade_event_router_reset(NativeArcadeEventRouter *router);
 
 /*
  * Reserve every nonempty sink subsequence or none.  A later reservation

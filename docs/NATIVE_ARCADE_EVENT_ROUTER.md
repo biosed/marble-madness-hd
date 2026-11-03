@@ -53,6 +53,13 @@ a sink. Generation exhaustion fails before any callback. Callback/context
 pointers and opaque sink tokens are stored only in the operational lease; they
 are excluded from the pointer-free route-state identity.
 
+First initialization is checked and requires zero-initialized router storage.
+`native_arcade_event_router_power_on` is not a reset escape hatch. The separate
+reset operation accepts only a valid idle router and retains its generation;
+both operations therefore fail while any sink callback is running. Release and
+cancel dispatch from an immutable local lease snapshot, so a reentrant callback
+cannot suppress a later destination callback by mutating the public wrapper.
+
 The required host order is:
 
 1. build the complete journal and route plan;
