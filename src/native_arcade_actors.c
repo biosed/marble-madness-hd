@@ -1045,6 +1045,7 @@ bool native_arcade_slinky_contact(NativeArcadeActors *actors,
     size_t slot;
 
     if (!actors_usable(actors) || player == NULL ||
+        player->index >= NATIVE_ARCADE_PLAYER_SLOTS ||
         actors->race != NATIVE_ARCADE_RACE_BEGINNER) {
         return false;
     }

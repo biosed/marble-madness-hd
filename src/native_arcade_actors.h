@@ -275,6 +275,10 @@ bool native_arcade_slinkies_body(NativeArcadeActors *actors,
  * FUN_14E92: a player's slinky contact, inside its physics after
  * native_arcade_marble_contact. The player's x/y/z are the attempted position
  * and previous_* the saved one. True when a slinky box was touched.
+ *
+ * The player comes without its array, so its position can't be checked: the
+ * caller must pass the body at players[player->index]. An index outside the
+ * player pool is refused: false, with no change and no event.
  */
 bool native_arcade_slinky_contact(NativeArcadeActors *actors,
                                   NativeArcadeBody *player,

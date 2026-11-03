@@ -50,7 +50,7 @@ typedef struct StreamSpan {
     uint32_t hash;
 } StreamSpan;
 
-/* One marble row per arcade body; flags below; hash of all live slinkies. */
+/* One marble row per arcade body; flags below; hash of the whole slinky pool. */
 typedef struct SlinkyRow {
     int frame;
     int stream;
@@ -3993,6 +3993,53 @@ static void test_stream_no_change(void)
     CHECK(state_hash(&actors) == before && events.count == 0, "stream: high bound, no change");
 }
 
+/* A player passed alone: an index outside the pool is refused before anything changes. */
+static void test_slinky_contact_player_index(void)
+{
+    static const uint8_t bad_indices[] = {NATIVE_ARCADE_PLAYER_SLOTS, 255};
+    NativeArcadeActors actors;
+    NativeArcadeActorEvents events;
+    NativeArcadeBody marble;
+    NativeArcadeSlinky *s = &actors.slinkies[3];
+    size_t i;
+
+    for (i = 0; i < COUNT(bad_indices); ++i) {
+        uint32_t before;
+
+        native_arcade_actors_init(&actors, NATIVE_ARCADE_RACE_BEGINNER, flat_ground, NULL);
+        reset_events(&events);
+        native_arcade_actors_stream(&actors, 5, 6, &events);
+        marble = marble_at(s->x, s->y, s->layer);
+        marble.velocity_x = 1234;
+        marble.previous_x = s->x - 100;
+        marble.previous_y = s->y;
+        marble.index = bad_indices[i];
+        before = state_hash(&actors);
+        reset_events(&events);
+        CHECK(!native_arcade_slinky_contact(&actors, &marble, &events),
+              "player index %d: refused", bad_indices[i]);
+        CHECK(state_hash(&actors) == before && events.count == 0 && !events.overflowed,
+              "player index %d: no change, no event", bad_indices[i]);
+        CHECK(marble.x == s->x && marble.y == s->y && marble.velocity_x == 1234 &&
+                  marble.state == NATIVE_ARCADE_MARBLE_NORMAL && marble.counter_56 == 0,
+              "player index %d: the marble is left alone", bad_indices[i]);
+    }
+
+    /* The same contact from the last index in the pool does land. */
+    native_arcade_actors_init(&actors, NATIVE_ARCADE_RACE_BEGINNER, flat_ground, NULL);
+    reset_events(&events);
+    native_arcade_actors_stream(&actors, 5, 6, &events);
+    marble = marble_at(s->x, s->y, s->layer);
+    marble.velocity_x = 1234;
+    marble.previous_x = s->x - 100;
+    marble.previous_y = s->y;
+    marble.index = NATIVE_ARCADE_PLAYER_SLOTS - 1;
+    reset_events(&events);
+    CHECK(native_arcade_slinky_contact(&actors, &marble, &events) &&
+              s->target == NATIVE_ARCADE_PLAYER_SLOTS - 1 && events.count > 0,
+          "player index: the last one in the pool is accepted");
+}
+
 /* Bad player arguments refused by every entry that takes them. */
 static void test_bad_players(void)
 {
@@ -4081,6 +4128,7 @@ int main(void)
     test_steelie_order_and_links();
     test_stream_no_change();
     test_bad_players();
+    test_slinky_contact_player_index();
     test_hash_covers_every_field();
     test_lifecycle_goldens();
     test_fail_closed();
