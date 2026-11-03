@@ -63,7 +63,77 @@ static const NativeLevel test_level = {
     0,
     NULL,
     0.0f,
+    false,
 };
+
+static void test_arcade_planar_adapter(void)
+{
+    NativeLevel arcade = test_level;
+    NativeLevel slope_arcade;
+    CourseSurface slope = test_surface;
+    NativeGame game;
+    NativeGame slope_game;
+    int32_t first_position_x;
+    int32_t first_position_y;
+
+    puts("30 Hz arcade planar gameplay adapter");
+    arcade.name = "ARCADE PLANAR TEST";
+    arcade.spawn = (Vec3){4.375f, 4.375f, 0.155f};
+    arcade.marble_radius = 0.155f;
+    arcade.arcade_physics_enabled = true;
+    native_game_init(&game, &arcade);
+    native_game_start(&game);
+    game.countdown_time = 0;
+
+    native_game_add_trackball_counts(&game, -2, -2);
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0});
+    first_position_x = game.arcade_planar_body.position_x;
+    first_position_y = game.arcade_planar_body.position_y;
+    CHECK(first_position_x == 0x008bfd40 &&
+              first_position_y == 0x008c02c0 &&
+              game.arcade_planar_body.velocity_x == -456 &&
+              game.arcade_planar_body.velocity_y == 304,
+          "the first native body matches the live MAME fixed-point trace");
+
+    for (int tick = 0; tick < 3; ++tick) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0});
+    }
+    CHECK(game.arcade_planar_body.position_x == first_position_x &&
+              game.arcade_planar_body.position_y == first_position_y,
+          "one exact arcade body is scheduled across four 120 Hz ticks");
+    CHECK(fabsf(game.marble_position.x -
+                    (float)first_position_x /
+                        (4.0f * (float)(1u << ARCADE_PHYSICS_XY_SHIFT))) <
+                  0.000001f &&
+              fabsf(game.marble_position.y -
+                    (float)first_position_y /
+                        (4.0f * (float)(1u << ARCADE_PHYSICS_XY_SHIFT))) <
+                  0.000001f,
+          "the smoothed native position lands on the exact body target");
+
+    native_game_add_trackball_counts(&game, -2, -2);
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0});
+    CHECK(game.arcade_planar_body.position_x == 0x008bf8b8 &&
+              game.arcade_planar_body.position_y == 0x008c06b0 &&
+              game.arcade_planar_body.velocity_x == -855 &&
+              game.arcade_planar_body.velocity_y == 513,
+          "the second scheduled body preserves MAME input/integrate/drag order");
+
+    slope.slope_x = 0.25f;
+    slope_arcade = arcade;
+    slope_arcade.surfaces = &slope;
+    native_game_init(&slope_game, &slope_arcade);
+    native_game_start(&slope_game);
+    slope_game.countdown_time = 0;
+    native_game_update_controls(&slope_game, 1.0f / 120.0f,
+                                (NativeControls){0});
+    CHECK(slope_game.arcade_planar_body.velocity_x == -0x1000 &&
+              slope_game.arcade_planar_body.velocity_y == 0,
+          "a 2-raw-per-cell native slope feeds the exact arcade impulse");
+}
 
 /* Two overlapping course-v1 decks exercise the z-aware production path. */
 static const NativeCourseType course_level_types[] = {
@@ -292,6 +362,7 @@ static const NativeLevel next_test_level = {
     0,
     NULL,
     0.0f,
+    false,
 };
 
 static const NativeHazardSpec test_muncher = {
@@ -329,6 +400,7 @@ static const NativeLevel muncher_test_level = {
     0,
     NULL,
     0.0f,
+    false,
 };
 
 static const NativeHazardSpec acid_test_spec = {
@@ -366,6 +438,7 @@ static const NativeLevel acid_test_level = {
     0,
     NULL,
     0.0f,
+    false,
 };
 
 static const CourseSurface popup_test_surface = {
@@ -407,6 +480,7 @@ static const NativeLevel popup_test_level = {
     0,
     NULL,
     0.0f,
+    false,
 };
 
 static const CourseSurface wave_test_surface = {
@@ -444,6 +518,7 @@ static const NativeLevel wave_test_level = {
     1,
     NULL,
     0.0f,
+    false,
 };
 
 static void prepare_playing(NativeGame *game)
@@ -2632,6 +2707,7 @@ static void test_course_dynamic_overlay_consumers(void)
 int main(void)
 {
     test_arcade_screen_controls();
+    test_arcade_planar_adapter();
     test_landing_threshold();
     test_shatter_lifecycle();
     test_marble_rolls_off_edges();

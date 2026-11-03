@@ -87,16 +87,20 @@ static void verify_practice_bar_collisions(void)
 
 static void verify_practice_terrain_risers(void)
 {
-    const NativeCourseAsset *practice =
-        native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_PRACTICE)->course;
-    const NativeCourseAsset *beginner =
-        native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_BEGINNER)->course;
+    const NativeLevel *practice_level =
+        native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_PRACTICE);
+    const NativeLevel *beginner_level =
+        native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_BEGINNER);
+    const NativeCourseAsset *practice = practice_level->course;
+    const NativeCourseAsset *beginner = beginner_level->course;
     size_t riser_count = 0;
 
     assert((practice->required_features &
             NATIVE_COURSE_FEATURE_TERRAIN_RISERS) != 0);
     assert((beginner->required_features &
             NATIVE_COURSE_FEATURE_TERRAIN_RISERS) == 0);
+    assert(practice_level->arcade_physics_enabled);
+    assert(!beginner_level->arcade_physics_enabled);
     for (size_t patch_index = 0; patch_index < practice->patch_count;
          ++patch_index) {
         const NativeCoursePatch *patch = &practice->patches[patch_index];

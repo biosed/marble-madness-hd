@@ -36,7 +36,7 @@ HD_GPU_OVERLAY_TEST_OBJECTS := $(BUILD)/hd_gpu_overlay_test.o \
 	$(BUILD)/hd_gpu.o $(BUILD)/native_game.o $(BUILD)/levels.o \
 	$(BUILD)/levels_beginner_intermediate.o $(BUILD)/levels_aerial_silly.o \
 	$(BUILD)/levels_ultimate.o $(BUILD)/native_course.o \
-	$(BUILD)/native_course_dynamic.o
+	$(BUILD)/native_course_dynamic.o $(BUILD)/arcade_physics.o
 
 $(BUILD)/hd_gpu_overlay_test.o: tests/hd_gpu_overlay_test.c \
 		src/hd_gpu.h src/render_view.h src/native_game.h | $(BUILD)

@@ -1,6 +1,7 @@
 #include "native_game.h"
 #include "native_course.h"
 
+#include <limits.h>
 #include <math.h>
 #include <string.h>
 
@@ -153,6 +154,136 @@ static const float steelie_max_speed = 5.0f;
 static const float steelie_recoil_time = 0.70f;
 static const float steelie_recoil_speed = 2.2f;
 
+/*
+ * The authored arcade grid is one quarter of a native world unit per cell.
+ * The 68010 advances one signed 19-fractional-bit planar body at 30 Hz; the
+ * adapter spreads each exact fixed-point displacement across four 120 Hz
+ * simulation ticks while retaining the integer body as authoritative state.
+ */
+static const float arcade_body_seconds = 1.0f / 30.0f;
+/* Full keyboard/gamepad deflection represents a fast 32-count body sweep. */
+static const float arcade_normalized_input_counts = 32.0f;
+static const double arcade_position_units_per_world =
+    4.0 * (double)(UINT32_C(1) << ARCADE_PHYSICS_XY_SHIFT);
+static const double arcade_velocity_units_per_world_second =
+    (double)(UINT32_C(1) << ARCADE_PHYSICS_XY_SHIFT) /
+    (0.25 * 30.0);
+
+static int32_t rounded_i32(double value)
+{
+    if (!isfinite(value)) return 0;
+    if (value <= (double)INT32_MIN) return INT32_MIN;
+    if (value >= (double)INT32_MAX) return INT32_MAX;
+    return (int32_t)llround(value);
+}
+
+static int8_t clamped_i8(int32_t value)
+{
+    if (value < INT8_MIN) return INT8_MIN;
+    if (value > INT8_MAX) return INT8_MAX;
+    return (int8_t)value;
+}
+
+static int16_t arcade_gradient_from_normal(float horizontal, float vertical)
+{
+    long gradient;
+    if (!isfinite(horizontal) || !isfinite(vertical) ||
+        !(vertical > 0.000001f)) {
+        return 0;
+    }
+    gradient = lroundf((-horizontal / vertical) * 8.0f);
+    if (gradient < INT16_MIN) return INT16_MIN;
+    if (gradient > INT16_MAX) return INT16_MAX;
+    return (int16_t)gradient;
+}
+
+static float arcade_position_to_world(int32_t position)
+{
+    return (float)((double)position / arcade_position_units_per_world);
+}
+
+static void reset_arcade_planar_body(NativeGame *game)
+{
+    game->arcade_planar_body = (ArcadePlanarBody){
+        rounded_i32((double)game->marble_position.x *
+                    arcade_position_units_per_world),
+        rounded_i32((double)game->marble_position.y *
+                    arcade_position_units_per_world),
+        0,
+        0,
+    };
+    game->arcade_body_time = 0;
+    game->arcade_trackball_x = 0;
+    game->arcade_trackball_y = 0;
+}
+
+static void sync_arcade_planar_body(NativeGame *game)
+{
+    game->arcade_planar_body.position_x = rounded_i32(
+        (double)game->marble_position.x * arcade_position_units_per_world);
+    game->arcade_planar_body.position_y = rounded_i32(
+        (double)game->marble_position.y * arcade_position_units_per_world);
+    game->arcade_planar_body.velocity_x = rounded_i32(
+        (double)game->marble_velocity.x *
+        arcade_velocity_units_per_world_second);
+    game->arcade_planar_body.velocity_y = rounded_i32(
+        (double)game->marble_velocity.y *
+        arcade_velocity_units_per_world_second);
+}
+
+static void update_arcade_planar_body(NativeGame *game, float dt,
+                                      const NativeSurfaceSample *sample,
+                                      bool supported, float input_x,
+                                      float input_y)
+{
+    if (game->arcade_body_time <= 0.000001f) {
+        int32_t trackball_x = game->arcade_trackball_x;
+        int32_t trackball_y = game->arcade_trackball_y;
+        ArcadePlanarStep step = {0};
+        float target_x;
+        float target_y;
+        trackball_x += (int32_t)lroundf(
+            fmaxf(-1.0f, fminf(1.0f, input_x)) *
+            arcade_normalized_input_counts);
+        trackball_y -= (int32_t)lroundf(
+            fmaxf(-1.0f, fminf(1.0f, input_y)) *
+            arcade_normalized_input_counts);
+        game->arcade_trackball_x = 0;
+        game->arcade_trackball_y = 0;
+        step.trackball_x = clamped_i8(trackball_x);
+        step.trackball_y = clamped_i8(trackball_y);
+        step.input_enabled = supported;
+        step.drag_mode = ARCADE_DRAG_DEFAULT;
+        if (supported && sample != NULL) {
+            step.gradient_x = arcade_gradient_from_normal(
+                sample->normal.x, sample->normal.z);
+            step.gradient_y = arcade_gradient_from_normal(
+                sample->normal.y, sample->normal.z);
+        }
+        if (game->dizzy_time > 0) {
+            const float elapsed =
+                game->dizzy_severity / 30.0f - game->dizzy_time;
+            float level = fminf(
+                31.0f,
+                30.0f * fminf(fmaxf(elapsed, 0), game->dizzy_time));
+            step.player_state = 1;
+            step.loss_of_control_counter =
+                clamped_i8((int32_t)lroundf(level));
+        }
+        arcade_physics_planar_step(&game->arcade_planar_body, &step);
+        target_x = arcade_position_to_world(
+            game->arcade_planar_body.position_x);
+        target_y = arcade_position_to_world(
+            game->arcade_planar_body.position_y);
+        game->marble_velocity.x =
+            (target_x - game->marble_position.x) / arcade_body_seconds;
+        game->marble_velocity.y =
+            (target_y - game->marble_position.y) / arcade_body_seconds;
+        game->arcade_body_time += arcade_body_seconds;
+    }
+    game->arcade_body_time -= dt;
+}
+
 static bool surface_is_safe_checkpoint(const CourseSurface *surface)
 {
     const float minimum_deck_span = 4.0f;
@@ -249,6 +380,7 @@ static const NativeLevel practice_level = {
     0,
     NULL,
     0.0f,
+    false,
 };
 
 const NativeLevel *native_practice_level(void)
@@ -999,6 +1131,7 @@ void native_game_start_with_carry(NativeGame *game, float carried_time)
     }
     game->camera_x = game->marble_position.x;
     game->camera_y = game->marble_position.y;
+    reset_arcade_planar_body(game);
     reset_steelie(game);
     reset_hazards(game);
     reset_wave_ramps(game);
@@ -1028,6 +1161,7 @@ void native_game_init(NativeGame *game, const NativeLevel *level)
     game->checkpoint_course_face = native_course_invalid_face_ref();
     game->camera_x = level->spawn.x;
     game->camera_y = level->spawn.y;
+    reset_arcade_planar_body(game);
     reset_steelie(game);
     reset_hazards(game);
     reset_wave_ramps(game);
@@ -1104,6 +1238,7 @@ static void respawn(NativeGame *game, bool emit_fall)
     }
     game->marble_velocity = (Vec3){0, 0, 0};
     game->marble_angular_velocity = (Vec3){0, 0, 0};
+    reset_arcade_planar_body(game);
     game->grounded = true;
     game->dizzy_time = 0;
     game->shatter_time = 0;
@@ -1958,10 +2093,12 @@ static void update_playing(NativeGame *game, float dt, float input_x,
     bool was_grounded = game->grounded;
     bool shattered = false;
     bool launched = false;
+    bool arcade_planar_updated = false;
 
     update_wave_ramps(game);
 
-    if (game->dizzy_time > 0) {
+    if (game->dizzy_time > 0 &&
+        !game->level->arcade_physics_enabled) {
         const float elapsed = game->dizzy_severity / 30.0f - game->dizzy_time;
         const float level = fminf(31.0f, 30.0f * fminf(fmaxf(elapsed, 0), game->dizzy_time));
         const float authority = (31.0f - level) / 32.0f;
@@ -2012,6 +2149,34 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                 game->grounded = false;
                 supported = false;
                 launched = true;
+            } else if (game->level->arcade_physics_enabled) {
+                float slope_x = -normal.x / normal.z;
+                float slope_y = -normal.y / normal.z;
+                update_arcade_planar_body(game, dt, &sample, true,
+                                          input_x, input_y);
+                arcade_planar_updated = true;
+                game->marble_velocity.z = sample.surface_velocity.z +
+                    slope_x * (game->marble_velocity.x -
+                               sample.surface_velocity.x) +
+                    slope_y * (game->marble_velocity.y -
+                               sample.surface_velocity.y);
+                tangent_velocity = vec3_sub(
+                    game->marble_velocity, sample.surface_velocity);
+                rolling_target = vec3_scale(
+                    vec3_cross(normal, tangent_velocity),
+                    1.0f / game->marble_radius);
+                rolling_blend =
+                    1.0f - expf(-material_grip(material) * dt);
+                game->marble_angular_velocity = vec3_add(
+                    game->marble_angular_velocity,
+                    vec3_scale(vec3_sub(rolling_target,
+                                        game->marble_angular_velocity),
+                               rolling_blend));
+                spin = vec3_dot(game->marble_angular_velocity, normal);
+                game->marble_angular_velocity = vec3_sub(
+                    game->marble_angular_velocity,
+                    vec3_scale(normal,
+                               spin * (1.0f - expf(-1.2f * dt))));
             } else {
                 acceleration = vec3_sub(
                     acceleration,
@@ -2046,11 +2211,22 @@ static void update_playing(NativeGame *game, float dt, float input_x,
         }
     }
 
+    if (game->level->arcade_physics_enabled &&
+        !arcade_planar_updated) {
+        update_arcade_planar_body(game, dt, NULL, false,
+                                  input_x, input_y);
+    }
     if (!supported && !launched) {
-        game->marble_velocity = vec3_add(game->marble_velocity,
-                                         vec3_scale(gravity, dt));
-        game->marble_velocity = vec3_scale(game->marble_velocity,
-                                           expf(-0.025f * dt));
+        if (game->level->arcade_physics_enabled) {
+            game->marble_velocity.z =
+                (game->marble_velocity.z + gravity.z * dt) *
+                expf(-0.025f * dt);
+        } else {
+            game->marble_velocity = vec3_add(game->marble_velocity,
+                                             vec3_scale(gravity, dt));
+            game->marble_velocity = vec3_scale(game->marble_velocity,
+                                               expf(-0.025f * dt));
+        }
     }
     game->marble_position = vec3_add(game->marble_position,
                                      vec3_scale(game->marble_velocity, dt));
@@ -2074,6 +2250,9 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                 game->marble_radius)) {
             game->marble_position = (Vec3){position.x, position.y, position.z};
             game->marble_velocity = (Vec3){velocity.x, velocity.y, velocity.z};
+            if (game->level->arcade_physics_enabled) {
+                sync_arcade_planar_body(game);
+            }
         }
     }
 
@@ -2309,14 +2488,28 @@ void native_game_update(NativeGame *game, float dt, uint32_t input)
     native_game_update_controls(game, dt, controls);
 }
 
+void native_game_add_trackball_counts(NativeGame *game,
+                                      int16_t trackball_x,
+                                      int16_t trackball_y)
+{
+    if (game == NULL || game->level == NULL ||
+        !game->level->arcade_physics_enabled ||
+        game->mode != GAME_PLAYING || game->countdown_time > 0 ||
+        game->player_captured || game->shatter_time > 0) {
+        return;
+    }
+    game->arcade_trackball_x += trackball_x;
+    game->arcade_trackball_y += trackball_y;
+}
+
 NativeControls native_controls_from_screen(float screen_right,
                                            float screen_down,
                                            uint32_t actions)
 {
     NativeControls controls = {
-        marble_world_x(screen_right, screen_down),
-        marble_world_y(screen_right, screen_down),
-        actions,
+        .move_x = marble_world_x(screen_right, screen_down),
+        .move_y = marble_world_y(screen_right, screen_down),
+        .actions = actions,
     };
     return controls;
 }
@@ -2350,6 +2543,16 @@ uint64_t native_game_state_hash(const NativeGame *game)
     hash = hash_bytes(hash, &game->marble_velocity, sizeof(game->marble_velocity));
     hash = hash_bytes(hash, &game->marble_angular_velocity,
                       sizeof(game->marble_angular_velocity));
+    hash = hash_bytes(hash, &game->level->arcade_physics_enabled,
+                      sizeof(game->level->arcade_physics_enabled));
+    hash = hash_bytes(hash, &game->arcade_planar_body,
+                      sizeof(game->arcade_planar_body));
+    hash = hash_bytes(hash, &game->arcade_body_time,
+                      sizeof(game->arcade_body_time));
+    hash = hash_bytes(hash, &game->arcade_trackball_x,
+                      sizeof(game->arcade_trackball_x));
+    hash = hash_bytes(hash, &game->arcade_trackball_y,
+                      sizeof(game->arcade_trackball_y));
     hash = hash_bytes(hash, &game->marble_orientation,
                       sizeof(game->marble_orientation));
     hash = hash_bytes(hash, &game->checkpoint, sizeof(game->checkpoint));

@@ -107,6 +107,7 @@ static const NativeLevel beginner_level = {
     0,
     NULL,
     0.0f,
+    false,
 };
 
 /*
@@ -156,6 +157,7 @@ static const NativeLevel intermediate_level = {
     sizeof(intermediate_wave_ramps) / sizeof(intermediate_wave_ramps[0]),
     NULL,
     0.0f,
+    false,
 };
 
 const NativeLevel *native_beginner_level(void)

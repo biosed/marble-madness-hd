@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "arcade_physics.h"
 #include "native_course.h"
 #include "native_course_dynamic.h"
 #include "screen_basis.h"
@@ -167,6 +168,8 @@ typedef struct NativeLevel {
     const NativeCourseAsset *course;
     /* Optional per-level radius; non-finite/non-positive keeps legacy 0.72. */
     float marble_radius;
+    /* Opt in to the fixed-point 30 Hz arcade planar handling adapter. */
+    bool arcade_physics_enabled;
 } NativeLevel;
 
 typedef enum GameMode {
@@ -235,6 +238,10 @@ typedef struct NativeGame {
     Vec3 marble_position;
     Vec3 marble_velocity;
     Vec3 marble_angular_velocity;
+    ArcadePlanarBody arcade_planar_body;
+    float arcade_body_time;
+    int32_t arcade_trackball_x;
+    int32_t arcade_trackball_y;
     Quaternion previous_marble_orientation;
     Quaternion marble_orientation;
     Vec3 checkpoint;
@@ -302,6 +309,10 @@ bool native_game_advance_level(NativeGame *game, const NativeLevel *next_level);
 void native_game_update(NativeGame *game, float dt, uint32_t input);
 void native_game_update_controls(NativeGame *game, float dt,
                                  NativeControls controls);
+/* Adds unaccelerated hardware counts in the arcade's planar X/Y axes. */
+void native_game_add_trackball_counts(NativeGame *game,
+                                      int16_t trackball_x,
+                                      int16_t trackball_y);
 bool native_level_height(const NativeLevel *level, float x, float y,
                          float *height, unsigned *surface_index);
 bool native_wave_ramp_sample(const NativeLevel *level,

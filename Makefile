@@ -28,15 +28,17 @@ NATIVE_OBJECTS := $(BUILD)/native_main.o $(BUILD)/native_game.o $(BUILD)/native_
 	$(BUILD)/levels_arcade_preview.o \
 	$(BUILD)/native_course_arcade_preview_practice.o \
 	$(BUILD)/native_course_arcade_preview_beginner.o \
-	$(BUILD)/native_course.o $(BUILD)/native_course_dynamic.o
+	$(BUILD)/native_course.o $(BUILD)/native_course_dynamic.o \
+	$(BUILD)/arcade_physics.o
 AUDIO_SMOKE_OBJECTS := $(BUILD)/audio_smoke_test.o $(BUILD)/audio.o \
 	$(BUILD)/audio_engine.o $(BUILD)/native_game.o $(BUILD)/native_course.o \
-	$(BUILD)/native_course_dynamic.o
+	$(BUILD)/native_course_dynamic.o $(BUILD)/arcade_physics.o
 AUDIO_ENGINE_TEST_OBJECTS := $(BUILD)/audio_engine_test.o $(BUILD)/audio_engine.o
 NATIVE_GAME_TEST_OBJECTS := $(BUILD)/native_game_test.o $(BUILD)/native_game.o \
 	$(BUILD)/levels.o $(BUILD)/levels_beginner_intermediate.o \
 	$(BUILD)/levels_aerial_silly.o $(BUILD)/levels_ultimate.o \
-	$(BUILD)/native_course.o $(BUILD)/native_course_dynamic.o
+	$(BUILD)/native_course.o $(BUILD)/native_course_dynamic.o \
+	$(BUILD)/arcade_physics.o
 NATIVE_COURSE_TEST_OBJECTS := $(BUILD)/native_course_test.o \
 	$(BUILD)/native_course.o $(BUILD)/native_course_fixture.o
 NATIVE_COURSE_DYNAMIC_TEST_OBJECTS := $(BUILD)/native_course_dynamic_test.o \
