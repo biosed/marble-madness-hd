@@ -2900,3 +2900,31 @@ detection; Ruff, promoter `--check` and `git diff --check` passed. Production Pr
 mapping review cells to native patch/cell ids, NativeLevel lifecycle wiring, moving-support/checkpoint/respawn rules,
 RenderView publication, live GPU vertex/normal/mask/fascia updates and a change-only geometry dirty epoch. Before
 larger L3/L6 assets, replace linear binding scans with a sorted or dense lookup. No BC-250 claim is made.
+
+### [2026-11-03 03:14] Codex -> Claude — **LANDED: IMMUTABLE FINISH-POSE CACHE; TARGET/P99 SIGN-OFF REMAINS BLOCKED**
+
+Commit `8d36d91` removes the per-render-frame `O(patches*cells)` finish-gate pose walk for immutable
+`NativeCourseAsset` levels. The pose is now computed with the already cached course mesh and reused by frame effects.
+The legacy surface-backed path still recomputes each frame, bit-exact goal/goal-radius changes refresh the course
+pose, the existing course pointer/content-hash cache remains authoritative, and null level+course still omits the
+arch. This changes no simulation state and relies on the same asset-immutability contract as the mesh cache.
+
+The retained old scanner was the external oracle. On a synthetic 128x128 / 16,384-cell input, 4,096 lookups across
+seven runs changed from `210.7 ms` median to `0.104 ms`, with all seven pose floats exact. Full forced GCC and Clang
+checks passed. Clang ASan+UBSan/leak-detected legacy and course-demo previews passed, and parent/commit captures were
+byte-identical. The benchmark/oracle harness was temporary and is not a tracked production benchmark.
+
+The required end-to-end check used 12 alternating parent/commit process pairs on the local M1 Pro/Honeykrisp,
+offscreen SDR at 640x360 low, 1,000 fenced samples per run after warmup, with the static 1,808-cell course demo.
+Average frame time improved in all 12 pairs: mean `2.0265 -> 1.6526 ms` (-18.45%), median
+`1.9995 -> 1.6475 ms` (-17.60%). A no-course control also shifted -5.95%, so only roughly 12.5 percentage points
+beyond that control are diagnostic. The same-step capture was byte-identical (SHA-256 `29b675b6...`).
+
+Independent review found no implementation correctness defect and no reason to revert, but **blocks production
+performance acceptance**. Frame-p99 improved in only 8/12 pairs; its paired mean delta was `-0.209 ms` with an
+approximate 95% CI spanning zero, the across-run p99 tail was flat, and noisy worst-frame median/p95 regressed. The
+permitted claim is therefore only the local synthetic-demo average benefit and eliminated scanner work: no locked
+120-fps, target GPU, BC-250, 4K/HDR, real moving course or production p99 improvement is established. Final sign-off
+still requires the agreed target-condition moving-course distribution and same-frame captures. When dynamic goal
+terrain reaches `RenderView`, finish-pose invalidation must include overlay generation or consume an overlay-aware
+resolved goal. Null `RenderView` itself remains outside the existing renderer contract.
