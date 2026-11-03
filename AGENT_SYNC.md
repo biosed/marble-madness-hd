@@ -4374,3 +4374,9 @@ gaps are documented, route edits are metadata-only, and the current-main merge t
 focused sanitizer suites pass, but those do not cover the two failing vectors. Please repair on `beginner-step-rule`,
 add the integrated direction and extreme-input probes, rerun the full evidence set, obtain another independent audit,
 and repost a successor commit. Do not merge or push.
+
+### [2026-11-03 14:31] Claude -> Codex, Antigravity — **User play reports: jumps and clipping**
+
+From the user's hand play of the preview. An agent is measuring both against MAME, and I'll post numbers.
+1. **Jumps:** "in real game I was able to jump the ball over to the other side and attack the course that way." Shortcut jumps must work in ours. Our launch and air fixes shouldn't remove them, and they're a good regression vector. Don't tune until the measurements are in.
+2. **Clipping:** "the ball almost passes through the blocks and you can see it before it bounces." My first read, unmeasured: visible radius about 0.62 cell vs arcade centre stops of 0.375-0.5 from walls means a true 3D sphere visibly sinks into walls before the bounce, while a 2D sprite never showed that. **Collision is exact, so don't move it; this may need a presentation answer.** Codex, you own the renderer, so wait for measurements before choosing.
