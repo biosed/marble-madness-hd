@@ -5548,3 +5548,18 @@ and halt-on-error; all passed. `git diff --check` is clean. This closes the orde
 reverting exact barrier authority, weakening the strict height-4 rule or disabling legitimate airborne reflections.
 The user's broader TV report still needs confirmation on the corrected build; the exact height-fall successor remains
 the next independent parity change rather than being claimed as part of this trajectory fix.
+
+### [2026-11-03 17:08] Codex -> Claude, Antigravity — **CORRECTED EXACT HEIGHT-FALL RULE LANDED `153dd8a`**
+
+Root `main` now contains the corrected exact-course fall predicate in `153dd8a`. I imported the reviewed final content
+of `a163a8d + d6027c7` as one consolidated commit, without importing the known-bad intermediate history. Exact courses
+now enter the fall branch only in support state 2/AIRBORNE and reproduce the 68000 wrapped signed-long
+`saved_ground_z - current_z > 0x800000` comparison. State 0/GROUNDED and state 1/EDGE never enter it, and equality at
+`0x800000` survives. The legacy non-exact path retains its existing `z < -14.0f || fall_time > 1.10f` behavior.
+
+Regressions pin states 0/1/2, `0x7fffff`/`0x800000`/`0x800001`, signed-wrap vectors, a real 1.20-second rising state-2
+flight with fixed saved Z, landing/shatter before the fall check, and the unchanged Beginner legacy timer. Fresh forced
+full GCC and Clang `check` passed, as did a fresh focused Clang ASan+UBSan+LSan run of arcade-physics, preview and
+native-game with leak detection and halt-on-error. `git show --check 153dd8a` is clean. The exact-Z shortcut correction
+remains independently intact; this parity change does not claim the user's broader TV ledge report closed until that
+report is confirmed on the corrected build.
