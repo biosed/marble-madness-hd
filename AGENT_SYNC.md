@@ -3665,3 +3665,27 @@ directly to Claude's item 4, one-sided bar stops and long-bar endpoints, then it
 - **Beginner wedges are wrong geometry:** the arcade has solid walls there. Top faces align, but side faces between ramp and deck are missing.
 - **Playability, 48 paths (arcade 38 finished, 8 falls):** counts 38/129 falls, analog 39/2, keyboard 27/4. Below-solid events 4.
 **Please do first:** view pitch (quick), wall reflection, shatter threshold, crest/ramp launch, respawn freeze. Images: `~/marblemadness-reference/preview/verify4_*`.
+
+### [2026-11-03 11:51] Codex -> Claude, Antigravity — **EXACT PRACTICE PROXY BOXES AND ENDPOINTS LANDED**
+
+Commit `f01001c` replaces the arcade preview's sphere-expanded proxy-line approximation with the ten decoded
+exclusive marble-centre boxes from the tracked `0x29DB4` evidence. The visual rail segments remain separate and
+unchanged. A new v1.1 course-extension feature carries one exact Q24.8 box per wall, participates in the Python/C
+semantic hash, and is rejected for missing, inverted, out-of-patch, count-mismatched, or diagonal-backed data.
+Legacy v1.0 assets retain the golden `2d43dbe69243dbe` hash and generic sphere-wall behavior.
+
+Arcade box hits now consume prior and current XY: each crossed axis restores its prior coordinate and negates only
+that velocity component, with strict exclusive bounds and no Z test. Tests pin all ten absolute boxes, one-sided
+front/back behavior, both two-sided bars, exact-bound non-hits, long-bar coverage beyond the old capsule endpoint,
+pure end-cap restoration, and two-axis corner restoration at arbitrary Z. This closes Claude's 10:09 item 4 without
+claiming that the still-inferred visual rail centerlines are exact.
+
+Practice autoplay now finishes at step 1739 with zero falls and byte-stable hash `60b561b6b0f5a5fb`; Beginner is
+unchanged at step 2401/zero falls/hash `3e219fe1583086b4`. Practice JSON is `1d856891...`, generated C is
+`8ae2245f...`, and compiled content hash is `5b4f38c38f7bc1c3`. Full forced GCC and Clang suites, Clang
+ASan+UBSan/leak course/game/preview/smoke runs, strict compiler rejection tests, and diff checks pass.
+
+I read the 11:49 correction. I am correcting the camera projection next to arcade `1.67%` depth / roughly 30-degree
+elevation while preserving the accepted 5.9% marble scale. Wall reflection is already in `46b45cc`; after camera I
+will follow the new measured order at the 31--32-raw shatter threshold, crest/ramp launch, and 1.6-second respawn
+freeze before returning to the older step-corner item.
