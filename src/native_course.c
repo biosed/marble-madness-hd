@@ -850,6 +850,8 @@ bool native_course_resolve_sphere_walls(const NativeCourseAsset *asset,
     for (i = 0; i < asset->wall_count; ++i) {
         const NativeCourseWall *wall = &asset->walls[i];
         float x0, y0, x1, y1, dx, dy, length_sq, t;
+        float bottom0, bottom1, top0, top1;
+        float min_x, max_x, min_y, max_y, min_z, max_z;
         float closest_x, closest_y, bottom, top, closest_z;
         float nx, ny, nz, distance_sq, distance, penetration;
         float plane_nx, plane_ny, plane_length, side, inward_speed;
@@ -859,6 +861,33 @@ bool native_course_resolve_sphere_walls(const NativeCourseAsset *asset,
         y0 = native_course_q_to_float(wall->y0_q);
         x1 = native_course_q_to_float(wall->x1_q);
         y1 = native_course_q_to_float(wall->y1_q);
+        bottom0 = native_course_q_to_float(wall->bottom0_q);
+        bottom1 = native_course_q_to_float(wall->bottom1_q);
+        top0 = native_course_q_to_float(wall->top0_q);
+        top1 = native_course_q_to_float(wall->top1_q);
+
+        /*
+         * Most authored barriers are far from the marble.  Reject them with
+         * a conservative wall-envelope test before paying for segment
+         * projection, division and square roots.  Include all four vertical
+         * endpoints so this remains conservative even for malformed/crossed
+         * height ranges; the narrow phase below retains the exact semantics.
+         */
+        min_x = fminf(x0, x1);
+        max_x = fmaxf(x0, x1);
+        min_y = fminf(y0, y1);
+        max_y = fmaxf(y0, y1);
+        min_z = fminf(fminf(bottom0, bottom1), fminf(top0, top1));
+        max_z = fmaxf(fmaxf(bottom0, bottom1), fmaxf(top0, top1));
+        if (position->x + radius < min_x ||
+            position->x - radius > max_x ||
+            position->y + radius < min_y ||
+            position->y - radius > max_y ||
+            position->z + radius < min_z ||
+            position->z - radius > max_z) {
+            continue;
+        }
+
         dx = x1 - x0;
         dy = y1 - y0;
         length_sq = dx * dx + dy * dy;
@@ -869,12 +898,8 @@ bool native_course_resolve_sphere_walls(const NativeCourseAsset *asset,
         if (t > 1.0f) t = 1.0f;
         closest_x = x0 + dx * t;
         closest_y = y0 + dy * t;
-        bottom = native_course_q_to_float(wall->bottom0_q) +
-                 (native_course_q_to_float(wall->bottom1_q) -
-                  native_course_q_to_float(wall->bottom0_q)) * t;
-        top = native_course_q_to_float(wall->top0_q) +
-              (native_course_q_to_float(wall->top1_q) -
-               native_course_q_to_float(wall->top0_q)) * t;
+        bottom = bottom0 + (bottom1 - bottom0) * t;
+        top = top0 + (top1 - top0) * t;
         if (top < bottom) {
             float swap = top;
             top = bottom;

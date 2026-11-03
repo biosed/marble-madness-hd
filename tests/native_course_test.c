@@ -27,6 +27,97 @@ static bool near(double actual, double expected, double tolerance)
     return fabs(actual - expected) <= tolerance;
 }
 
+/* Retained pre-broadphase implementation for exact behavior comparison. */
+static bool reference_resolve_sphere_walls(
+    const NativeCourseAsset *asset, NativeCourseVec3 *position,
+    NativeCourseVec3 *velocity, float radius)
+{
+    bool collided = false;
+    if (asset == NULL || position == NULL || velocity == NULL ||
+        !isfinite(position->x) || !isfinite(position->y) ||
+        !isfinite(position->z) || !isfinite(velocity->x) ||
+        !isfinite(velocity->y) || !isfinite(velocity->z) ||
+        !isfinite(radius) || radius <= 0.0f) {
+        return false;
+    }
+    for (size_t i = 0; i < asset->wall_count; ++i) {
+        const NativeCourseWall *wall = &asset->walls[i];
+        float x0, y0, x1, y1, dx, dy, length_sq, t;
+        float closest_x, closest_y, bottom, top, closest_z;
+        float nx, ny, nz, distance_sq, distance, penetration;
+        float plane_nx, plane_ny, plane_length, side, inward_speed;
+        bool two_sided;
+        if ((wall->flags & NATIVE_COURSE_WALL_COLLIDABLE) == 0) continue;
+        x0 = native_course_q_to_float(wall->x0_q);
+        y0 = native_course_q_to_float(wall->y0_q);
+        x1 = native_course_q_to_float(wall->x1_q);
+        y1 = native_course_q_to_float(wall->y1_q);
+        dx = x1 - x0;
+        dy = y1 - y0;
+        length_sq = dx * dx + dy * dy;
+        if (length_sq <= 0.0000001f) continue;
+        t = ((position->x - x0) * dx + (position->y - y0) * dy) /
+            length_sq;
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+        closest_x = x0 + dx * t;
+        closest_y = y0 + dy * t;
+        bottom = native_course_q_to_float(wall->bottom0_q) +
+                 (native_course_q_to_float(wall->bottom1_q) -
+                  native_course_q_to_float(wall->bottom0_q)) * t;
+        top = native_course_q_to_float(wall->top0_q) +
+              (native_course_q_to_float(wall->top1_q) -
+               native_course_q_to_float(wall->top0_q)) * t;
+        if (top < bottom) {
+            float swap = top;
+            top = bottom;
+            bottom = swap;
+        }
+        closest_z = fminf(fmaxf(position->z, bottom), top);
+        nx = position->x - closest_x;
+        ny = position->y - closest_y;
+        nz = position->z - closest_z;
+
+        plane_length = sqrtf(length_sq);
+        plane_nx = dy / plane_length;
+        plane_ny = -dx / plane_length;
+        if (wall->winding != 0) {
+            plane_nx = -plane_nx;
+            plane_ny = -plane_ny;
+        }
+        side = nx * plane_nx + ny * plane_ny;
+        two_sided = (wall->flags & NATIVE_COURSE_WALL_TWO_SIDED) != 0;
+        if (!two_sided && side < 0.0f) continue;
+
+        distance_sq = nx * nx + ny * ny + nz * nz;
+        if (distance_sq >= radius * radius) continue;
+        distance = sqrtf(fmaxf(distance_sq, 0.0f));
+        if (distance > 0.00001f) {
+            nx /= distance;
+            ny /= distance;
+            nz /= distance;
+        } else {
+            float sign = (!two_sided || side >= 0.0f) ? 1.0f : -1.0f;
+            nx = plane_nx * sign;
+            ny = plane_ny * sign;
+            nz = 0.0f;
+        }
+        penetration = radius - distance;
+        position->x += nx * penetration;
+        position->y += ny * penetration;
+        position->z += nz * penetration;
+        inward_speed = velocity->x * nx + velocity->y * ny +
+                       velocity->z * nz;
+        if (inward_speed < 0.0f) {
+            velocity->x -= nx * inward_speed;
+            velocity->y -= ny * inward_speed;
+            velocity->z -= nz * inward_speed;
+        }
+        collided = true;
+    }
+    return collided;
+}
+
 static bool reference_find_support(const NativeCourseAsset *asset,
                                    const NativeCourseSupportQuery *query,
                                    NativeCourseTopSample *sample,
@@ -744,6 +835,169 @@ static void test_explicit_wall_collision(void)
     }
 }
 
+static bool wall_envelope_overlaps_sphere(const NativeCourseWall *wall,
+                                          NativeCourseVec3 position,
+                                          float radius)
+{
+    float x0 = native_course_q_to_float(wall->x0_q);
+    float y0 = native_course_q_to_float(wall->y0_q);
+    float x1 = native_course_q_to_float(wall->x1_q);
+    float y1 = native_course_q_to_float(wall->y1_q);
+    float bottom0 = native_course_q_to_float(wall->bottom0_q);
+    float bottom1 = native_course_q_to_float(wall->bottom1_q);
+    float top0 = native_course_q_to_float(wall->top0_q);
+    float top1 = native_course_q_to_float(wall->top1_q);
+    float min_z = fminf(fminf(bottom0, bottom1), fminf(top0, top1));
+    float max_z = fmaxf(fmaxf(bottom0, bottom1), fmaxf(top0, top1));
+    return (wall->flags & NATIVE_COURSE_WALL_COLLIDABLE) != 0 &&
+           position.x + radius >= fminf(x0, x1) &&
+           position.x - radius <= fmaxf(x0, x1) &&
+           position.y + radius >= fminf(y0, y1) &&
+           position.y - radius <= fmaxf(y0, y1) &&
+           position.z + radius >= min_z &&
+           position.z - radius <= max_z;
+}
+
+static void test_wall_broadphase_equivalence(void)
+{
+    enum { wall_count = 1024, query_count = 4096 };
+    NativeCourseWall *walls = calloc(wall_count, sizeof(*walls));
+    NativeCourseAsset asset = {0};
+    uint32_t random = UINT32_C(0xd1b54a35);
+    size_t collidable_pairs = 0;
+    size_t admitted_pairs = 0;
+    bool matches = walls != NULL;
+
+    puts("explicit wall broadphase equivalence");
+    if (walls == NULL) {
+        CHECK(false, "wall broadphase stress fixture allocates");
+        return;
+    }
+    for (size_t i = 0; i < wall_count; ++i) {
+        int32_t base_x = (int32_t)(i % 64u) * 512;
+        int32_t base_y = (int32_t)(i / 64u) * 512;
+        int32_t bottom = ((int32_t)(i % 7u) - 3) * 32;
+        int shape = (int)(i % 3u);
+        walls[i] = (NativeCourseWall){
+            .id = (uint32_t)(1000u + i),
+            .patch_id = 1,
+            .flags = (uint16_t)(NATIVE_COURSE_WALL_COLLIDABLE |
+                                ((i & 1u) != 0
+                                     ? NATIVE_COURSE_WALL_TWO_SIDED : 0)),
+            .winding = (uint8_t)((i >> 1u) & 1u),
+            .x0_q = base_x,
+            .y0_q = base_y,
+            .x1_q = base_x + (shape != 1 ? 384 : 0),
+            .y1_q = base_y + (shape != 0 ? 384 : 0),
+            .bottom0_q = bottom,
+            .bottom1_q = bottom + (int32_t)(i % 5u) * 8,
+            .top0_q = bottom + 640,
+            .top1_q = bottom + 640 - (int32_t)(i % 11u) * 6,
+        };
+        if (i % 19u == 0) {
+            walls[i].flags &=
+                (uint16_t)~NATIVE_COURSE_WALL_COLLIDABLE;
+        }
+    }
+    asset.walls = walls;
+    asset.wall_count = wall_count;
+
+    for (size_t q = 0; q < query_count && matches; ++q) {
+        NativeCourseVec3 position;
+        NativeCourseVec3 velocity;
+        float radius;
+        if ((q & 3u) == 0) {
+            size_t wall_index = (q * 37u) % wall_count;
+            const NativeCourseWall *wall;
+            float x0, y0, x1, y1, dx, dy, length;
+            float nx, ny;
+            while ((walls[wall_index].flags &
+                    NATIVE_COURSE_WALL_COLLIDABLE) == 0) {
+                wall_index = (wall_index + 1u) % wall_count;
+            }
+            wall = &walls[wall_index];
+            x0 = native_course_q_to_float(wall->x0_q);
+            y0 = native_course_q_to_float(wall->y0_q);
+            x1 = native_course_q_to_float(wall->x1_q);
+            y1 = native_course_q_to_float(wall->y1_q);
+            dx = x1 - x0;
+            dy = y1 - y0;
+            length = hypotf(dx, dy);
+            nx = dy / length;
+            ny = -dx / length;
+            if (wall->winding != 0) {
+                nx = -nx;
+                ny = -ny;
+            }
+            position = (NativeCourseVec3){
+                (x0 + x1) * 0.5f + nx * 0.08f,
+                (y0 + y1) * 0.5f + ny * 0.08f,
+                native_course_q_to_float(wall->bottom0_q + 256),
+            };
+            velocity = (NativeCourseVec3){-nx * 2.0f, -ny * 2.0f, 0.1f};
+            radius = 0.30f;
+        } else {
+            int32_t rx;
+            int32_t ry;
+            int32_t rz;
+            int32_t rvx;
+            int32_t rvy;
+            int32_t rvz;
+            random = random * UINT32_C(1664525) + UINT32_C(1013904223);
+            rx = (int32_t)(random % 34816u) - 768;
+            random = random * UINT32_C(1664525) + UINT32_C(1013904223);
+            ry = (int32_t)(random % 10240u) - 768;
+            random = random * UINT32_C(1664525) + UINT32_C(1013904223);
+            rz = (int32_t)(random % 1536u) - 384;
+            random = random * UINT32_C(1664525) + UINT32_C(1013904223);
+            rvx = (int32_t)(random % 2049u) - 1024;
+            random = random * UINT32_C(1664525) + UINT32_C(1013904223);
+            rvy = (int32_t)(random % 2049u) - 1024;
+            random = random * UINT32_C(1664525) + UINT32_C(1013904223);
+            rvz = (int32_t)(random % 2049u) - 1024;
+            random = random * UINT32_C(1664525) + UINT32_C(1013904223);
+            position = (NativeCourseVec3){rx / 256.0f, ry / 256.0f,
+                                          rz / 256.0f};
+            velocity = (NativeCourseVec3){rvx / 256.0f, rvy / 256.0f,
+                                          rvz / 256.0f};
+            radius = (float)(32u + random % 193u) / 256.0f;
+        }
+        {
+            NativeCourseVec3 reference_position = position;
+            NativeCourseVec3 reference_velocity = velocity;
+            NativeCourseVec3 direct_position = position;
+            NativeCourseVec3 direct_velocity = velocity;
+            bool reference_hit = reference_resolve_sphere_walls(
+                &asset, &reference_position, &reference_velocity, radius);
+            bool direct_hit = native_course_resolve_sphere_walls(
+                &asset, &direct_position, &direct_velocity, radius);
+            matches = reference_hit == direct_hit &&
+                      reference_position.x == direct_position.x &&
+                      reference_position.y == direct_position.y &&
+                      reference_position.z == direct_position.z &&
+                      reference_velocity.x == direct_velocity.x &&
+                      reference_velocity.y == direct_velocity.y &&
+                      reference_velocity.z == direct_velocity.z;
+        }
+        for (size_t i = 0; i < wall_count; ++i) {
+            if ((walls[i].flags & NATIVE_COURSE_WALL_COLLIDABLE) == 0) {
+                continue;
+            }
+            ++collidable_pairs;
+            if (wall_envelope_overlaps_sphere(&walls[i], position, radius)) {
+                ++admitted_pairs;
+            }
+        }
+    }
+    CHECK(matches,
+          "%u deterministic collision queries are bit-exact with the old narrow phase",
+          query_count);
+    CHECK(admitted_pairs * 100u < collidable_pairs * 2u,
+          "coarse envelopes admit %zu of %zu wall/query pairs (<2%%)",
+          admitted_pairs, collidable_pairs);
+    free(walls);
+}
+
 static void test_malformed_data(void)
 {
     NativeCourseAsset malformed;
@@ -809,6 +1063,7 @@ int main(void)
     test_independent_cell_corners();
     test_direct_support_lookup();
     test_explicit_wall_collision();
+    test_wall_broadphase_equivalence();
     test_malformed_data();
     if (failures != 0) {
         printf("native course tests failed: %u\n", failures);
