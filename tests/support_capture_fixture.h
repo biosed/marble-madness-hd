@@ -131,4 +131,37 @@ static const SupportShortcutFinishFixture support_shortcut_finish_fixture[] = {
     {2222, 39630456, 33589427},
 };
 
+/*
+ * Passive Practice crest48 finish witness.  Frame 2168 leaves the far-side
+ * row-68 finish line while support state 2 and still descending.  Sources:
+ * support_capture/cases/crest48/{bodies,frames}.csv and the independent
+ * layer13966 crest48 semantic capture, SHA-256 respectively
+ * b3767bb7bec5b073a85fde339d94a5d7412eabf3dc394c9447cf4b1860193c84,
+ * ea0ef321e152f24db5833b96db2848e04c88eede96d5cffdfe139cfe13bb0fc8,
+ * c5e90086ae183a5d76d13bd690bb69ec5d8be6ce12302b39b5344fc81444a129.
+ */
+typedef struct SupportAirborneFinishFixture {
+    uint16_t frame;
+    int32_t body_start_x, body_start_y, body_start_z;
+    int32_t x, y, z;
+    int32_t velocity_x, velocity_y, velocity_z;
+    int16_t body_start_cell_x, body_start_cell_y;
+    int16_t cell_x, cell_y;
+    uint8_t support;
+    uint8_t state_before, state_after;
+    uint8_t live_layer_before, live_layer_after;
+} SupportAirborneFinishFixture;
+
+static const SupportAirborneFinishFixture
+    support_airborne_finish_fixture[] = {
+        {
+            2168,
+            37828768, 36143564, 1064550400,
+            37622756, 35993912, 1064222720,
+            -206012, -149652, -327680,
+            72, 68, 71, 68,
+            2, 0, 6, 4, 0xFF,
+        },
+    };
+
 #endif

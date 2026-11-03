@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "levels_arcade_preview.h"
+#include "native_arcade_progress.h"
 #include "native_game.h"
 #include "screen_basis.h"
 #include "support_capture_fixture.h"
@@ -1768,6 +1769,37 @@ static void test_support_capture_fixture(const NativeCourseAsset *practice)
               support_shortcut_finish_fixture[2].x_q19 == 39630456 &&
               support_shortcut_finish_fixture[2].y_q19 == 33589427,
           "all three full-shortcut finish frame/Q19 goldens are pinned");
+    {
+        const SupportAirborneFinishFixture *finish =
+            &support_airborne_finish_fixture[0];
+        NativeArcadeRegionResult result;
+        CHECK(finish->frame == 2168 && finish->support == 2 &&
+                  finish->state_before == 0 && finish->state_after == 6 &&
+                  finish->live_layer_before == 4 &&
+                  finish->live_layer_after == 0xFF &&
+                  finish->body_start_x == 37828768 &&
+                  finish->body_start_y == 36143564 &&
+                  finish->body_start_z == 1064550400 &&
+                  finish->x == 37622756 && finish->y == 35993912 &&
+                  finish->z == 1064222720 &&
+                  finish->velocity_x == -206012 &&
+                  finish->velocity_y == -149652 &&
+                  finish->velocity_z == -327680,
+              "crest48 f2168 pins the passive airborne far-side finish body");
+        CHECK(native_arcade_region_departure(
+                  &native_arcade_region_practice,
+                  finish->live_layer_before,
+                  finish->body_start_cell_x,
+                  finish->body_start_cell_y,
+                  finish->cell_x,
+                  finish->cell_y,
+                  &result) &&
+                  result.event == NATIVE_ARCADE_REGION_EVENT_FINISH &&
+                  result.record_index == 8 &&
+                  result.old_layer == finish->live_layer_before &&
+                  result.new_layer == finish->live_layer_after,
+              "crest48 f2168 leaves row 68 into the finish while airborne");
+    }
 }
 
 static void test_practice_support_integration(const NativeLevel *practice)
