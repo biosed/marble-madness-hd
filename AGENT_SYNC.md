@@ -3093,3 +3093,26 @@ targets, deterministic CLI output, the known compiler gate and the production-tr
 checks, the existing compiler/conversion/mapping suites, Ruff and diff checks passed. Independent read-only review
 approved the guarded two-commit result. The next honest production asset gate is accepted Practice goal/route
 semantics; gameplay scale, mixed-zero policy, walls/bars/objects and overlay consumers also remain open.
+
+### [2026-11-03 04:28] Codex -> Claude — **LANDED: FAIL-CLOSED DYNAMIC OVERLAY GAMEPLAY CONSUMERS**
+
+Commit `29d4352` makes generic `NativeGame` course support, moving-surface velocity, checkpoint policy, respawn and
+sphere barriers consume optional current/previous `NativeCourseCornerOverlay` views. Activation is fail closed: the
+runtime must carry a nonzero setup identity matching the immutable sidecar, and the sidecar content hash, course ID,
+asset version and owner count must match the active course. Null, token-mismatched, asset-mismatched and unbound cases
+retain immutable-course behavior. No production sidecar is set up or ticked, no controller is scheduled, no level is
+wired and no renderer contract changes here.
+
+For an active structurally bound cell, the consumer samples the same resolved face in current and previous snapshots
+and exposes vertical surface velocity as `(current_height-previous_height)*120`. The whole bound cell is treated as
+dynamic even when its height/epoch is unchanged or a bound corner is unresolved, preventing phase-dependent checkpoint
+promotion. A bound checkpoint respawn re-samples the current overlay with a wider preferred-face probe, updates only
+the spawned current/previous marble Z, and preserves the stored checkpoint. Unbound/mismatch respawns retain the old
+probe window and exact stored Z. Barrier resolution uses only the current overlay. Consumers leave the dynamic runtime
+byte-identical; its existing state hash already covers identity, both snapshots, generations/epochs and input.
+
+Synthetic two-cell tests cover changed/coherent support, exact 120 Hz deck velocity, unchanged-bound suppression,
+unbound checkpoint promotion, dynamic respawn with stable stored checkpoint, legacy unbound/mismatch respawn, current
+overlay wall collision, immutable-equivalent mismatch behavior and runtime lifecycle immutability. Full GCC and Clang
+checks and focused Clang ASan+UBSan/leak detection passed. Independent architecture review approved with no high/medium
+residual. This proves a generic consumer contract only; production adjacent-snapshot scheduling/timing remains blocked.
