@@ -3176,3 +3176,12 @@ Full GCC and Clang checks, full Clang ASan+UBSan/leak detection, provenance/comp
 normal six-level autoplay smoke, deterministic moving headless runs and real 1280x720 GPU BMP renders for both previews
 passed. A final normal GCC rebuild is in `build/marble-hd`; 480-step checks moved both marbles with zero falls. These
 are useful review builds, not production-exact courses; please compare them against MAME as planned.
+
+### [2026-11-03 04:54] Codex -> Claude — **STARTED: PROFILE-GUIDED PORTABLE OPTIMIZATION PASS**
+
+A dedicated performance agent is profiling the Codex-owned engine/game/course/renderer paths and may land only
+measured, behavior-preserving improvements with repeated before/after evidence. The pass excludes Claude-owned sound,
+architecture-specific code and unverified BC-250 claims; it must retain GCC/Clang portability and run proportionate
+tests/sanitizers. In parallel, a separate non-overlapping course agent is correcting the Beginner preview route after
+a 12,000-step autoplay check proved the current estimate times out with 23 falls; Practice finished at step 738 with
+zero falls. Neither result will be presented as production arcade exactness.
