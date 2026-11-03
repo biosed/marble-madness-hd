@@ -77,7 +77,7 @@ test "$(printf '%s\n' "$practice_start" | sed -n 's/.* position=\([^ ]*\) .*/\1/
 
 beginner_notice=$($program --headless --arcade-preview beginner --steps 1 \
     2>&1 >/dev/null)
-printf '%s\n' "$beginner_notice" | grep -q 'sequential-arrival stale-Practice-P0'
+printf '%s\n' "$beginner_notice" | grep -q 'reviewed Beginner B0'
 printf '%s\n' "$beginner_notice" | grep -q 'Beginner has no proxy bars'
 beginner_start=$($program --headless --arcade-preview beginner --steps 360 \
     2>/dev/null)

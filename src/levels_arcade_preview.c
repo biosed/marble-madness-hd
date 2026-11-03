@@ -48,11 +48,11 @@ static const char *const preview_gaps[NATIVE_ARCADE_PREVIEW_COUNT] = {
     "Practice bars use approximate visuals and the current native wall "
     "solver; MAME-verified 30 Hz planar handling and local respawn are active; "
     "no live arcade objects, stream controller or dynamic scheduling",
-    "terrain dynamics frozen at sequential-arrival stale-Practice-P0 "
-    "snapshot (not direct-load state); route/goal, materials/fascia and "
-    "0.155 radius are estimates; legacy planar handling remains until the "
-    "ranked dynamic-state repair; local respawn is active; Beginner has no "
-    "proxy bars; no live arcade objects, stream controller or dynamic scheduling",
+    "terrain dynamics frozen at reviewed Beginner B0 (mostly raw -120); "
+    "route/goal, materials/fascia and 0.155 radius are estimates; legacy "
+    "planar handling remains until the ranked vertical-physics repair; local "
+    "respawn is active; Beginner has no proxy bars; no live arcade objects, "
+    "stream controller or dynamic scheduling",
 };
 
 const NativeLevel *native_arcade_preview_level(size_t index)

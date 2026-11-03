@@ -129,8 +129,8 @@ SPECS = {
         7,
         668,
         {"all_zero": 2224, "mixed_zero": 49, "nonzero": 2341, "unresolved_dynamic": 30},
-        "startup_vector",
-        "stale_practice_p0",
+        "resolved_state",
+        "state_0",
         (1760, 864, -48),
         (7136, 6880, -2144),
         (7136, 7008, -2144),
@@ -332,17 +332,22 @@ def _frozen_vector(name: str, dynamic_level: dict) -> tuple[list[int], list[int]
         if vector.get("words") != [0xF040] * 9 or vector.get("binding_deltas_q") != [0] * 48:
             raise ValueError("Practice frozen state 0 changed")
     else:
-        matches = [v for v in dynamic_level.get("startup_vectors", []) if v.get("name") == "stale_practice_p0"]
+        matches = [v for v in dynamic_level.get("resolved_states", []) if v.get("state") == 0]
         if len(matches) != 1:
-            raise ValueError("Beginner needs stale_practice_p0")
+            raise ValueError("Beginner needs exactly one resolved state 0")
         vector = matches[0]
         deltas = vector.get("binding_deltas_q")
-        if vector.get("words") != [0xF040] * 9 + [0, 0, 0]:
-            raise ValueError("Beginner startup words changed")
+        if vector.get("words") != [
+            0xEFC8, 0xF048, 0x6FC8, 0xF048,
+            0x6FC8, 0xF048, 0x6FC8, 0x9A48,
+            0xF048, 0x9A48, 0x9A48, 0x9A48,
+        ]:
+            raise ValueError("Beginner resolved state 0 words changed")
         if not isinstance(deltas, list) or len(deltas) != 80:
-            raise ValueError("Beginner startup delta count changed")
-        if deltas.count(-1024) != 68 or deltas.count(ZERO_SENTINEL_Q) != 12:
-            raise ValueError("Beginner frozen startup vector changed")
+            raise ValueError("Beginner resolved state 0 delta count changed")
+        if (deltas.count(-960) != 65 or deltas.count(-1312) != 8 or
+                deltas.count(ZERO_SENTINEL_Q) != 7):
+            raise ValueError("Beginner frozen state 0 changed")
     return list(vector["words"]), list(vector["binding_deltas_q"])
 
 
@@ -664,7 +669,7 @@ def _build_course(
         )
     else:
         manifest_level["known_gaps"].append(
-            "startup represents sequential arrival from Practice with stale P0 words, not direct load or dynamic state 0"
+            "Beginner owner is frozen at reviewed B0; live B0-B6 scheduling and stream-out phase are absent"
         )
     return course, manifest_level
 

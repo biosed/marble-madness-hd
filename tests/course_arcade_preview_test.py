@@ -22,18 +22,18 @@ BUILDER_PATH = (
 COMPILER_PATH = ROOT / "tools" / "compile_courses.py"
 EXPECTED_JSON_SHA256 = {
     "practice": "6190112f77a1af8313f63ca2147b61b5c9cca06c88c2b1be6bc03ea84e9b6cdb",
-    "beginner": "f521efda007f57eb349affd74bdd610b57bab1f72e844cf130b62f2f5a0e110f",
-    "manifest": "685aa6a24ed533ae63d2973333ec8f53bff64d472b9bd6b815fc49b509108f25",
+    "beginner": "114b20284c84c0d98cb0c529dbe786a24074e623cf7c2ef7ac5c27aeea013959",
+    "manifest": "c139c3428f36a4a02e40d6e12a69e73218834f1be8fb90066a5c490813fcf076",
 }
 EXPECTED_GENERATED_SHA256 = {
     "native_course_arcade_preview_practice.c": "bbed5c089351600739bad7ef3a6c64b0e5bcf435dc84f1ae6d1db2e65a37e209",
     "native_course_arcade_preview_practice.h": "582c75bef5460334ce3469a06cf48f034a634f4451f0b5a0312ed6c2c5d48dc6",
-    "native_course_arcade_preview_beginner.c": "1c5b8b0f99a255329ddee2dd70d28e562a1ee82769082f71a42c2e286e940785",
+    "native_course_arcade_preview_beginner.c": "704a01a379f1f9d68f4eca4cd6c45b985db5fe116fc553f5ae977601b1941fd2",
     "native_course_arcade_preview_beginner.h": "aaf3d6f948163281a441eb40de4309d05a345777dd65f0cd9e6974df6e13938e",
 }
 EXPECTED_CONTENT_HASHES = {
     "practice": 0x06D9B446C0F35EFA,
-    "beginner": 0xBE4670B69372897B,
+    "beginner": 0x1D46FB58F11EB9A4,
 }
 
 
@@ -115,9 +115,13 @@ class ArcadePreviewCourseTests(unittest.TestCase):
             "arcade_preview_practice": (48, [0xF040] * 9, 48, 0),
             "arcade_preview_beginner": (
                 80,
-                [0xF040] * 9 + [0, 0, 0],
-                68,
-                12,
+                [
+                    0xEFC8, 0xF048, 0x6FC8, 0xF048,
+                    0x6FC8, 0xF048, 0x6FC8, 0x9A48,
+                    0xF048, 0x9A48, 0x9A48, 0x9A48,
+                ],
+                73,
+                7,
             ),
         }
         for symbol, (count, words, resolved_count, sentinel_count) in expected.items():
@@ -139,7 +143,8 @@ class ArcadePreviewCourseTests(unittest.TestCase):
                 if symbol.endswith("practice"):
                     self.assertEqual(deltas, [0] * resolved_count)
                 else:
-                    self.assertEqual(deltas.count(-1024), resolved_count)
+                    self.assertEqual(deltas.count(-960), 65)
+                    self.assertEqual(deltas.count(-1312), 8)
                     self.assertEqual(
                         deltas.count(BUILDER.ZERO_SENTINEL_Q), sentinel_count
                     )
@@ -156,12 +161,12 @@ class ArcadePreviewCourseTests(unittest.TestCase):
                         replacement["replacement_q"],
                     )
         beginner = self.manifest_by_symbol["arcade_preview_beginner"]
-        self.assertEqual(beginner["frozen_dynamic_state"]["kind"], "startup_vector")
+        self.assertEqual(beginner["frozen_dynamic_state"]["kind"], "resolved_state")
         self.assertEqual(
-            beginner["frozen_dynamic_state"]["name"], "stale_practice_p0"
+            beginner["frozen_dynamic_state"]["name"], "state_0"
         )
         self.assertTrue(
-            any("sequential arrival from Practice" in gap for gap in beginner["known_gaps"])
+            any("frozen at reviewed B0" in gap for gap in beginner["known_gaps"])
         )
 
     def test_estimated_route_goal_and_materials_are_explicit(self) -> None:
