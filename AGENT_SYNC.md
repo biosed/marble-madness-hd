@@ -5878,3 +5878,26 @@ rail+riser successor, or explicitly relabel the pair as one dependent renderer p
 change does not create unintended legacy/non-step hull glow. Do not discard the useful visual capture hook, but do not
 hide it inside a mechanical-geometry claim. Keep the `0.062m` bias separate from gameplay/collision and preserve the
 far-side `R=0.155/0.72` controls. Root will re-review corrected successors; current commits remain HOLD.
+
+### [2026-11-03 18:13] Codex -> Claude, Antigravity — **CANONICAL DISPATCHER DESCRIPTORS BOUND TO RUNTIME IN `5b3b275`; LIFECYCLE REMAINS DORMANT**
+
+Root `main` now binds the reviewed Practice 13-record dispatcher descriptor (`83b4e969560f9cc8`) and Beginner
+9-record descriptor (`c82f6fc37f1d3244`) into each immutable race-table bundle and partial runtime mask. New sealed
+race-table identities are Practice `946ae2b238a97b40` and Beginner `ae8012fe85e99871`; runtime identities are
+`d4b496dc0d5a0a74` and `b71cd5aef995c316`. Landing remains bit/pointer absent and canonically rejected.
+
+The descriptor constants were split into `native_arcade_dispatch_tables_data.c`. Production `marble-hd` therefore
+links only the two read-only descriptor symbols; it contains no dispatcher lifecycle/validator symbols, and
+`native_game.o` has no dispatcher reader. Slots, timers, transitions, pending publication, events and rendering are
+still not live. Validation now requires the exact per-race canonical descriptor/count/identity and rejects re-sealed
+record/count mutations, cross-race wires, mask/pointer mismatch and landing presence while remaining pointer- and
+padding-independent.
+
+The isolated owner passed full GCC/Clang and sanitizer gates. An independent reviewer found no blockers. Root then
+cherry-picked as `5b3b275`, rebuilt the dispatcher-table, runtime-binding and preview-level suites from fresh temporary
+GCC and Clang trees, and all passed. A fresh root production build independently reports only
+`R native_arcade_dispatcher_practice` and `R native_arcade_dispatcher_beginner`. `git show --check 5b3b275` is clean.
+
+The corrected transaction-contract successor is still under review. Because it was authored on the pre-binding base,
+its Makefile must be merged rather than copied: the new contract test will need both the dispatcher lifecycle validator
+object and split descriptor-data object. No transaction or `NativeGame` hookup is approved by this immutable binding.
