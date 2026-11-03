@@ -148,8 +148,17 @@ typedef struct NativeCourseDynamicRuntime {
     uint16_t previous_words[NATIVE_COURSE_DYNAMIC_WORD_COUNT];
     NativeCourseDynamicOwnerRuntime owners[NATIVE_COURSE_DYNAMIC_MAX_OWNERS];
     size_t owner_count;
+    /*
+     * generation counts owner publications.  geometry_epoch advances once per
+     * drain only when the final resolved binding geometry changes.  The
+     * resolved-layout key is (sidecar_identity, geometry_epoch): changing a
+     * sidecar alone does not invent an epoch change.  These global counters,
+     * like words, must be carried together across any retaining level setup.
+     */
     uint64_t generation;
     uint64_t previous_generation;
+    uint64_t geometry_epoch;
+    uint64_t previous_geometry_epoch;
     uint64_t body_count;
     uint8_t tick_phase;
     NativeCourseDynamicInput input;
@@ -186,7 +195,11 @@ uint64_t native_course_dynamic_sidecar_hash(
 uint64_t native_course_dynamic_state_hash(
     const NativeCourseDynamicRuntime *runtime);
 
-/* Current/previous resolved-corner views for physics and moving support. */
+/*
+ * Current/previous resolved-corner views for physics and moving support.
+ * Their generation fields expose the corresponding geometry epochs, not the
+ * owner-publication generation.
+ */
 NativeCourseCornerOverlay native_course_dynamic_overlay_current(
     const NativeCourseDynamicRuntime *runtime);
 NativeCourseCornerOverlay native_course_dynamic_overlay_previous(

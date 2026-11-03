@@ -158,7 +158,8 @@ static void test_practice(void)
     CHECK(runtime.owners[0].applied_state==0 &&
           memcmp(runtime.words,p0,sizeof(p0))==0,"setup drains P0");
     CHECK(memcmp(runtime.previous_words,p0,sizeof(p0))==0 &&
-              runtime.previous_generation==runtime.generation,
+              runtime.previous_generation==runtime.generation &&
+              runtime.previous_geometry_epoch==runtime.geometry_epoch,
           "setup P0 starts with coherent motion snapshots");
     input.player_position_valid[1]=true;
     input.player_x[1]=17; input.player_y[1]=17;
@@ -381,8 +382,129 @@ static void test_overlay(void)
               &asset,&current,(NativeFaceRef){7,0,NATIVE_COURSE_FACE_TOP,0},
               .125,.125,&sample),"unknown raw word fails closed");
     native_course_dynamic_power_on(&runtime);
-    CHECK(runtime.words[0]==0 && runtime.sidecar==NULL && runtime.generation==0,
+    CHECK(runtime.words[0]==0 && runtime.sidecar==NULL && runtime.generation==0 &&
+              runtime.geometry_epoch==0 && runtime.previous_geometry_epoch==0,
           "power-on is full reset");
+}
+
+WORDS(e0,10); WORDS(e1,10); WORDS(e2,11);
+WORDS(e3,12); WORDS(e4,99); WORDS(e5,13);
+static const NativeCourseDynamicStatePatch epoch_states[] = {
+    {e0_span,1},{e1_span,1},{e2_span,1},
+    {e3_span,1},{e4_span,1},{e5_span,1},
+};
+static const NativeCourseDynamicStep epoch_steps[] = {
+    {.op=NATIVE_COURSE_DYNAMIC_ANIMATE,.first_state=0,.last_state=5,
+     .rate_bodies=1},
+    {.op=NATIVE_COURSE_DYNAMIC_DELETE},
+};
+static const NativeCourseDynamicProgram epoch_programs[] = {{
+    .id=0x450,.activation=NATIVE_COURSE_DYNAMIC_SETUP_OWNER,
+    .states=epoch_states,.state_count=COUNT(epoch_states),
+    .steps=epoch_steps,.step_count=COUNT(epoch_steps),
+}};
+static const NativeCourseDynamicCornerBinding epoch_bindings[] = {
+    {7,0,0,0,1,0,4,0},
+};
+static const NativeCourseDynamicCornerVariant epoch_variants[] = {
+    {10,0,0},{11,0,0},{12,0,64},{13,0,-100},
+};
+static NativeCourseDynamicSidecar epoch_sidecar = {
+    .course_id=NATIVE_COURSE_ID_PRACTICE,
+    .asset_version_major=NATIVE_COURSE_VERSION_MAJOR,
+    .asset_version_minor=NATIVE_COURSE_VERSION_MINOR_EXTENDED,
+    .programs=epoch_programs,.program_count=COUNT(epoch_programs),
+    .bindings=epoch_bindings,.binding_count=COUNT(epoch_bindings),
+    .variants=epoch_variants,.variant_count=COUNT(epoch_variants),
+};
+
+static void test_geometry_epoch(void)
+{
+    NativeCourseDynamicRuntime a,b;
+    NativeCourseDynamicProgram distinct_program=epoch_programs[0];
+    NativeCourseDynamicSidecar distinct=epoch_sidecar;
+    NativeCourseCornerOverlay current,previous;
+    uint64_t original_identity;
+    uint64_t setup_epoch;
+    uint64_t publication_generation;
+    int32_t delta=0;
+
+    finish_sidecar(&epoch_sidecar,&asset);
+    original_identity=epoch_sidecar.identity;
+    distinct=epoch_sidecar;
+    distinct_program.id++;
+    distinct.programs=&distinct_program;
+    distinct.identity=native_course_dynamic_sidecar_hash(&distinct);
+    CHECK(distinct.identity!=original_identity &&
+              native_course_dynamic_validate_sidecar(&distinct),
+          "semantic sidecar identity changes independently of geometry");
+
+    native_course_dynamic_power_on(&a);
+    CHECK(native_course_dynamic_setup(&a,&asset,&epoch_sidecar,
+                                      (NativeCourseDynamicInput){0}),
+          "geometry epoch setup");
+    CHECK(a.geometry_epoch==1 &&
+              a.previous_geometry_epoch==a.geometry_epoch &&
+              memcmp(a.previous_words,a.words,sizeof(a.words))==0,
+          "setup drain changes geometry once then synchronizes snapshots");
+    setup_epoch=a.geometry_epoch;
+    CHECK(native_course_dynamic_setup(&a,&asset,&distinct,
+                                      (NativeCourseDynamicInput){0}),
+          "same-geometry semantic sidecar re-setup");
+    CHECK(a.sidecar_identity!=original_identity &&
+              a.geometry_epoch==setup_epoch &&
+              a.previous_geometry_epoch==setup_epoch,
+          "layout identity distinguishes sidecars without inventing an epoch");
+    current=native_course_dynamic_overlay_current(&a);
+    CHECK(current.identity==distinct.identity &&
+              current.generation==a.geometry_epoch,
+          "overlay key exposes semantic identity plus geometry epoch");
+    publication_generation=a.generation;
+
+    body(&a);
+    CHECK(a.generation==publication_generation &&
+              a.geometry_epoch==setup_epoch,
+          "queued animation does not publish early");
+    body(&a);
+    CHECK(a.generation==publication_generation+1 && a.words[0]==10 &&
+              a.geometry_epoch==setup_epoch,
+          "identical raw republish preserves geometry epoch");
+    body(&a);
+    CHECK(a.generation==publication_generation+2 && a.words[0]==11 &&
+              a.geometry_epoch==setup_epoch,
+          "different raw word with identical delta preserves geometry epoch");
+    body(&a);
+    current=native_course_dynamic_overlay_current(&a);
+    previous=native_course_dynamic_overlay_previous(&a);
+    CHECK(a.generation==publication_generation+3 && a.words[0]==12 &&
+              a.geometry_epoch==setup_epoch+1 &&
+              a.previous_geometry_epoch==setup_epoch &&
+              current.generation==setup_epoch+1 &&
+              previous.generation==setup_epoch,
+          "resolved delta change advances once with coherent prior snapshot");
+    body(&a);
+    current=native_course_dynamic_overlay_current(&a);
+    CHECK(a.words[0]==99 && a.geometry_epoch==setup_epoch+2 &&
+              current.lookup(current.context,7,0,0,&delta)==
+                  NATIVE_COURSE_CORNER_UNRESOLVED,
+          "resolved-to-unresolved transition advances geometry epoch");
+    body(&a);
+    current=native_course_dynamic_overlay_current(&a);
+    CHECK(a.words[0]==13 && a.geometry_epoch==setup_epoch+3 &&
+              current.lookup(current.context,7,0,0,&delta)==
+                  NATIVE_COURSE_CORNER_VALUE && delta==-100,
+          "unresolved-to-sentinel transition advances geometry epoch");
+
+    native_course_dynamic_power_on(&b);
+    CHECK(native_course_dynamic_setup(&b,&asset,&epoch_sidecar,
+                                      (NativeCourseDynamicInput){0}) &&
+              native_course_dynamic_setup(&b,&asset,&distinct,
+                                          (NativeCourseDynamicInput){0}),
+          "deterministic epoch replay setup");
+    for(int i=0;i<6;++i) body(&b);
+    CHECK(native_course_dynamic_state_hash(&a)==
+              native_course_dynamic_state_hash(&b),
+          "geometry epochs participate deterministically in state replay hash");
 }
 
 static void test_hash_validation_and_legacy_wrappers(void)
@@ -419,6 +541,10 @@ static void test_hash_validation_and_legacy_wrappers(void)
     HASH_FIELD(generation,a.generation+1,"hash includes generation");
     HASH_FIELD(previous_generation,a.previous_generation+1,
                "hash includes previous generation");
+    HASH_FIELD(geometry_epoch,a.geometry_epoch+1,
+               "hash includes geometry epoch");
+    HASH_FIELD(previous_geometry_epoch,a.previous_geometry_epoch+1,
+               "hash includes previous geometry epoch");
     HASH_FIELD(tick_phase,1,"hash includes 120 Hz sub-tick");
     HASH_FIELD(sidecar_identity,a.sidecar_identity+1,"hash includes sidecar identity");
 #undef HASH_FIELD
@@ -562,7 +688,10 @@ static void test_ordered_multi_span_publish(void)
     NativeCourseDynamicWordSpan spans[publisher_count+1];
     NativeCourseDynamicStep steps[publisher_count][2];
     uint16_t values[publisher_count+1];
+    NativeCourseDynamicCornerBinding binding={7,0,0,0,1,0,1,0};
+    NativeCourseDynamicCornerVariant variant={25,0,0};
     uint64_t setup_generation;
+    uint64_t setup_epoch;
     memset(programs,0,sizeof(programs)); memset(states,0,sizeof(states));
     memset(spans,0,sizeof(spans)); memset(steps,0,sizeof(steps));
     values[0]=100; values[1]=101;
@@ -590,6 +719,8 @@ static void test_ordered_multi_span_publish(void)
     sidecar.asset_version_major=asset.version_major;
     sidecar.asset_version_minor=asset.version_minor;
     sidecar.programs=programs; sidecar.program_count=publisher_count;
+    sidecar.bindings=&binding; sidecar.binding_count=1;
+    sidecar.variants=&variant; sidecar.variant_count=1;
     sidecar.identity=native_course_dynamic_sidecar_hash(&sidecar);
     CHECK(native_course_dynamic_validate_sidecar(&sidecar),
           "baseline plus 25 ordered publishers validate");
@@ -600,20 +731,24 @@ static void test_ordered_multi_span_publish(void)
     CHECK(runtime.words[0]==25 && runtime.words[1]==101,
           "baseline multi-span applies first and slot 25 wins overlap");
     setup_generation=runtime.generation;
+    setup_epoch=runtime.geometry_epoch;
+    CHECK(setup_epoch==1 && runtime.previous_geometry_epoch==setup_epoch,
+          "ordered setup publishes one final geometry change");
     body(&runtime);
     CHECK(runtime.generation==setup_generation,
           "publish-current queues after this body's prior drain");
     body(&runtime);
     CHECK(runtime.generation==setup_generation+publisher_count &&
-          runtime.words[0]==25 && runtime.words[1]==101,
-          "L3/L6-style current states republish in stable owner order");
+          runtime.words[0]==25 && runtime.words[1]==101 &&
+          runtime.geometry_epoch==setup_epoch,
+          "ordered intermediate writes with net-equal geometry do not dirty");
 }
 
 int main(void)
 {
     asset.content_hash=native_course_content_hash(&asset);
     CHECK(asset.content_hash!=0,"asset semantic hash");
-    test_practice(); test_beginner(); test_overlay();
+    test_practice(); test_beginner(); test_overlay(); test_geometry_epoch();
     test_hash_validation_and_legacy_wrappers();
     test_ordered_multi_span_publish();
     if(failures){fprintf(stderr,"%d dynamic test(s) failed\n",failures);return 1;}

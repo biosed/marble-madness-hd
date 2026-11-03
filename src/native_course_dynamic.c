@@ -195,6 +195,46 @@ static bool queue_state(NativeCourseDynamicRuntime *runtime,
     return true;
 }
 
+static NativeCourseCornerOverlayResult resolve_binding(
+    const NativeCourseDynamicSidecar *sidecar,
+    const NativeCourseDynamicCornerBinding *binding, const uint16_t *words,
+    int32_t *delta_q)
+{
+    size_t i;
+    for (i = 0; i < binding->variant_count; ++i) {
+        const NativeCourseDynamicCornerVariant *variant =
+            &sidecar->variants[binding->variant_offset + i];
+        if (variant->raw_word == words[binding->word_index]) {
+            *delta_q = variant->delta_q;
+            return NATIVE_COURSE_CORNER_VALUE;
+        }
+    }
+    return NATIVE_COURSE_CORNER_UNRESOLVED;
+}
+
+static bool resolved_geometry_differs(
+    const NativeCourseDynamicRuntime *runtime,
+    const uint16_t before_words[NATIVE_COURSE_DYNAMIC_WORD_COUNT])
+{
+    size_t i;
+    for (i = 0; i < runtime->sidecar->binding_count; ++i) {
+        const NativeCourseDynamicCornerBinding *binding =
+            &runtime->sidecar->bindings[i];
+        int32_t before_delta = 0;
+        int32_t after_delta = 0;
+        NativeCourseCornerOverlayResult before = resolve_binding(
+            runtime->sidecar, binding, before_words, &before_delta);
+        NativeCourseCornerOverlayResult after = resolve_binding(
+            runtime->sidecar, binding, runtime->words, &after_delta);
+        if (before != after ||
+            (before == NATIVE_COURSE_CORNER_VALUE &&
+             before_delta != after_delta)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool activate_owner(NativeCourseDynamicRuntime *runtime,
                            size_t owner_index)
 {
@@ -231,7 +271,8 @@ static void deactivate_owner(NativeCourseDynamicOwnerRuntime *owner)
 
 static bool drain_pending(NativeCourseDynamicRuntime *runtime)
 {
-    bool changed = false;
+    uint16_t before_words[NATIVE_COURSE_DYNAMIC_WORD_COUNT];
+    bool published = false;
     size_t i;
     if (runtime == NULL || runtime->sidecar == NULL) return false;
     for (i = 0; i < runtime->owner_count; ++i) {
@@ -242,6 +283,9 @@ static bool drain_pending(NativeCourseDynamicRuntime *runtime)
         size_t span_index;
         if (!owner->pending_valid || owner->pending_state >= program->state_count) {
             continue;
+        }
+        if (!published) {
+            memcpy(before_words, runtime->words, sizeof(before_words));
         }
         state = &program->states[owner->pending_state];
         for (span_index = 0; span_index < state->span_count; ++span_index) {
@@ -254,9 +298,12 @@ static bool drain_pending(NativeCourseDynamicRuntime *runtime)
         owner->applied_valid = true;
         owner->pending_valid = false;
         runtime->generation++;
-        changed = true;
+        published = true;
     }
-    return changed;
+    if (published && resolved_geometry_differs(runtime, before_words)) {
+        runtime->geometry_epoch++;
+    }
+    return published;
 }
 
 bool native_course_dynamic_setup(
@@ -284,6 +331,7 @@ bool native_course_dynamic_setup(
     runtime->input = setup_input;
     memcpy(runtime->previous_words, runtime->words, sizeof(runtime->words));
     runtime->previous_generation = runtime->generation;
+    runtime->previous_geometry_epoch = runtime->geometry_epoch;
     if (sidecar == NULL) return true;
     runtime->owner_count = sidecar->program_count;
     for (i = 0; i < runtime->owner_count; ++i) {
@@ -310,6 +358,7 @@ bool native_course_dynamic_setup(
     /* Setup publication is not visible motion; begin with coherent snapshots. */
     memcpy(runtime->previous_words, runtime->words, sizeof(runtime->words));
     runtime->previous_generation = runtime->generation;
+    runtime->previous_geometry_epoch = runtime->geometry_epoch;
     return true;
 }
 
@@ -495,6 +544,7 @@ bool native_course_dynamic_tick_120hz(NativeCourseDynamicRuntime *runtime)
     /* Previous means the immediately preceding 120 Hz simulation snapshot. */
     memcpy(runtime->previous_words, runtime->words, sizeof(runtime->words));
     runtime->previous_generation = runtime->generation;
+    runtime->previous_geometry_epoch = runtime->geometry_epoch;
     runtime->tick_phase++;
     if (runtime->tick_phase < NATIVE_COURSE_DYNAMIC_TICKS_PER_BODY) {
         return false;
@@ -516,20 +566,11 @@ static NativeCourseCornerOverlayResult overlay_lookup(
     for (i = 0; i < runtime->sidecar->binding_count; ++i) {
         const NativeCourseDynamicCornerBinding *binding =
             &runtime->sidecar->bindings[i];
-        size_t j;
         if (binding->patch_id != patch_id || binding->cell_index != cell_index ||
             binding->corner_index != corner_index) {
             continue;
         }
-        for (j = 0; j < binding->variant_count; ++j) {
-            const NativeCourseDynamicCornerVariant *variant =
-                &runtime->sidecar->variants[binding->variant_offset + j];
-            if (variant->raw_word == words[binding->word_index]) {
-                *delta_q = variant->delta_q;
-                return NATIVE_COURSE_CORNER_VALUE;
-            }
-        }
-        return NATIVE_COURSE_CORNER_UNRESOLVED;
+        return resolve_binding(runtime->sidecar, binding, words, delta_q);
     }
     return NATIVE_COURSE_CORNER_UNBOUND;
 }
@@ -560,7 +601,7 @@ NativeCourseCornerOverlay native_course_dynamic_overlay_current(
         runtime,
         current_lookup,
         runtime != NULL ? runtime->sidecar_identity : 0,
-        runtime != NULL ? runtime->generation : 0,
+        runtime != NULL ? runtime->geometry_epoch : 0,
     };
     return overlay;
 }
@@ -572,7 +613,7 @@ NativeCourseCornerOverlay native_course_dynamic_overlay_previous(
         runtime,
         previous_lookup,
         runtime != NULL ? runtime->sidecar_identity : 0,
-        runtime != NULL ? runtime->previous_generation : 0,
+        runtime != NULL ? runtime->previous_geometry_epoch : 0,
     };
     return overlay;
 }
@@ -686,6 +727,8 @@ uint64_t native_course_dynamic_state_hash(
     hash = hash_u64(hash, runtime->sidecar_identity);
     hash = hash_u64(hash, runtime->generation);
     hash = hash_u64(hash, runtime->previous_generation);
+    hash = hash_u64(hash, runtime->geometry_epoch);
+    hash = hash_u64(hash, runtime->previous_geometry_epoch);
     hash = hash_u64(hash, runtime->body_count);
     hash = hash_byte(hash, runtime->tick_phase);
     hash = hash_u64(hash, runtime->owner_count);
