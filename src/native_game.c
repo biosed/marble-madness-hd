@@ -2442,6 +2442,7 @@ static void update_playing(NativeGame *game, float dt, float input_x,
     unsigned surface_index = game->current_surface;
     unsigned previous_surface = game->current_surface;
     NativeFaceRef previous_course_face = game->current_course_face;
+    NativeCourseBarrierResult barrier_result = {0};
     bool on_surface;
     bool supported = false;
     bool landed = false;
@@ -2643,12 +2644,13 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             game->marble_velocity.z,
         };
         bool hit_barrier = game->level->arcade_physics_enabled
-            ? native_course_resolve_arcade_sphere_barriers_with_overlay(
+            ? native_course_resolve_arcade_sphere_barriers_with_overlay_result(
                   game->level->course, overlay, &previous_position,
-                  &position, &velocity, game->marble_radius)
-            : native_course_resolve_sphere_barriers_with_overlay(
+                  &position, &velocity, game->marble_radius,
+                  &barrier_result)
+            : native_course_resolve_sphere_barriers_with_overlay_result(
                   game->level->course, overlay, &position, &velocity,
-                  game->marble_radius);
+                  game->marble_radius, &barrier_result);
         if (hit_barrier) {
             game->marble_position = (Vec3){position.x, position.y, position.z};
             game->marble_velocity = (Vec3){velocity.x, velocity.y, velocity.z};
@@ -2901,6 +2903,16 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                 game->level->arcade_physics_enabled) {
                 game->marble_position = vec3_add(
                     game->marble_position, vec3_scale(normal, penetration));
+                if ((barrier_result.terrain_step_axes &
+                     NATIVE_COURSE_BARRIER_AXIS_X) != 0) {
+                    game->marble_position.x =
+                        barrier_result.terrain_step_position.x;
+                }
+                if ((barrier_result.terrain_step_axes &
+                     NATIVE_COURSE_BARRIER_AXIS_Y) != 0) {
+                    game->marble_position.y =
+                        barrier_result.terrain_step_position.y;
+                }
             }
             if (normal_speed < 0) {
                 game->marble_velocity = vec3_sub(

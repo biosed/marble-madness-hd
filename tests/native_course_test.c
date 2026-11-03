@@ -841,16 +841,18 @@ static void test_explicit_wall_collision(void)
     {
         NativeCourseVec3 arcade_position = {0.625f, 0.15f, 5.0f};
         NativeCourseVec3 arcade_velocity = {0.25f, 1.0f, 0.5f};
-        CHECK(native_course_resolve_arcade_sphere_barriers_with_overlay(
+        NativeCourseBarrierResult result;
+        CHECK(native_course_resolve_arcade_sphere_barriers_with_overlay_result(
                   &native_course_fixture, NULL, &arcade_position,
                   &arcade_position,
-                  &arcade_velocity, 0.20f) &&
+                  &arcade_velocity, 0.20f, &result) &&
                   arcade_position.y < 0.051f &&
                   near(arcade_velocity.x, 0.25, 0.0001) &&
                   near(arcade_velocity.y, -1.0, 0.0001) &&
-                  near(arcade_velocity.z, 0.5, 0.0001),
+                  near(arcade_velocity.z, 0.5, 0.0001) &&
+                  result.terrain_step_axes == 0,
               "arcade proxy walls reflect normal speed, preserve tangent, "
-              "and intentionally ignore Z");
+              "ignore Z, and report no terrain-step axis");
     }
     {
         NativeCourseWall wall = native_course_fixture.walls[0];
@@ -1098,10 +1100,13 @@ static void test_course_barrier_collision(void)
     {
         NativeCourseVec3 position = {0.83f, 0.375f, 0.70f};
         NativeCourseVec3 velocity = {-1, 0, 0};
-        CHECK(native_course_resolve_sphere_barriers(
-                  &native_course_fixture, &position, &velocity, 0.12f) &&
-                  position.x > 0.869f && fabsf(velocity.x) < 0.0001f,
-              "derived wall-column sides separate an outside sphere and remove inward speed");
+        NativeCourseBarrierResult result;
+        CHECK(native_course_resolve_sphere_barriers_with_overlay_result(
+                  &native_course_fixture, NULL, &position, &velocity, 0.12f,
+                  &result) &&
+                  position.x > 0.869f && fabsf(velocity.x) < 0.0001f &&
+                  result.terrain_step_axes == 0,
+              "derived wall-column contact does not report a terrain-step axis");
     }
     {
         NativeCourseAsset derived_only = native_course_fixture;

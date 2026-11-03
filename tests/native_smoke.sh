@@ -99,6 +99,16 @@ for preview in practice beginner; do
     printf '%s\n' "$finish" | grep -q "level=preview-$preview "
     printf '%s\n' "$finish" | grep -q ' mode=2 '
     printf '%s\n' "$finish" | grep -q 'falls=0 '
+    case $preview in
+        practice)
+            printf '%s\n' "$finish" | grep -q ' steps=1596 '
+            printf '%s\n' "$finish" | grep -q 'state_hash=6944207513e49f46'
+            ;;
+        beginner)
+            printf '%s\n' "$finish" | grep -q ' steps=2358 '
+            printf '%s\n' "$finish" | grep -q 'state_hash=3e235b247bdd3ab5'
+            ;;
+    esac
 done
 
 printf 'native smoke tests passed\n'

@@ -560,6 +560,21 @@ typedef struct NativeCourseArcadeSupportEvidence {
     int16_t gradient_y;
 } NativeCourseArcadeSupportEvidence;
 
+enum {
+    NATIVE_COURSE_BARRIER_AXIS_X = 1u << 0,
+    NATIVE_COURSE_BARRIER_AXIS_Y = 1u << 1,
+};
+
+/*
+ * Per-call details that a completed physics update may need to preserve.
+ * terrain_step_axes contains only axes stopped by the arcade terrain-step
+ * rule; authored walls and the other barrier families never set these bits.
+ */
+typedef struct NativeCourseBarrierResult {
+    uint8_t terrain_step_axes;
+    NativeCourseVec3 terrain_step_position;
+} NativeCourseBarrierResult;
+
 bool native_course_terrain_step_eval(
     const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
     int32_t x_word, int32_t y_word,
@@ -613,6 +628,10 @@ bool native_course_resolve_sphere_barriers(const NativeCourseAsset *asset,
 bool native_course_resolve_sphere_barriers_with_overlay(
     const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
     NativeCourseVec3 *position, NativeCourseVec3 *velocity, float radius);
+bool native_course_resolve_sphere_barriers_with_overlay_result(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    NativeCourseVec3 *position, NativeCourseVec3 *velocity, float radius,
+    NativeCourseBarrierResult *result);
 
 /*
  * Arcade preview response: wall columns and terrain risers reverse normal
@@ -625,5 +644,10 @@ bool native_course_resolve_arcade_sphere_barriers_with_overlay(
     const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
     const NativeCourseVec3 *previous_position, NativeCourseVec3 *position,
     NativeCourseVec3 *velocity, float radius);
+bool native_course_resolve_arcade_sphere_barriers_with_overlay_result(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    const NativeCourseVec3 *previous_position, NativeCourseVec3 *position,
+    NativeCourseVec3 *velocity, float radius,
+    NativeCourseBarrierResult *result);
 
 #endif

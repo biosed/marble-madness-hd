@@ -802,14 +802,17 @@ static void test_barrier_response(const NativeLevel *level)
         /* One 120 Hz tick inward, from outside the half cell into it. */
         NativeCourseVec3 position = {65.49f / 4.0f, 60.5f / 4.0f, -164.0f / 32.0f + radius};
         NativeCourseVec3 velocity = {-1.2f, 0.25f, -0.5f};
+        NativeCourseBarrierResult result;
         float previous_x = position.x - velocity.x / 120.0f;
         float y = position.y;
         float z = position.z;
-        CHECK(native_course_resolve_sphere_barriers_with_overlay(course, NULL, &position, &velocity,
-                                                                 radius) &&
+        CHECK(native_course_resolve_sphere_barriers_with_overlay_result(
+                  course, NULL, &position, &velocity, radius, &result) &&
                   position.x == previous_x && velocity.x == 1.2f && position.y == y &&
-                  velocity.y == 0.25f && position.z == z && velocity.z == -0.5f,
-              "legacy: X returns one tick, vx reverses, Y and Z stay");
+                  velocity.y == 0.25f && position.z == z && velocity.z == -0.5f &&
+                  result.terrain_step_axes == NATIVE_COURSE_BARRIER_AXIS_X &&
+                  result.terrain_step_position.x == previous_x,
+              "legacy: X returns one tick and is the only reported terrain-step axis");
     }
     {
         NativeCourseVec3 previous = {65.7f / 4.0f, 60.5f / 4.0f, -164.0f / 32.0f + radius};
@@ -832,9 +835,14 @@ static void test_barrier_response(const NativeLevel *level)
     {
         NativeCourseVec3 position = {70.0f / 4.0f, 70.5f / 4.0f, -208.0f / 32.0f + radius};
         NativeCourseVec3 velocity = {-1.0f, 0.0f, 0.0f};
-        CHECK(!native_course_resolve_sphere_barriers_with_overlay(course, NULL, &position, &velocity,
-                                                                  radius),
-              "away from any edge the barrier does nothing");
+        NativeCourseBarrierResult result = {
+            .terrain_step_axes = NATIVE_COURSE_BARRIER_AXIS_X |
+                                 NATIVE_COURSE_BARRIER_AXIS_Y,
+        };
+        CHECK(!native_course_resolve_sphere_barriers_with_overlay_result(
+                  course, NULL, &position, &velocity, radius, &result) &&
+                  result.terrain_step_axes == 0,
+              "away from any edge the barrier does nothing and reports no stopped axis");
     }
 }
 
@@ -853,6 +861,35 @@ static void place(NativeGame *game, const NativeLevel *level, float x_cells, flo
     game->marble_velocity = (Vec3){0, 0, 0};
     game->grounded = true;
     game->fall_time = 0;
+}
+
+static bool place_on_course(NativeGame *game, const NativeLevel *level,
+                            float x_cells, float y_cells)
+{
+    int x_word = (int)floorf(x_cells * 8.0f);
+    int y_word = (int)floorf(y_cells * 8.0f);
+    double floor_height =
+        (floor_word(level->course, x_word >> 3, y_word >> 3,
+                    x_word & 7, y_word & 7) - Z0) * world_per_raw;
+    NativeCourseSupportQuery query = {
+        .x = x_cells * world_per_cell,
+        .y = y_cells * world_per_cell,
+        .probe_z = floor_height,
+        .max_above = 0.5,
+        .max_below = 0.5,
+        .preferred_skin = 0,
+        .preferred = native_course_invalid_face_ref(),
+        .forbidden_type_flags = 0,
+    };
+    NativeCourseTopSample top;
+    if (!native_course_find_support(level->course, &query, &top)) return false;
+    place(game, level, x_cells, y_cells,
+          (float)(top.height / world_per_raw));
+    game->marble_position.z =
+        (float)top.height + level->marble_radius * 1.12f;
+    game->previous_marble_position = game->marble_position;
+    game->current_course_face = top.ref;
+    return true;
 }
 
 static NativeControls push_and_hold(const NativeGame *game, bool x_wall, float push, float hold)
@@ -905,15 +942,13 @@ static void test_rolling_marble(const NativeLevel *level)
         float line = c->line * world_per_cell;
         float hold = (c->x_wall ? c->start_y : c->start_x) * world_per_cell;
         float closest = INFINITY;
-        /*
-         * A stopped axis keeps its Z step, so on a slope contact then pushes the marble along the
-         * surface normal, a few thousandths of a cell towards the wall.
-         */
+        /* A terrain-step-stopped axis stays final through slope projection. */
         float bound = ((c->push > 0 ? 0.375f : 0.5f) - 0.01f) * world_per_cell;
         unsigned falls;
         place(&game, level, c->start_x, c->start_y, c->floor_raw);
         falls = game.falls;
-        for (int step = 0; step < 240; ++step) {
+        /* Twenty seconds also covers W/S/E beyond the old 15.5 s run-through. */
+        for (int step = 0; step < 2400; ++step) {
             float at = c->x_wall ? game.marble_position.x : game.marble_position.y;
             native_game_update_controls(&game, 1.0f / 120.0f, push_and_hold(&game, c->x_wall, c->push, hold));
             at = c->x_wall ? game.marble_position.x : game.marble_position.y;
@@ -950,6 +985,75 @@ static void test_rolling_marble(const NativeLevel *level)
         }
         CHECK(crossed, "%s: passes the open tip", c->name);
     }
+}
+
+static void test_north_slope_long_hold(const NativeLevel *level)
+{
+    const NativeCourseAsset *asset = level->course;
+    const NativeCoursePatch *patch = &asset->patches[0];
+    const float bound = (0.375f - 0.01f) * world_per_cell;
+    int sloped = 0;
+    int flat = 0;
+    int held = 0;
+    bool held_all = true;
+
+    puts("Long hold against every higher North edge");
+    for (int line = 1; line < (int)patch->rows; ++line) {
+        for (int cell = 0; cell < (int)patch->columns; ++cell) {
+            int32_t minus[4], plus[4];
+            int32_t low_slope;
+            NativeGame game;
+            float x_cells;
+            float y_cells;
+            float wall;
+            float closest = INFINITY;
+            unsigned falls;
+
+            cell_words(asset, cell, line - 1, minus);
+            cell_words(asset, cell, line, plus);
+            if (!minus[0] || !minus[1] || !minus[2] || !minus[3] ||
+                !plus[0] || !plus[1] || !plus[2] || !plus[3] ||
+                (minus[2] == plus[0] && minus[3] == plus[1]) ||
+                plus[0] + plus[1] <= minus[2] + minus[3]) {
+                continue;
+            }
+
+            low_slope = minus[2] + minus[3] - minus[0] - minus[1];
+            if (low_slope == 0) ++flat;
+            else ++sloped;
+            x_cells = cell + 0.5f;
+            y_cells = line - 1.2f;
+            wall = line * world_per_cell;
+            if (!place_on_course(&game, level, x_cells, y_cells)) {
+                held_all = false;
+                printf("    no support at North edge y=%d cell %d\n",
+                       line, cell);
+                continue;
+            }
+            falls = game.falls;
+            for (int step = 0; step < 2400; ++step) {
+                NativeControls controls = push_and_hold(
+                    &game, false, 1.0f, x_cells * world_per_cell);
+                native_game_update_controls(&game, 1.0f / 120.0f,
+                                            controls);
+                closest = fminf(closest, wall - game.marble_position.y);
+            }
+            if (game.falls != falls || closest < bound) {
+                held_all = false;
+                printf("    North edge y=%d cell %d slope=%d: falls %u->%u, closest %.3f cells\n",
+                       line, cell, low_slope, falls, game.falls,
+                       closest / world_per_cell);
+            } else {
+                ++held;
+            }
+        }
+    }
+    CHECK(sloped == 50 && flat == 16,
+          "enumerates all %d sloped and %d flat North controls", sloped,
+          flat);
+    CHECK(held_all && held == 66,
+          "%d of 66 hold for 20 s without creep, run-through, or a fall",
+          held);
 }
 
 /* ------------------------------------------------------------------ lip arrival in production */
@@ -1914,6 +2018,7 @@ int main(void)
     test_coverage(beginner->course);
     test_barrier_response(beginner);
     test_rolling_marble(beginner);
+    test_north_slope_long_hold(beginner);
     test_lip_arrival(beginner);
     test_extreme_inputs(beginner);
     test_route_is_legal(beginner->course);
