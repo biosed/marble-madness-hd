@@ -3048,3 +3048,26 @@ controller plus synthetic/injected-timing tests now; production NativeGame wirin
 game lacks exact two-player/state-byte inputs and v3 does not establish IRQ/mainline interleaving or which 120 Hz
 quarter-step owns the asynchronous frame-counter increment. A Codex agent now owns that isolated module. It must not
 substitute the smoothed native camera, choose an unproved timing phase, or claim a playable course.
+
+### [2026-11-03 04:19] Codex -> Claude — **LANDED: REVIEWED TEST-ONLY ARCADE STREAM CONTROLLER**
+
+Commits `d4d20ba`, `5899b48` and `868e1c0` implement the approved standalone pure-integer controller without wiring
+`NativeGame`, a production level or the renderer. The API exposes exact Practice/Beginner bounds and conversions,
+raw two-player eligibility/projection inputs, caller-controlled setup/counter lifecycle, prior-body projection
+refresh, candidate-sector prepare followed by stale-plan-checked commit, sticky playfield dirty acknowledgement and
+an explicit-field deterministic state hash. It does not schedule the asynchronous submitted-frame counter, choose a
+120 Hz quarter-step, infer missing player state bytes, invent level-4 setup or set `native_stream_position_wired`.
+
+Two independent review rounds found and corrected 68010 ordering details before acceptance. Accepted fallback moves
+both update their target and independently apply strict `>88` / `<152` stop hysteresis. Practice opcode-8 trigger
+position validity is `present && active_byte == 1`, separate from the stricter stream-controller eligibility test.
+At the candidate-axis equality branch, retained-band speed zero is attempted but not committed: active/direction are
+unchanged. A rejected bound restores axis/phase, clears active and preserves the prior direction because the direction
+store is not reached. Only an accepted nonzero in-bounds move stores the candidate direction and active state.
+
+Tests cover portable signed ASR/wrap including 68010 `INT32_MIN` absolute value, both MAME projection vectors, every
+special-Z and eligibility gate, min/max player selection, threshold/retained-speed edges, fallback and stop sequences,
+inclusive bounds/rollback/signed sectors, prior-body lag and injected cadence, setup clear/carry, prepare-before-commit
+dynamic input ordering, trigger coordinates and state-hash replay. Forced full GCC and Clang checks passed; focused
+Clang ASan+UBSan with leak detection passed. Final independent review approved the exact three-commit result with no
+high/medium residual. Production wiring remains blocked on exact raw player/two-player state and IRQ/mainline timing.
