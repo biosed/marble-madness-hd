@@ -7,6 +7,7 @@
  *
  * LAYOUT is stereo, 5.1, 7.1 or binaural.
  */
+#include "audio_arcade_scores.h"
 #include "audio_engine.h"
 #include "audio_listener.h"
 
@@ -147,23 +148,23 @@ static void test_lfe(void)
 {
     AeConfig config = dry_config(AE_LAYOUT_7_1);
     AeEngine *e = ae_create(&config);
-    AeEvent soft = {AE_EVENT_IMPACT, {0, 9, 0}, 1.0f, 0};
-    AeEvent hard = {AE_EVENT_BUMPER, {0, 9, 0}, 10.0f, 0};
+    AeEvent bar = {AE_EVENT_BUMPER, {0, 9, 0}, 1, 0};
+    AeEvent wall = {AE_EVENT_WALL, {0, 9, 0}, 1, 0};
     double energy[8];
     float *out;
-    double soft_lfe;
+    double bar_lfe;
     puts("LFE");
-    ae_trigger(e, &soft);
+    ae_trigger(e, &bar);
     out = render(e, AE_RATE / 4, 8);
     channel_energy(out, AE_RATE / 4, 8, energy);
-    soft_lfe = energy[AE_CH_LFE];
+    bar_lfe = energy[AE_CH_LFE];
     free(out);
-    ae_trigger(e, &hard);
+    ae_trigger(e, &wall);
     out = render(e, AE_RATE / 4, 8);
     channel_energy(out, AE_RATE / 4, 8, energy);
-    CHECK(energy[AE_CH_LFE] > soft_lfe * 100.0 + 0.01,
-          "a hard bumper hit reaches the LFE (%.3f) and a soft tap doesn't (%.5f)",
-          energy[AE_CH_LFE], soft_lfe);
+    CHECK(energy[AE_CH_LFE] > bar_lfe * 100.0 + 0.01,
+          "a wall's 44 Hz thud reaches the LFE (%.3f) and a bar's chord doesn't (%.5f)",
+          energy[AE_CH_LFE], bar_lfe);
     free(out);
     ae_destroy(e);
 }
@@ -333,7 +334,7 @@ static void test_separation(void)
     AeEngine *e = ae_create(&config);
     double energy[8], before[8], front, total = 0;
     AeParams p = idle_params();
-    AeEvent hit = {AE_EVENT_IMPACT, {7, 12, 0}, 8.0f, 0};
+    AeEvent hit = {AE_EVENT_BUMPER, {7, 12, 0}, 8.0f, 0};
     float *out;
     int c;
     puts("separation");
@@ -354,9 +355,7 @@ static void test_separation(void)
 
     e = ae_create(&config);
     p = idle_params();
-    p.marble = (AeVec3){0, 9, 0};
-    p.speed = 10;
-    p.angular_speed = 14;
+    p.marble = (AeVec3){7, 12, 0};
     ae_set_params(e, &p);
     free(render(e, AE_RATE * 3, 8));
     out = render(e, AE_RATE * 3, 8);
@@ -587,6 +586,365 @@ static void test_cues(void)
         free(late);
         ae_destroy(e);
     }
+}
+
+/* Energy of one frequency in the first of two interleaved channels mixed down. */
+static double tone_power(const float *buffer, size_t frames, int channels, double hz)
+{
+    double re = 0, im = 0;
+    size_t n;
+    int c;
+    for (n = 0; n < frames; ++n) {
+        double x = 0;
+        const double w = 0.5 - 0.5 * cos(2.0 * PI * (double)n / (double)frames);
+        for (c = 0; c < channels; ++c) x += buffer[n * (size_t)channels + (size_t)c];
+        re += x * w * cos(2.0 * PI * hz * (double)n / AE_RATE);
+        im += x * w * sin(2.0 * PI * hz * (double)n / AE_RATE);
+    }
+    return (re * re + im * im) / (double)frames;
+}
+
+static const ArcadeNote *first_note(const ArcadeSfx *cue, int channel)
+{
+    int i;
+    for (i = 0; i < cue->note_count; ++i) {
+        if (cue->notes[i].channel == channel && cue->notes[i].patch < 0xFFFE) return &cue->notes[i];
+    }
+    return NULL;
+}
+
+/* Numbers from tools/arcade_score/sound_harness.c, which MAME's YM writes match register for
+ * register for each of these commands (runs s_p1, s_b1, s_k1). */
+static void test_arcade_tables(void)
+{
+    static const struct {
+        const ArcadeSfx *cue;
+        const char *name;
+        int channel, midi, priority, connection, carrier_tl;
+        float end;
+    } cases[] = {
+        {&arcade_sfx_wall, "0x34", 6, 29, 9, 0x20, 4, 3.8433f},
+        {&arcade_sfx_bar, "0x42 high", 6, 51, 5, 0x00, 2, 1.3399f},
+        {&arcade_sfx_bar, "0x42 mid", 7, 47, 5, 0x00, 2, 1.3395f},
+        {&arcade_sfx_bar, "0x42 low", 5, 42, 5, 0x00, 1, 1.3404f},
+        {&arcade_sfx_steelie, "0x32", 5, 29, 7, 0x3B, 0, 1.9197f},
+        {&arcade_sfx_fall, "0x45", 5, 83, 9, 0x2E, 11, 2.1602f},
+    };
+    size_t i;
+    int fades = 0;
+    int slides = 0;
+    int n;
+    puts("arcade cue tables");
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const ArcadeNote *note = first_note(cases[i].cue, cases[i].channel);
+        const ArcadePatch *patch;
+        if (note == NULL) {
+            CHECK(false, "%s has a note on channel %d", cases[i].name, cases[i].channel);
+            continue;
+        }
+        patch = &cases[i].cue->patches[note->patch];
+        CHECK(note->midi == cases[i].midi, "%s plays note %d (%d)", cases[i].name, cases[i].midi, note->midi);
+        CHECK(cases[i].cue->priority == cases[i].priority, "%s has priority %d", cases[i].name, cases[i].priority);
+        CHECK(patch->connection == cases[i].connection, "%s patch connection %#x (%#x)", cases[i].name,
+              cases[i].connection, patch->connection);
+        CHECK(patch->tl[3] == cases[i].carrier_tl, "%s carrier TL %d (%d)", cases[i].name, cases[i].carrier_tl, patch->tl[3]);
+        CHECK(fabsf(cases[i].cue->end[cases[i].channel] - cases[i].end) < 0.002f, "%s holds its channel for %.3f s",
+              cases[i].name, cases[i].end);
+    }
+    /* The arcade fades 0x42's carriers by 3 dB steps, and bends 0x45 down as it falls. */
+    for (n = 0; n < arcade_sfx_bar.note_count; ++n) {
+        if (arcade_sfx_bar.notes[n].patch == 0xFFFE) ++fades;
+    }
+    for (n = 0; n < arcade_sfx_fall.note_count; ++n) {
+        if (arcade_sfx_fall.notes[n].patch == 0xFFFF) ++slides;
+    }
+    CHECK(fades == 21, "0x42 fades its three carriers seven steps each (%d)", fades);
+    CHECK(slides > 60, "0x45 keeps its pitch slide (%d moves)", slides);
+    CHECK(arcade_sfx_fall.lfo_rate == 0xC8 && arcade_sfx_fall.lfo_pmd == 13 && arcade_sfx_fall.lfo_amd == 11,
+          "0x45 keeps its vibrato (rate %#x, PMD %d, AMD %d)", arcade_sfx_fall.lfo_rate,
+          arcade_sfx_fall.lfo_pmd, arcade_sfx_fall.lfo_amd);
+    CHECK(arcade_cue_land.events[0].reg == 0 && arcade_cue_land.events[1].value == 0x47,
+          "0x5D starts POKEY channel 1 at AUDC 0x47");
+    CHECK(fabsf(arcade_cue_shards.events[0].time - 0.465f) < 0.01f,
+          "0x5F waits 0.47 s before it sounds (%.3f)", arcade_cue_shards.events[0].time);
+    CHECK(arcade_song_holds[1].channels == 15 && arcade_song_holds[1].priority == 6,
+          "Beginner's song holds channels 0 to 3 at priority 6");
+    CHECK(arcade_song_holds[2].channels == 255 && arcade_song_holds[2].priority == 8,
+          "Intermediate's song holds all eight at priority 8");
+}
+
+static AeEngine *cue_engine(uint32_t race, const AeVec3 *marble)
+{
+    AeConfig config = dry_config(AE_LAYOUT_7_1);
+    AeEngine *e = ae_create(&config);
+    AeParams p = idle_params();
+    p.tonal_seed = race;
+    p.marble = marble != NULL ? *marble : (AeVec3){0, 9, 0};
+    ae_set_params(e, &p);
+    return e;
+}
+
+static double cue_rms(AeEventType type, uint32_t race, size_t frames)
+{
+    AeEngine *e = cue_engine(race, NULL);
+    AeEvent ev = {type, {0, 9, 0}, 1, 0};
+    float *out;
+    double value;
+    ae_trigger(e, &ev);
+    out = render(e, frames, 8);
+    value = rms(out, frames * 8);
+    free(out);
+    ae_destroy(e);
+    return value;
+}
+
+static void test_arcade_pitch(void)
+{
+    static const struct {
+        AeEventType type;
+        const char *name;
+        double on, off;
+    } cases[] = {
+        {AE_EVENT_WALL, "0x34", 87.3, 75.0},
+        {AE_EVENT_BUMPER, "0x42", 247.0, 215.0},
+        {AE_EVENT_STEELIE_HIT, "0x32", 87.3, 75.0},
+    };
+    const size_t frames = AE_RATE / 4;
+    size_t i;
+    puts("arcade cue pitch");
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        AeEngine *e = cue_engine(1, NULL);
+        AeEvent ev = {cases[i].type, {0, 9, 0}, 1, 0};
+        float *out;
+        double on, off;
+        ae_trigger(e, &ev);
+        out = render(e, frames, 8);
+        on = tone_power(out, frames, 8, cases[i].on);
+        off = tone_power(out, frames, 8, cases[i].off);
+        CHECK(on > off * 10.0, "%s carries its %.0f Hz partial, as MAME's does (%.2f against %.3f)",
+              cases[i].name, cases[i].on, on, off);
+        free(out);
+        ae_destroy(e);
+    }
+}
+
+static void test_arcade_retrigger(void)
+{
+    /* The arcade resends 0x42 every 30 Hz body along a bar: live, 931 of 1,155 gaps are one body. */
+    const size_t body = AE_RATE / 30;
+    const size_t bodies = 45;
+    AeEngine *e = cue_engine(1, NULL);
+    AeEvent bar = {AE_EVENT_BUMPER, {0, 9, 0}, 1, 0};
+    float *burst = malloc(body * bodies * 8 * sizeof(float));
+    double once, sustained;
+    float peak = 0;
+    size_t n;
+    puts("arcade retrigger");
+    if (burst == NULL) abort();
+    once = cue_rms(AE_EVENT_BUMPER, 1, AE_RATE / 10);
+    for (n = 0; n < bodies; ++n) {
+        ae_trigger(e, &bar);
+        ae_render(e, burst + n * body * 8, body);
+    }
+    for (n = 0; n < body * bodies * 8; ++n) {
+        if (fabsf(burst[n]) > peak) peak = fabsf(burst[n]);
+    }
+    sustained = rms(burst + body * 8 * 15, body * 30 * 8);
+    CHECK(peak <= 0.8911f, "a 30 Hz scrape stays under the limiter's ceiling (%.3f)", peak);
+    CHECK(sustained < once * 2.0 && sustained > once * 0.5,
+          "restarts replace the voice instead of stacking (%.4f against one hit %.4f)", sustained, once);
+    free(burst);
+    /* It rings out once the resends stop. */
+    burst = render(e, AE_RATE * 2, 8);
+    CHECK(rms(burst + (size_t)AE_RATE * 8 * 3 / 2, (size_t)AE_RATE * 8 / 2) < 0.002,
+          "the last restart's voices end");
+    free(burst);
+    ae_destroy(e);
+}
+
+static void test_arcade_priority(void)
+{
+    const size_t frames = AE_RATE / 4;
+    double alone, under_wall;
+    float *out;
+    AeEngine *e;
+    AeEvent ev = {AE_EVENT_BUMPER, {0, 9, 0}, 1, 0};
+    puts("arcade channel priority");
+    /* 0x42 sounds note 51 (155.6 Hz) on channel 6, but 0x45 holds 5 and 6 at a higher
+     * priority, so the harness shows that note missing. 0x34 does the same to channel 6. */
+    e = cue_engine(1, NULL);
+    ae_trigger(e, &ev);
+    out = render(e, frames, 8);
+    alone = tone_power(out, frames, 8, 155.56);
+    free(out);
+    ae_destroy(e);
+    e = cue_engine(1, NULL);
+    ev.type = AE_EVENT_FALL_START;
+    ae_trigger(e, &ev);
+    free(render(e, AE_RATE / 5, 8));
+    ev.type = AE_EVENT_BUMPER;
+    ae_trigger(e, &ev);
+    out = render(e, frames, 8);
+    under_wall = tone_power(out, frames, 8, 155.56);
+    CHECK(alone > under_wall * 20.0, "a higher voice shuts 0x42 out of its channel (%.3f against %.4f)",
+          alone, under_wall);
+    free(out);
+    ae_destroy(e);
+
+    /* A kill stops 0x45; POKEY's landing cue then sounds and ends. */
+    e = cue_engine(1, NULL);
+    ev.type = AE_EVENT_FALL_START;
+    ae_trigger(e, &ev);
+    out = render(e, AE_RATE / 2, 8);
+    alone = rms(out, (size_t)AE_RATE * 4);
+    free(out);
+    ev.type = AE_EVENT_FALL_STOP;
+    ae_trigger(e, &ev);
+    free(render(e, AE_RATE, 8));
+    out = render(e, AE_RATE / 2, 8);
+    CHECK(rms(out, (size_t)AE_RATE * 4) < alone * 0.1, "landing cuts the fall sound (%.5f against %.5f)",
+          rms(out, (size_t)AE_RATE * 4), alone);
+    free(out);
+    ae_destroy(e);
+
+    /* What the songs hold: Intermediate and Ultimate shut out 0x42 and 0x32; 0x34 outranks all. */
+    {
+        /* The goal's beacon is always there; a shut-out cue adds nothing to it. */
+        const double base2 = cue_rms(AE_EVENT_CHECKPOINT, 2, AE_RATE / 4);
+        const double base5 = cue_rms(AE_EVENT_CHECKPOINT, 5, AE_RATE / 4);
+        const double bar2 = cue_rms(AE_EVENT_BUMPER, 2, AE_RATE / 4);
+        const double steelie5 = cue_rms(AE_EVENT_STEELIE_HIT, 5, AE_RATE / 4);
+        CHECK(bar2 < base2 * 1.02, "0x42 is silent in Intermediate, as in the harness (%.5f, base %.5f)", bar2, base2);
+        CHECK(steelie5 < base5 * 1.02, "0x32 is silent in Ultimate, as in the harness (%.5f, base %.5f)", steelie5, base5);
+    }
+    CHECK(cue_rms(AE_EVENT_WALL, 2, AE_RATE / 4) > 0.003, "0x34 sounds in Intermediate, as in the harness");
+    CHECK(cue_rms(AE_EVENT_BUMPER, 1, AE_RATE / 4) > 0.003, "0x42 sounds in Beginner, as in the harness");
+}
+
+static void test_arcade_position(void)
+{
+    const AeVec3 left = {-6, 6, 0};
+    const AeVec3 right = {6, 6, 0};
+    const AeEventType types[] = {AE_EVENT_WALL, AE_EVENT_BUMPER, AE_EVENT_IMPACT};
+    size_t i;
+    puts("arcade cue position");
+    for (i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
+        const size_t frames = AE_RATE / 5;
+        AeEngine *a = cue_engine(1, &left);
+        AeEngine *b = cue_engine(1, &right);
+        AeEvent ev = {types[i], {0, 9, 0}, 1, 0};
+        double ea[8], eb[8];
+        float *out;
+        ae_trigger(a, &ev);
+        ae_trigger(b, &ev);
+        out = render(a, frames, 8);
+        channel_energy(out, frames, 8, ea);
+        free(out);
+        out = render(b, frames, 8);
+        channel_energy(out, frames, 8, eb);
+        free(out);
+        CHECK(ea[AE_CH_FL] > ea[AE_CH_FR] * 4.0 && eb[AE_CH_FR] > eb[AE_CH_FL] * 4.0,
+              "cue %zu follows the marble, not the event (%.3f, %.3f)", i, ea[AE_CH_FL], eb[AE_CH_FR]);
+        ae_destroy(a);
+        ae_destroy(b);
+    }
+}
+
+/* MAME's mix: each cue's first 100 ms by power subtraction, against the Beginner race's 0.0592. */
+static void test_arcade_mix(void)
+{
+    static const struct {
+        AeEventType type;
+        const char *name;
+        double arcade_ratio;
+    } cases[] = {
+        {AE_EVENT_WALL, "0x34", 0.94},
+        {AE_EVENT_BUMPER, "0x42", 1.84},
+        {AE_EVENT_STEELIE_HIT, "0x32", 1.28},
+    };
+    AeConfig config = ae_default_config(AE_LAYOUT_STEREO);
+    AeEngine *e;
+    AeParams p = idle_params();
+    const size_t window = AE_RATE / 10;
+    float *out;
+    double score;
+    double surrounds[2];
+    size_t i;
+    int pass;
+    puts("arcade cue mix");
+    config.ambience_gain = 0;
+    p.tonal_seed = 1;
+    p.beat = true;
+    p.marble = (AeVec3){0, 9, 0};
+    e = ae_create(&config);
+    ae_set_params(e, &p);
+    free(render(e, AE_RATE, 2));
+    out = render(e, AE_RATE * 40, 2);
+    score = rms(out, (size_t)AE_RATE * 80);
+    free(out);
+    ae_destroy(e);
+    config.music_gain = 0;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        AeEvent ev = {cases[i].type, {0, 9, 0}, 1, 0};
+        double level, ratio, db;
+        e = ae_create(&config);
+        ae_set_params(e, &p);
+        ae_trigger(e, &ev);
+        free(render(e, AE_RATE / 100, 2));
+        out = render(e, window, 2);
+        level = rms(out, window * 2);
+        free(out);
+        ae_destroy(e);
+        ratio = level / score;
+        db = 20.0 * log10(ratio / cases[i].arcade_ratio);
+        printf("  info  %s against the score: %.2f, arcade %.2f (%+.1f dB)\n", cases[i].name, ratio,
+               cases[i].arcade_ratio, db);
+        CHECK(fabs(db) < 4.0, "%s stands over the score as in the arcade (%+.1f dB)", cases[i].name, db);
+    }
+    /* A long scrape doesn't push the score down: the same surrounds with or without it. */
+    config = ae_default_config(AE_LAYOUT_7_1);
+    config.ambience_gain = 0;
+    for (pass = 0; pass < 2; ++pass) {
+        const size_t body = AE_RATE / 30;
+        double energy[8];
+        double total = 0;
+        size_t n;
+        e = ae_create(&config);
+        ae_set_params(e, &p);
+        free(render(e, AE_RATE, 8));
+        for (n = 0; n < 60; ++n) {
+            AeEvent ev = {AE_EVENT_BUMPER, {0, 9, 0}, 1, 0};
+            if (pass == 1) ae_trigger(e, &ev);
+            out = render(e, body, 8);
+            channel_energy(out, body, 8, energy);
+            total += energy[AE_CH_BL] + energy[AE_CH_BR];
+            free(out);
+        }
+        surrounds[pass] = total;
+        ae_destroy(e);
+    }
+    CHECK(surrounds[1] > surrounds[0] * 0.8, "a scrape leaves the score's rears alone (%.3f to %.3f)",
+          surrounds[0], surrounds[1]);
+}
+
+static void test_wall_axes(void)
+{
+    puts("wall detection");
+    CHECK(audio_wall_axes(0.5f, 0.2f, -0.48f, 0.2f, true, false, true) == AUDIO_WALL_X,
+          "arcade: a restored reversal is a wall, however slow");
+    CHECK(audio_wall_axes(0.05f, 0, -0.05f, 0, false, false, true) == 0,
+          "arcade: the sign crossing zero under steering isn't, without the restore");
+    CHECK(audio_wall_axes(0.01f, 0, -0.01f, 0, true, false, true) == 0,
+          "arcade: rounding around rest isn't");
+    CHECK(audio_wall_axes(0, 3.0f, 0, 0, false, false, false) == AUDIO_WALL_Y,
+          "other races: losing the speed on an axis is a wall");
+    CHECK(audio_wall_axes(0, 3.0f, 0, 2.9f, false, false, false) == 0, "other races: drag isn't");
+    CHECK(audio_wall_axes(-0.5f, 0, 0.5f, 0, false, false, false) == AUDIO_WALL_X,
+          "other races: an exact reversal is a wall");
+    CHECK(audio_wall_axes(-0.5f, 0, 0.1f, 0, false, false, false) == 0,
+          "other races: slow steering through zero isn't");
+    CHECK(audio_wall_axes(4, 4, -4, -4, true, true, true) == (AUDIO_WALL_X | AUDIO_WALL_Y),
+          "both axes count as one contact");
 }
 
 static void test_determinism(void)
@@ -979,6 +1337,13 @@ int main(int argc, char **argv)
     test_race_scores();
     test_steelie();
     test_cues();
+    test_arcade_tables();
+    test_arcade_pitch();
+    test_arcade_retrigger();
+    test_arcade_priority();
+    test_arcade_position();
+    test_arcade_mix();
+    test_wall_axes();
     test_determinism();
     test_chunking();
     test_decay();

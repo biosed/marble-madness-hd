@@ -47,8 +47,8 @@ typedef struct AeVec3 {
 } AeVec3;
 
 typedef enum AeEventType {
-    AE_EVENT_IMPACT,
-    AE_EVENT_BUMPER,
+    AE_EVENT_IMPACT, /* A landing: 0x46, which stops the fall sound, then 0x5D. */
+    AE_EVENT_BUMPER, /* A bar: 0x42. */
     AE_EVENT_CHECKPOINT,
     AE_EVENT_FALL,
     AE_EVENT_FINISH,
@@ -58,7 +58,10 @@ typedef enum AeEventType {
     AE_EVENT_SHATTER,
     AE_EVENT_TIME_UP,
     AE_EVENT_STEELIE_WAKE,
-    AE_EVENT_STEELIE_HIT,
+    AE_EVENT_STEELIE_HIT, /* 0x32. */
+    AE_EVENT_WALL, /* A terrain wall: 0x34. */
+    AE_EVENT_FALL_START, /* 0x45, until AE_EVENT_IMPACT, AE_EVENT_FALL_STOP or AE_EVENT_FALL. */
+    AE_EVENT_FALL_STOP, /* 0x46 alone. */
 } AeEventType;
 
 typedef struct AeEvent {

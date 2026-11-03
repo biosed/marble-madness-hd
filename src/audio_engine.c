@@ -3,6 +3,7 @@
 #include "audio_arcade_scores.h"
 
 #define ARCADE_PITCH_ONLY 0xFFFFu
+#define ARCADE_LEVEL_ONLY 0xFFFEu
 
 #include <math.h>
 #include <stdlib.h>
@@ -28,6 +29,10 @@ enum {
     SCORE_CHANNELS = 8,
     SCORE_OPERATORS = 4,
     SCORE_SINE_SIZE = 4096,
+    SFX_INSTANCES = 8,
+    POKEY_VOICES = 2,
+    POKEY_POLY17_BYTES = 16384,
+    POKEY_POLY17_PERIOD = 131071,
     SCORE_ECHO_FRAMES = AE_RATE * 3 / 8,
     SHEPARD_PARTIALS = 6,
 };
@@ -63,14 +68,6 @@ typedef struct ModeSpec {
 } ModeSpec;
 
 /* Stone, ice, rubber, goal: order follows SurfaceMaterial. */
-static const ModeSpec impact_modes[AE_MATERIAL_COUNT][4] = {
-    {{420, 0.12f, 1.0f}, {870, 0.08f, 0.7f}, {1530, 0.06f, 0.5f}, {2610, 0.05f, 0.3f}},
-    {{1180, 0.35f, 0.8f}, {2240, 0.28f, 0.7f}, {3720, 0.22f, 0.5f}, {5410, 0.16f, 0.3f}},
-    {{150, 0.09f, 1.0f}, {310, 0.06f, 0.35f}, {640, 0.04f, 0.12f}, {980, 0.03f, 0.05f}},
-    {{690, 0.70f, 0.8f}, {1184, 0.60f, 0.6f}, {2090, 0.50f, 0.45f}, {3310, 0.40f, 0.3f}},
-};
-static const float impact_reverb[AE_MATERIAL_COUNT] = {0.25f, 0.35f, 0.12f, 0.45f};
-static const float impact_sub[AE_MATERIAL_COUNT] = {0.8f, 0.5f, 1.0f, 0.7f};
 
 typedef struct RollingSpec {
     float f1, f1_speed, q1, g1;
@@ -103,10 +100,29 @@ typedef struct ScoreVoice {
     float feedback[2];
     float off_time;
     float gains[AE_BED_CHANNELS];
+    float am_db; /* LFO attenuation on operators with AM enabled. */
+    uint8_t tl[SCORE_OPERATORS]; /* The patch's, until a cue moves them. */
     int midi;
     int bend;
     bool keyed;
 } ScoreVoice;
+
+/* One sounding collision cue, as the sound program's voice slots hold it. */
+typedef struct SfxInstance {
+    const ArcadeSfx *cue;
+    double time;
+    float off_time[SCORE_CHANNELS];
+    int next;
+    uint8_t live; /* Channels whose voice still holds a place in the queue. */
+    uint8_t keyed;
+} SfxInstance;
+
+typedef struct PokeyVoice {
+    double accumulator;
+    float output;
+    uint8_t audf, audc;
+    bool high;
+} PokeyVoice;
 
 typedef struct Svf {
     float ic1, ic2;
@@ -221,6 +237,27 @@ struct AeEngine {
     double cue_time;
     int cue_next;
     float score_sine[SCORE_SINE_SIZE];
+
+    /* Collision cues: the sound program's channels and priorities. */
+    SfxInstance sfx[SFX_INSTANCES];
+    ScoreVoice sfx_voice[SCORE_CHANNELS];
+    Obj sfx_obj[SCORE_CHANNELS];
+    int8_t sfx_voice_owner[SCORE_CHANNELS];
+    AeVec3 sfx_position;
+    float sfx_lfo_phase;
+    float shards_delay;
+
+    /* POKEY: the landing and shard cues. */
+    const ArcadePokeyCue *pokey_cue[POKEY_VOICES];
+    double pokey_time[POKEY_VOICES];
+    int pokey_next[POKEY_VOICES];
+    PokeyVoice pokey[POKEY_VOICES];
+    Obj pokey_obj;
+    uint8_t pokey_poly4[15], pokey_poly5[31];
+    uint8_t pokey_poly17[POKEY_POLY17_BYTES];
+    uint64_t pokey_clock;
+    float pokey_dc;
+
     double song_time;
     float song_trim;
     bool kick_from_pulse;
@@ -493,77 +530,110 @@ static void trigger_bell(AeEngine *e, float frequency, float gain, AeVec3 positi
     voice_start(v, gain, reverb, position, 24, 6500.0f, 0.05f);
 }
 
-static void schedule_bell(AeEngine *e, int delay, float frequency, float gain,
-                          AeVec3 position, float spin, float reverb)
+/* Fitted so cues stand over the score as they do in MAME's mix: see test_arcade_mix. */
+static const float sfx_fm_gain = 0.27f;
+/* Fitted to MAME's mix above 7 kHz, where the music is thin (0x5D at w_b f2799). */
+static const float sfx_pokey_gain = 0.56f;
+
+static int sfx_owner(const AeEngine *e, int channel)
 {
+    int best = -1;
     int i;
-    for (i = 0; i < MAX_SCHEDULED; ++i) {
-        Scheduled *s = &e->scheduled[i];
-        if (s->delay <= 0) {
-            s->delay = delay > 0 ? delay : 1;
-            s->frequency = frequency;
-            s->gain = gain;
-            s->spin = spin;
-            s->reverb = reverb;
-            s->position = position;
-            return;
+    for (i = 0; i < SFX_INSTANCES; ++i) {
+        const SfxInstance *x = &e->sfx[i];
+        if (!(x->live >> channel & 1)) continue;
+        if (best < 0 || x->cue->priority > e->sfx[best].cue->priority) best = i;
+    }
+    return best;
+}
+
+/* The song outranks a cue on the channels it holds, so the cue stays silent there. */
+static bool sfx_song_holds(const AeEngine *e, const ArcadeSfx *cue, int channel)
+{
+    const ArcadeSongHold *hold = &arcade_song_holds[e->tonal_seed % 6u];
+    return !e->song_held && (hold->channels >> channel & 1) && hold->priority > cue->priority;
+}
+
+static void score_voice_release(ScoreVoice *v)
+{
+    int o;
+    v->keyed = false;
+    for (o = 0; o < SCORE_OPERATORS; ++o) {
+        if (v->op[o].stage != OP_OFF) v->op[o].stage = OP_RELEASE;
+    }
+}
+
+static void sfx_channel_end(AeEngine *e, SfxInstance *x, int channel)
+{
+    const int8_t index = (int8_t)(x - e->sfx);
+    x->live &= (uint8_t)~(1u << channel);
+    x->keyed &= (uint8_t)~(1u << channel);
+    if (e->sfx_voice_owner[channel] == index) {
+        score_voice_release(&e->sfx_voice[channel]);
+        e->sfx_voice_owner[channel] = -1;
+    }
+}
+
+/* ROM 0x84E9: a new voice replaces one of equal priority on its channel, and queues
+ * under a higher one. A queued voice keeps its place in time, silent, and takes the
+ * channel back at its next note. So nothing here limits how fast a cue can restart:
+ * the arcade restarts it on every physics body that asks. */
+static void sfx_start(AeEngine *e, const ArcadeSfx *cue)
+{
+    SfxInstance *slot = NULL;
+    int c, i;
+    for (c = 0; c < SCORE_CHANNELS; ++c) {
+        if (!(cue->channels >> c & 1)) continue;
+        for (i = 0; i < SFX_INSTANCES; ++i) {
+            SfxInstance *x = &e->sfx[i];
+            if ((x->live >> c & 1) && x->cue->priority == cue->priority) {
+                sfx_channel_end(e, x, c);
+            }
+        }
+    }
+    for (i = 0; i < SFX_INSTANCES && slot == NULL; ++i) {
+        if (e->sfx[i].live == 0) slot = &e->sfx[i];
+    }
+    if (slot == NULL) {
+        /* Sixteen slots on the board and a queue this deep never sounds: drop the weakest. */
+        slot = &e->sfx[0];
+        for (i = 1; i < SFX_INSTANCES; ++i) {
+            if (e->sfx[i].cue->priority < slot->cue->priority) slot = &e->sfx[i];
+        }
+        if (slot->cue->priority > cue->priority) return;
+        for (c = 0; c < SCORE_CHANNELS; ++c) {
+            if (slot->live >> c & 1) sfx_channel_end(e, slot, c);
+        }
+    }
+    memset(slot, 0, sizeof(*slot));
+    slot->cue = cue;
+    slot->live = cue->channels;
+}
+
+/* A kill command (type 4, such as 0x46 for 0x45): the voices go at once. */
+static void sfx_stop(AeEngine *e, const ArcadeSfx *cue)
+{
+    int c, i;
+    for (i = 0; i < SFX_INSTANCES; ++i) {
+        SfxInstance *x = &e->sfx[i];
+        if (x->cue != cue) continue;
+        for (c = 0; c < SCORE_CHANNELS; ++c) {
+            if (x->live >> c & 1) sfx_channel_end(e, x, c);
         }
     }
 }
 
-static void trigger_impact(AeEngine *e, const AeEvent *ev)
+static void pokey_start(AeEngine *e, int voice, const ArcadePokeyCue *cue)
 {
-    int material = ev->material < 0 || ev->material >= AE_MATERIAL_COUNT ? 0 : ev->material;
-    /* The physics reports impacts up to about 18 and bumper hits up to about 21. */
-    float s = clamp01(ev->strength / 14.0f);
-    Voice *v;
-    int i;
-    if (ev->strength < 0.15f) return;
-    v = voice_alloc(e);
-    for (i = 0; i < 4; ++i) {
-        const ModeSpec *m = &impact_modes[material][i];
-        float detune = 1.0f + 0.02f * next_random(e);
-        float length = 1.0f + 0.1f * next_random(e);
-        resonator_set(&v->modes[i], m->frequency * detune, m->t60 * length,
-                      m->amplitude * (0.4f + 0.6f * s));
-    }
-    /* The glass marble's own clack grows with impact force. */
-    resonator_set(&v->modes[4], 3100.0f * (1.0f + 0.02f * next_random(e)), 0.035f, 0.5f * s);
-    resonator_set(&v->modes[5], 5400.0f * (1.0f + 0.02f * next_random(e)), 0.025f, 0.3f * s);
-    v->mode_count = 6;
-    if (s > 0.35f) {
-        v->sub_frequency = 78.0f;
-        v->sub_end_frequency = 42.0f;
-        v->sub_env = (s - 0.35f) * impact_sub[material] * 1.4f;
-        v->sub_decay = expf(-1.0f / (0.09f * (float)AE_RATE));
-    }
-    voice_start(v, 0.5f * (0.08f + 0.92f * powf(s, 1.2f)), impact_reverb[material], ev->position,
-                12 + (int)((1.0f - s) * 100.0f), 1200.0f + 10000.0f * s, 0.25f);
+    e->pokey_cue[voice] = cue;
+    e->pokey_time[voice] = 0;
+    e->pokey_next[voice] = 0;
 }
 
-static void trigger_bumper(AeEngine *e, const AeEvent *ev)
+static void sfx_place(AeEngine *e, const AeEvent *ev)
 {
-    static const ModeSpec modes[4] = {
-        {520, 0.9f, 1.0f}, {1434, 0.7f, 0.7f}, {2808, 0.45f, 0.5f}, {4230, 0.3f, 0.3f},
-    };
-    float s = clamp01(ev->strength / 20.0f);
-    Voice *v = voice_alloc(e);
-    int i;
-    for (i = 0; i < 4; ++i) {
-        float detune = 1.0f + 0.015f * next_random(e);
-        resonator_set(&v->modes[i], modes[i].frequency * detune, modes[i].t60, modes[i].amplitude);
-    }
-    v->mode_count = 4;
-    v->sub_frequency = 92.0f;
-    v->sub_end_frequency = 44.0f;
-    v->sub_env = 0.55f + 0.55f * s;
-    v->sub_decay = expf(-1.0f / (0.16f * (float)AE_RATE));
-    v->chirp_frequency = 1900.0f;
-    v->chirp_env = 0.42f;
-    v->chirp_decay = expf(-1.0f / (0.10f * (float)AE_RATE));
-    voice_start(v, 0.55f * (0.45f + 0.55f * s), 0.42f, ev->position, 18, 9000.0f, 0.2f);
+    e->sfx_position = ev->position;
 }
-
 
 static void start_cue(AeEngine *e, const ArcadeSong *cue, bool loops, float gain)
 {
@@ -589,10 +659,12 @@ static void trigger_time_up(AeEngine *e)
     start_cue(e, &arcade_time_up_cues[e->tonal_seed % 6u], false, 0.30f);
 }
 
-/* The arcade's own shatter sound (command 0x3D). */
-static void trigger_shatter(AeEngine *e)
+/* ROM 0x25BE2 sends 0x38. Frame 9 of the shatter sends 0x5F, 36 frames on (b1 f1471, f1507). */
+static void trigger_shatter(AeEngine *e, const AeEvent *ev)
 {
-    start_cue(e, &arcade_shatter_cue, false, 0.30f);
+    sfx_place(e, ev);
+    sfx_start(e, &arcade_sfx_shatter);
+    e->shards_delay = 36.0f / 59.92f;
 }
 
 /* The arcade's own dizzy sound, looped until the marble recovers. */
@@ -619,43 +691,38 @@ static void trigger_steelie_wake(AeEngine *e, const AeEvent *ev)
     voice_start(v, 0.42f, 0.40f, ev->position, 40, 2600.0f, 0.1f);
 }
 
-/* Steel on glass: a hard, ringing clank. */
-static void trigger_steelie_hit(AeEngine *e, const AeEvent *ev)
-{
-    static const ModeSpec modes[6] = {
-        {340, 0.22f, 1.0f}, {873, 0.20f, 0.85f}, {1610, 0.16f, 0.7f},
-        {2755, 0.11f, 0.55f}, {4120, 0.07f, 0.4f}, {6230, 0.04f, 0.3f},
-    };
-    float s = clamp01(ev->strength / 14.0f);
-    Voice *v = voice_alloc(e);
-    int i;
-    for (i = 0; i < 6; ++i) {
-        resonator_set(&v->modes[i], modes[i].frequency * (1.0f + 0.015f * next_random(e)),
-                      modes[i].t60, modes[i].amplitude);
-    }
-    v->mode_count = 6;
-    v->sub_frequency = 84.0f;
-    v->sub_end_frequency = 44.0f;
-    v->sub_env = 0.7f;
-    v->sub_decay = expf(-1.0f / (0.12f * (float)AE_RATE));
-    voice_start(v, 0.30f + 0.25f * s, 0.30f, ev->position, 14, 11000.0f, 0.35f);
-}
-
 void ae_trigger(AeEngine *e, const AeEvent *ev)
 {
     switch (ev->type) {
     case AE_EVENT_IMPACT:
-        trigger_impact(e, ev);
+        /* ROM 0x124CE: landing sends 0x46, which kills the fall sound, then 0x5D. */
+        sfx_place(e, ev);
+        sfx_stop(e, &arcade_sfx_fall);
+        pokey_start(e, 0, &arcade_cue_land);
         break;
     case AE_EVENT_BUMPER:
-        trigger_bumper(e, ev);
+        sfx_place(e, ev);
+        sfx_start(e, &arcade_sfx_bar);
+        break;
+    case AE_EVENT_WALL:
+        sfx_place(e, ev);
+        sfx_start(e, &arcade_sfx_wall);
+        break;
+    case AE_EVENT_FALL_START:
+        sfx_place(e, ev);
+        if (!e->song_held) sfx_start(e, &arcade_sfx_fall);
+        break;
+    case AE_EVENT_FALL_STOP:
+        sfx_stop(e, &arcade_sfx_fall);
         break;
     case AE_EVENT_CHECKPOINT:
         /* The arcade plays nothing here, and it is the benchmark. */
         break;
     case AE_EVENT_FALL:
-        /* In the arcade a drop off the course ends in its crash sound (0x3D). */
-        trigger_shatter(e);
+        /* ROM 0x126B2 then 0x25C5A: a drop off the course kills the fall sound and ends in 0x3D. */
+        sfx_place(e, ev);
+        sfx_stop(e, &arcade_sfx_fall);
+        sfx_start(e, &arcade_sfx_crash);
         break;
     case AE_EVENT_FINISH:
         trigger_finish(e);
@@ -669,14 +736,15 @@ void ae_trigger(AeEngine *e, const AeEvent *ev)
         }
         break;
     case AE_EVENT_RESPAWN:
-        trigger_bell(e, e->root * 6.0f, 0.12f, ev->position, 0, 0.50f);
-        schedule_bell(e, AE_RATE * 9 / 100, e->root * 9.0f, 0.10f, ev->position, 0, 0.50f);
+        /* ROM 0x25C4A: the respawn that follows a shatter or a capture. */
+        sfx_place(e, ev);
+        sfx_start(e, &arcade_sfx_reform);
         break;
     case AE_EVENT_DIZZY:
         trigger_dizzy(e);
         break;
     case AE_EVENT_SHATTER:
-        trigger_shatter(e);
+        trigger_shatter(e, ev);
         break;
     case AE_EVENT_TIME_UP:
         trigger_time_up(e);
@@ -685,7 +753,8 @@ void ae_trigger(AeEngine *e, const AeEvent *ev)
         trigger_steelie_wake(e, ev);
         break;
     case AE_EVENT_STEELIE_HIT:
-        trigger_steelie_hit(e, ev);
+        sfx_place(e, ev);
+        sfx_start(e, &arcade_sfx_steelie);
         break;
     }
 }
@@ -1208,7 +1277,8 @@ static bool render_score_voice(AeEngine *e, ScoreVoice *v, float lift)
         score_envelope(v, o, v->midi, block_dt);
         if (v->op[o].stage != OP_OFF) {
             alive = true;
-            attenuation = v->op[o].level_db + (float)(p->tl[o] & 127) * 0.75f;
+            attenuation = v->op[o].level_db + (float)(v->tl[o] & 127) * 0.75f;
+            if (p->d1r[o] & 0x80) attenuation += v->am_db;
             if (attenuation < 96.0f) target = powf(10.0f, -attenuation / 20.0f);
         }
         increment[o] = pitch * (mul ? (float)mul : 0.5f) * dt2[p->dt2_d2r[o] >> 6] / (float)AE_RATE;
@@ -1305,18 +1375,24 @@ static void advance_song(AeEngine *e, double rate)
            (double)song->notes[e->song_next].time <= e->song_time) {
         const ArcadeNote *note = &song->notes[e->song_next++];
         ScoreVoice *v = &e->score_voice[note->channel];
+        const int owner = sfx_owner(e, note->channel);
+        const bool taken = owner >= 0 && e->sfx[owner].cue->priority >=
+                                             arcade_song_holds[e->tonal_seed % 6u].priority;
         int o;
         if (note->patch == ARCADE_PITCH_ONLY) {
             v->midi = note->midi;
             v->bend = note->bend;
             continue;
         }
-        v->patch = &song->patches[note->patch];
-        v->midi = note->midi;
-        v->bend = note->bend;
-        v->keyed = true;
-        v->off_time = note->time + note->duration;
-        for (o = 0; o < SCORE_OPERATORS; ++o) v->op[o].stage = OP_ATTACK;
+        if (!taken) {
+            v->patch = &song->patches[note->patch];
+            memcpy(v->tl, v->patch->tl, sizeof(v->tl));
+            v->midi = note->midi;
+            v->bend = note->bend;
+            v->keyed = true;
+            v->off_time = note->time + note->duration;
+            for (o = 0; o < SCORE_OPERATORS; ++o) v->op[o].stage = OP_ATTACK;
+        }
         if (note->channel == song->bass_channel && note->time - e->bass_last > 0.09f) {
             float f = 440.0f * powf(2.0f, ((float)note->midi - 69.0f) / 12.0f);
             e->bass_last = note->time;
@@ -1354,17 +1430,6 @@ static void render_dizzy_cue(AeEngine *e)
     float gain;
     float pan[AE_BED_CHANNELS];
     int c, n, ch;
-    /* A real drop whistles from when the marble leaves the ground until it lands. */
-    if (e->has_params && e->params.playing && e->params.beat && !e->params.grounded) {
-        e->drop_time += (float)BLOCK / (float)AE_RATE;
-        if (e->drop_time > 0.12f && e->drop_time - (float)BLOCK / (float)AE_RATE <= 0.12f &&
-            !e->song_held && !(e->cue_active && e->cue != &arcade_fall_cue)) {
-            start_cue(e, &arcade_fall_cue, false, 0.22f);
-        }
-    } else {
-        e->drop_time = 0;
-        if (e->cue == &arcade_fall_cue) e->cue_active = false;
-    }
     cue = e->cue;
     gain = e->cue_gain;
     if (cue == NULL) return;
@@ -1403,6 +1468,7 @@ static void render_dizzy_cue(AeEngine *e)
             continue;
         }
         v->patch = &cue->patches[note->patch];
+        memcpy(v->tl, v->patch->tl, sizeof(v->tl));
         v->midi = note->midi;
         v->bend = note->bend;
         v->keyed = true;
@@ -1419,6 +1485,187 @@ static void render_dizzy_cue(AeEngine *e)
             }
         }
     }
+}
+
+/* A cue's voices: as the sound program, a single channel per voice and the owner wins. */
+static void sfx_advance(AeEngine *e)
+{
+    const double dt = (double)BLOCK / (double)AE_RATE;
+    int i, c;
+    for (i = 0; i < SFX_INSTANCES; ++i) {
+        SfxInstance *x = &e->sfx[i];
+        const ArcadeSfx *cue = x->cue;
+        if (x->live == 0) continue;
+        x->time += dt;
+        for (c = 0; c < SCORE_CHANNELS; ++c) {
+            if ((x->keyed >> c & 1) && x->time >= (double)x->off_time[c]) {
+                x->keyed &= (uint8_t)~(1u << c);
+                if (e->sfx_voice_owner[c] == i) score_voice_release(&e->sfx_voice[c]);
+            }
+        }
+        while (x->next < cue->note_count && (double)cue->notes[x->next].time <= x->time) {
+            const ArcadeNote *note = &cue->notes[x->next++];
+            const int channel = note->channel;
+            ScoreVoice *v = &e->sfx_voice[channel];
+            const bool owns = sfx_owner(e, channel) == i && !sfx_song_holds(e, cue, channel);
+            int o;
+            if (!owns) continue;
+            if (note->patch == ARCADE_PITCH_ONLY) {
+                if (e->sfx_voice_owner[channel] == i) {
+                    v->midi = note->midi;
+                    v->bend = note->bend;
+                }
+                continue;
+            }
+            if (note->patch == ARCADE_LEVEL_ONLY) {
+                if (e->sfx_voice_owner[channel] == i) v->tl[note->midi & 3] = note->bend;
+                continue;
+            }
+            /* The song's voice on this channel is shut out until its next note after. */
+            if (arcade_song_holds[e->tonal_seed % 6u].channels >> channel & 1) {
+                score_voice_release(&e->score_voice[channel]);
+            }
+            v->patch = &cue->patches[note->patch];
+            memcpy(v->tl, v->patch->tl, sizeof(v->tl));
+            v->midi = note->midi;
+            v->bend = note->bend;
+            v->keyed = true;
+            e->sfx_voice_owner[channel] = (int8_t)i;
+            x->off_time[channel] = note->time + note->duration;
+            x->keyed |= (uint8_t)(1u << channel);
+            for (o = 0; o < SCORE_OPERATORS; ++o) v->op[o].stage = OP_ATTACK;
+        }
+        for (c = 0; c < SCORE_CHANNELS; ++c) {
+            if ((x->live >> c & 1) && x->time >= (double)cue->end[c]) sfx_channel_end(e, x, c);
+        }
+    }
+}
+
+static void render_sfx(AeEngine *e)
+{
+    /* Register 0x38+c sensitivity at full depth, from the YM2151 manual. */
+    static const float pm_cents[8] = {0, 5, 10, 20, 50, 100, 400, 700};
+    static const float am_db[4] = {0, 23.9f, 47.8f, 95.6f};
+    const AeVec3 at = e->has_params ? e->params.marble : e->sfx_position;
+    const SfxInstance *lfo = NULL;
+    float triangle = 0;
+    int c, i, n;
+    if (e->shards_delay > 0) {
+        e->shards_delay -= (float)BLOCK / (float)AE_RATE;
+        if (e->shards_delay <= 0) pokey_start(e, 1, &arcade_cue_shards);
+    }
+    sfx_advance(e);
+    for (i = 0; i < SFX_INSTANCES; ++i) {
+        if (e->sfx[i].live != 0 && e->sfx[i].cue->lfo_rate != 0) lfo = &e->sfx[i];
+    }
+    if (lfo != NULL) {
+        const int rate = lfo->cue->lfo_rate;
+        /* ymfm: the phase wraps at 2^30, stepping (16 + low) << high at clock / 64. */
+        const float hz = (float)((16 + (rate & 15)) << (rate >> 4)) * (3579545.0f / 64.0f) /
+                         1073741824.0f;
+        e->sfx_lfo_phase += hz * (float)BLOCK / (float)AE_RATE;
+        e->sfx_lfo_phase -= floorf(e->sfx_lfo_phase);
+        triangle = e->sfx_lfo_phase;
+        triangle = triangle < 0.5f ? 2.0f * triangle : 2.0f - 2.0f * triangle;
+    }
+    for (c = 0; c < SCORE_CHANNELS; ++c) {
+        ScoreVoice *v = &e->sfx_voice[c];
+        float lift = 0;
+        if (v->patch == NULL) continue;
+        if (lfo != NULL) {
+            const int setting = lfo->cue->pms_ams[c];
+            lift = pm_cents[(setting >> 4) & 7] * (float)lfo->cue->lfo_pmd / 127.0f *
+                   (2.0f * triangle - 1.0f) / 100.0f;
+            v->am_db = am_db[setting & 3] * (float)lfo->cue->lfo_amd / 127.0f * triangle;
+        } else {
+            v->am_db = 0;
+        }
+        if (!render_score_voice(e, v, lift)) continue;
+        for (n = 0; n < BLOCK; ++n) e->mono[n] *= sfx_fm_gain;
+        /* Their bass is below the mains' reach, as the arcade cabinet's was not. */
+        if (v->midi < 40) {
+            for (n = 0; n < BLOCK; ++n) e->bed[AE_CH_LFE][n] += e->mono[n] * 0.35f;
+        }
+        obj_target(&e->sfx_obj[c], at, 1.0f, 0.15f, 0.10f, 12.0f);
+        obj_mix(e, &e->sfx_obj[c], e->mono);
+    }
+}
+
+/* POKEY's noise on channels 1 and 2, clocked at 64 kHz through AUDF (AUDCTL 0x28). */
+static void render_pokey(AeEngine *e)
+{
+    const double base_clock = 1789773.0 / 28.0;
+    const double step = base_clock / (double)AE_RATE;
+    const AeVec3 at = e->has_params ? e->params.marble : e->sfx_position;
+    bool active = false;
+    int v, n;
+    for (v = 0; v < POKEY_VOICES; ++v) {
+        const ArcadePokeyCue *cue = e->pokey_cue[v];
+        if (cue == NULL) continue;
+        e->pokey_time[v] += (double)BLOCK / (double)AE_RATE;
+        while (e->pokey_next[v] < cue->event_count &&
+               (double)cue->events[e->pokey_next[v]].time <= e->pokey_time[v]) {
+            const ArcadePokeyEvent *ev = &cue->events[e->pokey_next[v]++];
+            PokeyVoice *p = &e->pokey[ev->reg >> 1];
+            if (ev->reg & 1) p->audc = ev->value; else p->audf = ev->value;
+        }
+        if (e->pokey_time[v] >= (double)cue->length) {
+            e->pokey[v].audc = 0;
+            e->pokey_cue[v] = NULL;
+        }
+    }
+    for (v = 0; v < POKEY_VOICES; ++v) {
+        if (e->pokey[v].audc & 15) active = true;
+    }
+    if (!active && fabsf(e->pokey_dc) < 1e-5f) return;
+    for (n = 0; n < BLOCK; ++n) {
+        float sum = 0;
+        for (v = 0; v < POKEY_VOICES; ++v) {
+            PokeyVoice *p = &e->pokey[v];
+            const int audc = p->audc;
+            const double period = (double)p->audf + 1.0;
+            float high = 0;
+            if ((audc & 15) == 0) continue;
+            if (audc & 0x10) {
+                /* Volume-only. */
+                high = 1.0f;
+            } else {
+                /* Time at high across this output sample, so the rate doesn't alias as hard. */
+                double left = step;
+                /* A new AUDF can leave the counter past its period. */
+                if (p->accumulator > period) p->accumulator = period;
+                while (left > 0) {
+                    double take = period - p->accumulator;
+                    if (take > left) take = left;
+                    if (p->high) high += (float)(take / step);
+                    p->accumulator += take;
+                    left -= take;
+                    if (p->accumulator >= period) {
+                        uint64_t at_clock;
+                        p->accumulator -= period;
+                        e->pokey_clock += (uint64_t)(p->audf + 1) * 28u;
+                        at_clock = e->pokey_clock;
+                        if ((audc & 0x80) || e->pokey_poly5[at_clock % 31u]) {
+                            if (audc & 0x20) {
+                                p->high = !p->high;
+                            } else if (audc & 0x40) {
+                                p->high = e->pokey_poly4[at_clock % 15u] != 0;
+                            } else {
+                                const uint32_t i = (uint32_t)(at_clock % POKEY_POLY17_PERIOD);
+                                p->high = (e->pokey_poly17[i >> 3] >> (i & 7)) & 1;
+                            }
+                        }
+                    }
+                }
+            }
+            sum += high * (float)(audc & 15) / 15.0f;
+        }
+        /* The board couples POKEY through a capacitor. */
+        e->pokey_dc += (sum - e->pokey_dc) * 0.004f;
+        e->mono[n] = (sum - e->pokey_dc) * sfx_pokey_gain;
+    }
+    obj_target(&e->pokey_obj, at, 1.0f, 0.15f, 0.10f, 12.0f);
+    obj_mix(e, &e->pokey_obj, e->mono);
 }
 
 /*
@@ -1780,23 +2027,15 @@ static void mix_background(AeEngine *e)
 
 static void render_block(AeEngine *e)
 {
-    int i;
     memset(e->bed, 0, sizeof(e->bed));
     memset(e->background, 0, sizeof(e->background));
     memset(e->reverb_in, 0, sizeof(e->reverb_in));
-    for (i = 0; i < MAX_SCHEDULED; ++i) {
-        Scheduled *s = &e->scheduled[i];
-        if (s->delay > 0) {
-            s->delay -= BLOCK;
-            if (s->delay <= 0) {
-                trigger_bell(e, s->frequency, s->gain, s->position, s->spin, s->reverb);
-            }
-        }
-    }
     render_ambience(e);
     render_music(e);
     render_beat(e);
     render_dizzy_cue(e);
+    render_sfx(e);
+    render_pokey(e);
     render_voices(e);
     if (e->has_params) {
         render_rolling(e);
@@ -1880,6 +2119,32 @@ AeEngine *ae_create(const AeConfig *config)
     select_song(e, 0);
     for (i = 0; i < SCORE_SINE_SIZE; ++i) {
         e->score_sine[i] = sinf(AE_TAU * (float)i / (float)SCORE_SINE_SIZE);
+    }
+    for (i = 0; i < SCORE_CHANNELS; ++i) {
+        int o;
+        e->sfx_voice_owner[i] = -1;
+        for (o = 0; o < SCORE_OPERATORS; ++o) {
+            e->sfx_voice[i].op[o].stage = OP_OFF;
+            e->sfx_voice[i].op[o].level_db = 96.0f;
+        }
+    }
+    {
+        /* Maximal LFSRs of POKEY's lengths. The bit order isn't the chip's, only their statistics. */
+        uint32_t lfsr = 1;
+        for (i = 0; i < 15; ++i) {
+            lfsr = (lfsr >> 1) | (((lfsr ^ (lfsr >> 1)) & 1u) << 3);
+            e->pokey_poly4[i] = lfsr & 1;
+        }
+        lfsr = 1;
+        for (i = 0; i < 31; ++i) {
+            lfsr = (lfsr >> 1) | (((lfsr ^ (lfsr >> 2)) & 1u) << 4);
+            e->pokey_poly5[i] = lfsr & 1;
+        }
+        lfsr = 1;
+        for (i = 0; i < POKEY_POLY17_PERIOD; ++i) {
+            lfsr = (lfsr >> 1) | (((lfsr ^ (lfsr >> 5)) & 1u) << 16);
+            if (lfsr & 1) e->pokey_poly17[i >> 3] |= (uint8_t)(1u << (i & 7));
+        }
     }
     e->background_gain = 1.0f;
     e->kick_frequency = 46.0f;

@@ -46,6 +46,12 @@ struct NativeAudio {
     float previous_countdown;
     float previous_respawn_cue;
     GameMode previous_mode;
+    Vec3 previous_velocity;
+    ArcadeSupportState previous_support;
+    unsigned previous_falls;
+    int wall_cooldown;
+    int air_steps;
+    bool drop_sounding;
     bool previous_steelie_chasing;
     bool previous_steelie_touching;
     bool audio_initialized;
@@ -205,6 +211,118 @@ static uint32_t race_score_index(const char *name)
 
 static void push_cue(NativeAudio *audio, AeEventType type, float strength, AeVec3 position);
 
+static bool game_has_event(const NativeGame *game, NativeGameEventType type)
+{
+    size_t i;
+    for (i = 0; i < game->event_count; ++i) {
+        if (game->events[i].type == type) return true;
+    }
+    return false;
+}
+
+/* True where this game state carries the arcade's own support state ($36). */
+static bool arcade_support_exact(const NativeGame *game)
+{
+    return game->level->arcade_physics_enabled && game->level->course != NULL &&
+           native_course_arcade_support_available(game->level->course);
+}
+
+/* Whether an attempted marble centre is inside one of the course's bar footprints. */
+static bool inside_bar(const NativeGame *game, float x, float y)
+{
+    const NativeCourseAsset *course = game->level->course;
+    size_t i;
+    if (course == NULL || course->extension == NULL) return false;
+    for (i = 0; i < course->extension->wall_collision_box_count; ++i) {
+        const NativeCourseWallCollisionBox *box = &course->extension->wall_collision_boxes[i];
+        if (x > native_course_q_to_float(box->min_x_q) &&
+            x < native_course_q_to_float(box->max_x_q) &&
+            y > native_course_q_to_float(box->min_y_q) &&
+            y < native_course_q_to_float(box->max_y_q)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * The collision cues, by what the arcade's main program sends them for:
+ *
+ *  0x34 wall     ROM 0x1B8FA at the end of FUN_1B5C2: the body's velocity was changed
+ *                by a terrain reflection, airborne or not, at any speed, with no limit
+ *                on how often. Live: 2,347 sends, as often as every 2 frames.
+ *  0x42 bar      ROM 0x29FFC and siblings: the same for a bar. Live: p1 f1285..f1321.
+ *                Native bars are the course's wall boxes.
+ *  0x45 fall     ROM 0x16432, 0x12488, 0x16648: state $36 enters 2, unless tag $58 is
+ *                0x12 or 0x20. Live: all 85 player entries in the object runs agree.
+ *  0x46, 0x5D    ROM 0x124D4, 0x124E0: state 2 lands. 0x46 only kills 0x45.
+ *
+ * The arcade also sends 0x45, 0x46 and 0x5D for Steelies; only the player's are hooked.
+ * The state hash and physics never see this: it only reads the game.
+ */
+static void push_contact_cues(NativeAudio *audio, const NativeGame *game)
+{
+    const AeVec3 at = to_listener(game, game->marble_position, game->marble_position.z);
+    /* 4 position units a world unit, 19 fractional bits: see native_game.c. */
+    const bool exact = arcade_support_exact(game);
+    const bool respawned = game->falls != audio->previous_falls ||
+                           game->respawn_cue_time > audio->previous_respawn_cue;
+    const Vec3 v0 = audio->previous_velocity;
+    const Vec3 v1 = game->marble_velocity;
+
+    if (audio->wall_cooldown > 0) --audio->wall_cooldown;
+    if (game->mode == GAME_PLAYING && !respawned && game->shatter_time <= 0 &&
+        !game->player_captured && audio->wall_cooldown == 0 &&
+        !game_has_event(game, GAME_EVENT_BUMPER_HIT)) {
+        const bool arcade = game->level->arcade_physics_enabled;
+        /* Well under a crawl's movement in one 120 Hz step, and over float rounding. */
+        const float restored_tolerance = 2e-5f;
+        const float start_x = (float)((double)game->arcade_body_start_x_q19 / 2097152.0);
+        const float start_y = (float)((double)game->arcade_body_start_y_q19 / 2097152.0);
+        const unsigned axes = audio_wall_axes(
+            v0.x, v0.y, v1.x, v1.y,
+            arcade && fabsf(game->marble_position.x - start_x) < restored_tolerance,
+            arcade && fabsf(game->marble_position.y - start_y) < restored_tolerance, arcade);
+        if (axes != 0) {
+            /* Where it was trying to go, one body on, picks the bar from the terrain. */
+            const float try_x = game->marble_position.x +
+                                ((axes & AUDIO_WALL_X) ? v0.x / 30.0f : 0);
+            const float try_y = game->marble_position.y +
+                                ((axes & AUDIO_WALL_Y) ? v0.y / 30.0f : 0);
+            push_cue(audio, inside_bar(game, try_x, try_y) ? AE_EVENT_BUMPER : AE_EVENT_WALL,
+                     1.0f, at);
+            audio->wall_cooldown = AUDIO_WALL_RETRIGGER_STEPS;
+        }
+    }
+    audio->previous_velocity = v1;
+
+    if (exact) {
+        const ArcadeSupportState support = game->arcade_support_state;
+        if (support == ARCADE_SUPPORT_AIRBORNE &&
+            audio->previous_support != ARCADE_SUPPORT_AIRBORNE && !respawned &&
+            game->arcade_support_surface_tag != 0x12 &&
+            game->arcade_support_surface_tag != 0x20) {
+            push_cue(audio, AE_EVENT_FALL_START, 1.0f, at);
+        } else if (support != ARCADE_SUPPORT_AIRBORNE &&
+                   audio->previous_support == ARCADE_SUPPORT_AIRBORNE && !respawned) {
+            push_cue(audio, AE_EVENT_IMPACT, 1.0f, at);
+        }
+        audio->previous_support = support;
+    } else {
+        /* No support state here: the nearest is a short time off the ground. */
+        if (game->mode == GAME_PLAYING && game->countdown_time <= 0 && !game->grounded) {
+            if (++audio->air_steps == AUDIO_DROP_STEPS) {
+                push_cue(audio, AE_EVENT_FALL_START, 1.0f, at);
+                audio->drop_sounding = true;
+            }
+        } else {
+            audio->air_steps = 0;
+            if (audio->drop_sounding) push_cue(audio, AE_EVENT_FALL_STOP, 1.0f, at);
+            audio->drop_sounding = false;
+        }
+    }
+}
+
 static void push_state_cues(NativeAudio *audio, const NativeGame *game)
 {
     const AeVec3 ahead = {0, listener_setback, 2.0f};
@@ -212,7 +330,10 @@ static void push_state_cues(NativeAudio *audio, const NativeGame *game)
     if (count != ceilf(audio->previous_countdown)) {
         push_cue(audio, AE_EVENT_COUNTDOWN, count <= 0 ? 1.0f : 0.0f, ahead);
     }
-    if (game->respawn_cue_time > audio->previous_respawn_cue) {
+    push_contact_cues(audio, game);
+    /* A fall brings its own cue, 0x3D; other respawns play 0x3C. */
+    if (game->respawn_cue_time > audio->previous_respawn_cue &&
+        !game_has_event(game, GAME_EVENT_FALL)) {
         push_cue(audio, AE_EVENT_RESPAWN, 1.0f,
                  to_listener(game, game->marble_position, game->marble_position.z));
     }
@@ -223,17 +344,14 @@ static void push_state_cues(NativeAudio *audio, const NativeGame *game)
         push_cue(audio, AE_EVENT_STEELIE_WAKE, 1.0f,
                  to_listener(game, game->steelie_position, game->marble_position.z));
     }
+    /* ROM 0x1BFA2: FUN_1BC88 sends 0x32 for any contact with a Steelie. Live: b1, k1. */
     if (game->steelie_touching_player && !audio->previous_steelie_touching) {
-        Vec3 sv = game->steelie_velocity;
-        Vec3 mv = game->marble_velocity;
-        float rx = sv.x - mv.x;
-        float ry = sv.y - mv.y;
-        float rz = sv.z - mv.z;
-        push_cue(audio, AE_EVENT_STEELIE_HIT, sqrtf(rx * rx + ry * ry + rz * rz),
-                 to_listener(game, game->steelie_position, game->marble_position.z));
+        push_cue(audio, AE_EVENT_STEELIE_HIT, 1.0f,
+                 to_listener(game, game->marble_position, game->marble_position.z));
     }
     audio->previous_steelie_chasing = game->steelie_active && game->steelie_chasing;
     audio->previous_steelie_touching = game->steelie_touching_player;
+    audio->previous_falls = game->falls;
     audio->previous_mode = game->mode;
     audio->previous_countdown = game->countdown_time;
     audio->previous_respawn_cue = game->respawn_cue_time;
@@ -247,6 +365,7 @@ void native_audio_update(NativeAudio *audio, const NativeGame *game)
     AeParams *p = &message.data.params;
     Vec3 v;
     size_t i;
+    bool steelie_began;
 
     if (audio == NULL || game == NULL || game->level == NULL) return;
     level = game->level;
@@ -296,6 +415,8 @@ void native_audio_update(NativeAudio *audio, const NativeGame *game)
         p->steelie_speed = sqrtf(sv.x * sv.x + sv.y * sv.y + sv.z * sv.z);
     }
     push_message(audio, &message);
+    /* The contact that starts a steelie touch also raises a bumper event: it is one hit. */
+    steelie_began = game->steelie_touching_player && !audio->previous_steelie_touching;
     push_state_cues(audio, game);
 
     for (i = 0; i < game->event_count; ++i) {
@@ -308,6 +429,8 @@ void native_audio_update(NativeAudio *audio, const NativeGame *game)
         out.data.event.material = (int)event->material;
         switch (event->type) {
         case GAME_EVENT_IMPACT:
+            /* On exact races the support state, not impact speed, decides a landing. */
+            if (arcade_support_exact(game)) continue;
             out.data.event.type = AE_EVENT_IMPACT;
             break;
         case GAME_EVENT_DIZZY:
@@ -317,6 +440,7 @@ void native_audio_update(NativeAudio *audio, const NativeGame *game)
             out.data.event.type = AE_EVENT_SHATTER;
             break;
         case GAME_EVENT_BUMPER_HIT:
+            if (steelie_began) continue;
             out.data.event.type = AE_EVENT_BUMPER;
             break;
         case GAME_EVENT_CHECKPOINT:
