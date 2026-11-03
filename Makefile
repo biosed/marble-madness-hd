@@ -21,6 +21,9 @@ ARCADE_PREVIEW_PRACTICE_C := $(ARCADE_PREVIEW_GENERATED_DIR)/native_course_arcad
 ARCADE_PREVIEW_PRACTICE_H := $(ARCADE_PREVIEW_GENERATED_DIR)/native_course_arcade_preview_practice.h
 ARCADE_PREVIEW_BEGINNER_C := $(ARCADE_PREVIEW_GENERATED_DIR)/native_course_arcade_preview_beginner.c
 ARCADE_PREVIEW_BEGINNER_H := $(ARCADE_PREVIEW_GENERATED_DIR)/native_course_arcade_preview_beginner.h
+ARCADE_DYNAMIC_C := $(ARCADE_PREVIEW_GENERATED_DIR)/native_course_arcade_dynamic_sidecars.c
+ARCADE_DYNAMIC_H := $(ARCADE_PREVIEW_GENERATED_DIR)/native_course_arcade_dynamic_sidecars.h
+ARCADE_DYNAMIC_OBJECT := $(BUILD)/native_course_arcade_dynamic_sidecars.o
 NATIVE_OBJECTS := $(BUILD)/native_main.o $(BUILD)/native_game.o $(BUILD)/native_render.o \
 	$(BUILD)/audio.o $(BUILD)/audio_engine.o \
 	$(BUILD)/levels.o $(BUILD)/levels_beginner_intermediate.o \
@@ -28,6 +31,7 @@ NATIVE_OBJECTS := $(BUILD)/native_main.o $(BUILD)/native_game.o $(BUILD)/native_
 	$(BUILD)/levels_arcade_preview.o \
 	$(BUILD)/native_course_arcade_preview_practice.o \
 	$(BUILD)/native_course_arcade_preview_beginner.o \
+	$(ARCADE_DYNAMIC_OBJECT) \
 	$(BUILD)/native_course.o $(BUILD)/native_course_dynamic.o \
 	$(BUILD)/arcade_physics.o
 AUDIO_SMOKE_OBJECTS := $(BUILD)/audio_smoke_test.o $(BUILD)/audio.o \
@@ -50,16 +54,25 @@ NATIVE_ARCADE_STREAM_TEST_OBJECTS := $(BUILD)/native_arcade_stream_test.o \
 	$(BUILD)/native_course.o
 NATIVE_ARCADE_ACTORS_TEST_OBJECTS := $(BUILD)/native_arcade_actors_test.o \
 	$(BUILD)/native_arcade_actors.o $(BUILD)/arcade_physics.o
+NATIVE_ARCADE_RUNTIME_TEST_OBJECTS := $(BUILD)/native_arcade_runtime_test.o \
+	$(BUILD)/native_arcade_stream.o $(BUILD)/native_arcade_actors.o \
+	$(BUILD)/native_course_dynamic.o $(BUILD)/arcade_physics.o \
+	$(BUILD)/levels_arcade_preview.o \
+	$(BUILD)/native_course_arcade_preview_practice.o \
+	$(BUILD)/native_course_arcade_preview_beginner.o \
+	$(ARCADE_DYNAMIC_OBJECT) $(BUILD)/native_course.o
 ARCADE_PREVIEW_LEVEL_TEST_OBJECTS := $(BUILD)/levels_arcade_preview_test.o \
 	$(BUILD)/levels_arcade_preview.o \
 	$(BUILD)/native_course_arcade_preview_practice.o \
 	$(BUILD)/native_course_arcade_preview_beginner.o \
-	$(BUILD)/native_game.o $(BUILD)/native_course_dynamic.o \
-	$(BUILD)/arcade_physics.o $(BUILD)/native_course.o
+	$(ARCADE_DYNAMIC_OBJECT) $(BUILD)/native_game.o \
+	$(BUILD)/native_course_dynamic.o $(BUILD)/arcade_physics.o \
+	$(BUILD)/native_course.o
 BEGINNER_STEP_RULE_TEST_OBJECTS := $(BUILD)/beginner_step_rule_test.o \
 	$(BUILD)/levels_arcade_preview.o \
 	$(BUILD)/native_course_arcade_preview_practice.o \
 	$(BUILD)/native_course_arcade_preview_beginner.o \
+	$(ARCADE_DYNAMIC_OBJECT) \
 	$(BUILD)/native_game.o $(BUILD)/levels.o \
 	$(BUILD)/levels_beginner_intermediate.o $(BUILD)/levels_aerial_silly.o \
 	$(BUILD)/levels_ultimate.o $(BUILD)/native_course.o \
@@ -151,7 +164,20 @@ $(ARCADE_PREVIEW_BEGINNER_C) $(ARCADE_PREVIEW_BEGINNER_H) &: \
 
 arcade-preview-assets: $(ARCADE_PREVIEW_MANIFEST) \
 		$(ARCADE_PREVIEW_PRACTICE_C) $(ARCADE_PREVIEW_PRACTICE_H) \
-		$(ARCADE_PREVIEW_BEGINNER_C) $(ARCADE_PREVIEW_BEGINNER_H)
+		$(ARCADE_PREVIEW_BEGINNER_C) $(ARCADE_PREVIEW_BEGINNER_H) \
+		$(ARCADE_DYNAMIC_C) $(ARCADE_DYNAMIC_H)
+
+$(ARCADE_DYNAMIC_C) $(ARCADE_DYNAMIC_H) &: \
+		$(ARCADE_PREVIEW_PRACTICE_JSON) $(ARCADE_PREVIEW_BEGINNER_JSON) \
+		data/courses/review/arcade_practice_beginner.dynamic.json \
+		data/courses/review/arcade_practice_beginner.native-map.json \
+		tools/course_extract/compile_arcade_dynamic_sidecars.py \
+		tools/compile_courses.py src/native_course_dynamic.h
+	PYTHONDONTWRITEBYTECODE=1 python3 \
+		tools/course_extract/compile_arcade_dynamic_sidecars.py \
+		--practice-course $(ARCADE_PREVIEW_PRACTICE_JSON) \
+		--beginner-course $(ARCADE_PREVIEW_BEGINNER_JSON) \
+		--out-dir $(ARCADE_PREVIEW_GENERATED_DIR)
 
 $(BUILD)/native_main.o: src/native_main.c src/levels_arcade_preview.h \
 		src/native_game.h src/native_course_dynamic.h src/screen_basis.h | $(BUILD)
@@ -159,7 +185,8 @@ $(BUILD)/native_main.o: src/native_main.c src/levels_arcade_preview.h \
 
 $(BUILD)/levels_arcade_preview.o: src/levels_arcade_preview.c \
 		src/levels_arcade_preview.h src/native_game.h src/native_course.h \
-		src/native_course_dynamic.h $(ARCADE_PREVIEW_PRACTICE_H) \
+		src/native_course_dynamic.h src/native_arcade_runtime.h \
+		$(ARCADE_DYNAMIC_H) $(ARCADE_PREVIEW_PRACTICE_H) \
 		$(ARCADE_PREVIEW_BEGINNER_H) | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) -c $< -o $@
 
@@ -174,6 +201,11 @@ $(BUILD)/native_course_arcade_preview_beginner.o: \
 		src/native_course.h | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) \
 		-c $(ARCADE_PREVIEW_BEGINNER_C) -o $@
+
+$(ARCADE_DYNAMIC_OBJECT): $(ARCADE_DYNAMIC_C) $(ARCADE_DYNAMIC_H) \
+		src/native_course_dynamic.h src/native_course.h | $(BUILD)
+	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) \
+		-c $(ARCADE_DYNAMIC_C) -o $@
 
 $(BUILD)/native_course_dynamic_test.o: tests/native_course_dynamic_test.c \
 		src/native_course_dynamic.h src/native_course.h | $(BUILD)
@@ -192,10 +224,17 @@ $(BUILD)/native_arcade_actors_test.o: tests/native_arcade_actors_test.c \
 		src/native_arcade_actors.h src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/native_arcade_runtime_test.o: tests/native_arcade_runtime_test.c \
+		src/native_arcade_runtime.h src/native_arcade_stream.h \
+		src/native_arcade_actors.h src/native_course_dynamic.h \
+		src/levels_arcade_preview.h $(ARCADE_DYNAMIC_H) | $(BUILD)
+	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/levels_arcade_preview_test.o: tests/levels_arcade_preview_test.c \
 		src/levels_arcade_preview.h src/native_game.h src/native_course.h \
-		src/native_course_dynamic.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+		src/native_course_dynamic.h src/native_arcade_runtime.h \
+		$(ARCADE_DYNAMIC_H) | $(BUILD)
+	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/beginner_step_rule_test.o: tests/beginner_step_rule_test.c \
 		tests/support_capture_fixture.h \
@@ -231,6 +270,9 @@ $(BUILD)/native-arcade-stream-test: $(NATIVE_ARCADE_STREAM_TEST_OBJECTS)
 $(BUILD)/native-arcade-actors-test: $(NATIVE_ARCADE_ACTORS_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
+$(BUILD)/native-arcade-runtime-test: $(NATIVE_ARCADE_RUNTIME_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -lm -o $@
+
 $(BUILD)/levels-arcade-preview-test: $(ARCADE_PREVIEW_LEVEL_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
@@ -241,6 +283,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	$(BUILD)/native-game-test $(BUILD)/native-course-test \
 	$(BUILD)/native-course-dynamic-test $(BUILD)/arcade-physics-test \
 	$(BUILD)/native-arcade-stream-test $(BUILD)/native-arcade-actors-test \
+	$(BUILD)/native-arcade-runtime-test \
 	$(BUILD)/levels-arcade-preview-test $(BUILD)/beginner-step-rule-test \
 	arcade-preview-assets
 	PYTHONDONTWRITEBYTECODE=1 python3 tools/compile_courses.py \
@@ -258,7 +301,13 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 		$(ARCADE_PREVIEW_PRACTICE_JSON) --out-dir $(ARCADE_PREVIEW_GENERATED_DIR) --check
 	PYTHONDONTWRITEBYTECODE=1 python3 tools/compile_courses.py \
 		$(ARCADE_PREVIEW_BEGINNER_JSON) --out-dir $(ARCADE_PREVIEW_GENERATED_DIR) --check
+	PYTHONDONTWRITEBYTECODE=1 python3 \
+		tools/course_extract/compile_arcade_dynamic_sidecars.py \
+		--practice-course $(ARCADE_PREVIEW_PRACTICE_JSON) \
+		--beginner-course $(ARCADE_PREVIEW_BEGINNER_JSON) \
+		--out-dir $(ARCADE_PREVIEW_GENERATED_DIR) --check
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/course_arcade_preview_test.py
+	PYTHONDONTWRITEBYTECODE=1 python3 tests/course_arcade_dynamic_compiler_test.py
 	sh tests/native_smoke.sh ./$(BUILD)/marble-hd
 	SDL_AUDIODRIVER=dummy ./$(BUILD)/audio-smoke
 	./$(BUILD)/audio-engine-test
@@ -268,6 +317,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/arcade-physics-test
 	./$(BUILD)/native-arcade-stream-test
 	./$(BUILD)/native-arcade-actors-test
+	./$(BUILD)/native-arcade-runtime-test
 	./$(BUILD)/levels-arcade-preview-test
 	./$(BUILD)/beginner-step-rule-test
 
@@ -284,4 +334,7 @@ clean:
 	rm -rf $(BUILD)
 
 -include render.mk
+
+# render.mk owns its renderer list; this data relocation is added centrally.
+$(BUILD)/hd-gpu-overlay-test: $(ARCADE_DYNAMIC_OBJECT)
 

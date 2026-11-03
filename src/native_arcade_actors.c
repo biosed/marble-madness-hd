@@ -5,6 +5,89 @@
 #include <limits.h>
 #include <string.h>
 
+static uint32_t state_hash_i32(uint32_t hash, int32_t value)
+{
+    uint32_t bits = (uint32_t)value;
+    unsigned byte;
+    for (byte = 0; byte < 4; ++byte) {
+        hash = (hash ^ ((bits >> (byte * 8)) & UINT32_C(0xff))) *
+               UINT32_C(0x01000193);
+    }
+    return hash;
+}
+
+#define HASH_FIELD(hash_, object_, field_) \
+    ((hash_) = state_hash_i32((hash_), (object_)->field_))
+
+uint32_t native_arcade_actors_state_hash(const NativeArcadeActors *actors)
+{
+    uint32_t hash = UINT32_C(0x811c9dc5);
+    size_t slot;
+    if (actors == NULL) return 0;
+
+    hash = state_hash_i32(hash, actors->race);
+    for (slot = 0; slot < NATIVE_ARCADE_SLINKY_SLOTS; ++slot) {
+        const NativeArcadeSlinky *s = &actors->slinkies[slot];
+        hash = state_hash_i32(hash, (int32_t)slot);
+        HASH_FIELD(hash, s, velocity_x);
+        HASH_FIELD(hash, s, velocity_y);
+        HASH_FIELD(hash, s, saved_velocity_x);
+        HASH_FIELD(hash, s, saved_velocity_y);
+        HASH_FIELD(hash, s, x);
+        HASH_FIELD(hash, s, y);
+        HASH_FIELD(hash, s, z);
+        HASH_FIELD(hash, s, window_min);
+        HASH_FIELD(hash, s, window_max);
+        HASH_FIELD(hash, s, target);
+        HASH_FIELD(hash, s, anim_cursor);
+        HASH_FIELD(hash, s, anim);
+        HASH_FIELD(hash, s, active);
+        HASH_FIELD(hash, s, state);
+        HASH_FIELD(hash, s, layer);
+        HASH_FIELD(hash, s, anim_tick);
+        HASH_FIELD(hash, s, anim_rate);
+        HASH_FIELD(hash, s, anim_direction);
+        HASH_FIELD(hash, s, lunge_tick);
+        HASH_FIELD(hash, s, path);
+        HASH_FIELD(hash, s, waypoint);
+    }
+    for (slot = 0; slot < NATIVE_ARCADE_STEELIE_SLOTS; ++slot) {
+        const NativeArcadeSteelie *s = &actors->steelies[slot];
+        const NativeArcadeBody *body = &s->body;
+        hash = state_hash_i32(hash, (int32_t)slot);
+        HASH_FIELD(hash, body, velocity_x);
+        HASH_FIELD(hash, body, velocity_y);
+        HASH_FIELD(hash, body, velocity_z);
+        HASH_FIELD(hash, body, x);
+        HASH_FIELD(hash, body, y);
+        HASH_FIELD(hash, body, z);
+        HASH_FIELD(hash, body, previous_x);
+        HASH_FIELD(hash, body, previous_y);
+        HASH_FIELD(hash, body, previous_z);
+        HASH_FIELD(hash, body, last_ground_z);
+        HASH_FIELD(hash, body, active);
+        HASH_FIELD(hash, body, index);
+        HASH_FIELD(hash, body, state);
+        HASH_FIELD(hash, body, layer);
+        HASH_FIELD(hash, body, support);
+        HASH_FIELD(hash, body, counter_56);
+        HASH_FIELD(hash, body, counter_57);
+        HASH_FIELD(hash, body, surface_tag);
+        HASH_FIELD(hash, s, steer_speed);
+        HASH_FIELD(hash, s, timer);
+        HASH_FIELD(hash, s, window_min);
+        HASH_FIELD(hash, s, window_max);
+        HASH_FIELD(hash, s, target);
+        HASH_FIELD(hash, s, graph);
+        HASH_FIELD(hash, s, node);
+        HASH_FIELD(hash, s, shatter_tick);
+        HASH_FIELD(hash, s, shatter_frame);
+    }
+    return hash;
+}
+
+#undef HASH_FIELD
+
 /*
  * Tables below were generated once from the audited ROM image by
  * work/objects/tools/gen_actor_tables.py; nothing reads ROM at runtime.

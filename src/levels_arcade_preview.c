@@ -1,5 +1,8 @@
 #include "levels_arcade_preview.h"
 
+#include "native_arcade_actors.h"
+#include "native_arcade_runtime.h"
+#include "native_course_arcade_dynamic_sidecars.h"
 #include "native_course_arcade_preview_beginner.h"
 #include "native_course_arcade_preview_practice.h"
 
@@ -23,6 +26,25 @@ static const NativeFinishLine beginner_finish_lines[] = {
     {NATIVE_FINISH_AXIS_Y, 1, 27.25f, 27.5f, 28.5f},
 };
 
+/* Data-only descriptors. NativeGame does not consume or tick these yet. */
+static const NativeArcadeRuntime practice_arcade_runtime = {
+    .race = NATIVE_ARCADE_RACE_PRACTICE,
+    .stream = {-16144, 360, NATIVE_ARCADE_STREAM_RAW_Z_ORIGIN,
+               NATIVE_ARCADE_STREAM_SELECT_MIN},
+    .dynamic = &native_course_arcade_preview_practice_dynamic,
+    .dispatcher = NULL,
+    .landing = NULL,
+};
+
+static const NativeArcadeRuntime beginner_arcade_runtime = {
+    .race = NATIVE_ARCADE_RACE_BEGINNER,
+    .stream = {-16152, 920, NATIVE_ARCADE_STREAM_RAW_Z_ORIGIN,
+               NATIVE_ARCADE_STREAM_SELECT_MIN},
+    .dynamic = &native_course_arcade_preview_beginner_dynamic,
+    .dispatcher = NULL,
+    .landing = NULL,
+};
+
 static const NativeLevel arcade_preview_practice = {
     .name = "ARCADE TERRAIN PREVIEW - NOT EXACT: PRACTICE",
     .spawn = {4.375f, 4.375f, 0.0f},
@@ -40,6 +62,7 @@ static const NativeLevel arcade_preview_practice = {
     .arcade_finish_velocity_x_q19 = 0x1f000,
     .arcade_finish_velocity_y_q19 = 0x01800,
     .arcade_finish_body_steps = 30,
+    .arcade_runtime = &practice_arcade_runtime,
 };
 
 static const NativeLevel arcade_preview_beginner = {
@@ -56,6 +79,7 @@ static const NativeLevel arcade_preview_beginner = {
     .finish_lines = beginner_finish_lines,
     .finish_line_count = sizeof(beginner_finish_lines) /
                          sizeof(beginner_finish_lines[0]),
+    .arcade_runtime = &beginner_arcade_runtime,
 };
 
 static const NativeLevel *const preview_levels[NATIVE_ARCADE_PREVIEW_COUNT] = {
@@ -73,12 +97,14 @@ static const char *const preview_gaps[NATIVE_ARCADE_PREVIEW_COUNT] = {
     "materials/fascia and 0.155 radius are estimates; 10 corroborated "
     "Practice bars retain approximate visuals with exact arcade centre-box "
     "collision; MAME-verified 30 Hz planar handling and local respawn are active; "
-    "no live arcade objects, stream controller or dynamic scheduling",
+    "ROM-free stream/dynamic evidence is attached but not production-ticked; "
+    "no live arcade objects, dispatcher or landing table",
     "terrain dynamics frozen at reviewed Beginner B0 (mostly raw -120); "
     "route/goal center, materials/fascia and 0.155 radius are estimates; legacy "
     "motion remains pending live B0-B6 scheduling and an arcade-authored route; "
     "local respawn is active; Beginner has no proxy bars; no live arcade "
-    "objects or stream controller",
+    "objects; ROM-free stream/dynamic evidence is attached but not "
+    "production-ticked; no dispatcher or landing table",
 };
 
 const NativeLevel *native_arcade_preview_level(size_t index)

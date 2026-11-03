@@ -74,6 +74,7 @@ static const NativeLevel ultimate_level = {
     0,
     0,
     0,
+    NULL,
 };
 
 const NativeLevel *native_ultimate_level(void)

@@ -552,6 +552,7 @@ static const NativeLevel practice_level = {
     0,
     0,
     0,
+    NULL,
 };
 
 const NativeLevel *native_practice_level(void)

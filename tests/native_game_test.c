@@ -24,6 +24,16 @@ static int failures;
         putchar('\n');                                                       \
     } while (0)
 
+static void test_legacy_levels_have_no_arcade_runtime(void)
+{
+    size_t index;
+    puts("legacy arcade runtime descriptor");
+    for (index = 0; index < native_level_count(); ++index) {
+        CHECK(native_level_by_index(index)->arcade_runtime == NULL,
+              "legacy level %zu keeps a NULL arcade runtime", index);
+    }
+}
+
 static void test_arcade_screen_controls(void)
 {
     NativeControls right = native_controls_from_screen(1.0f, 0.0f, 0);
@@ -71,6 +81,7 @@ static const NativeLevel test_level = {
     0,
     0,
     0,
+    NULL,
 };
 
 static void test_arcade_planar_adapter(void)
@@ -597,6 +608,7 @@ static const NativeLevel next_test_level = {
     0,
     0,
     0,
+    NULL,
 };
 
 static const NativeHazardSpec test_muncher = {
@@ -642,6 +654,7 @@ static const NativeLevel muncher_test_level = {
     0,
     0,
     0,
+    NULL,
 };
 
 static const NativeHazardSpec acid_test_spec = {
@@ -687,6 +700,7 @@ static const NativeLevel acid_test_level = {
     0,
     0,
     0,
+    NULL,
 };
 
 static const CourseSurface popup_test_surface = {
@@ -736,6 +750,7 @@ static const NativeLevel popup_test_level = {
     0,
     0,
     0,
+    NULL,
 };
 
 static const CourseSurface wave_test_surface = {
@@ -781,6 +796,7 @@ static const NativeLevel wave_test_level = {
     0,
     0,
     0,
+    NULL,
 };
 
 static void prepare_playing(NativeGame *game)
@@ -3613,6 +3629,7 @@ static void test_course_dynamic_overlay_consumers(void)
 
 int main(void)
 {
+    test_legacy_levels_have_no_arcade_runtime();
     test_arcade_screen_controls();
     test_arcade_planar_adapter();
     test_arcade_raw_zero_body_restore();

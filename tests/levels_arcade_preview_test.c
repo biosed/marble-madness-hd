@@ -1,5 +1,9 @@
 #include "levels_arcade_preview.h"
 
+#include "native_arcade_actors.h"
+#include "native_arcade_runtime.h"
+#include "native_course_arcade_dynamic_sidecars.h"
+
 #include <assert.h>
 #include <math.h>
 #include <stddef.h>
@@ -565,9 +569,19 @@ static void verify_level(size_t index, const char *slug)
     assert(strstr(level->name, "ARCADE TERRAIN PREVIEW - NOT EXACT") != NULL);
     assert(strcmp(native_arcade_preview_slug(index), slug) == 0);
     assert(native_arcade_preview_known_gaps(index) != NULL);
+    assert(level->arcade_runtime != NULL);
+    assert(level->arcade_runtime->dispatcher == NULL);
+    assert(level->arcade_runtime->landing == NULL);
     assert(fabsf(level->marble_radius - 0.155f) < 0.000001f);
     assert(fabsf(level->time_limit - 60.0f) < 0.000001f);
     if (index == NATIVE_ARCADE_PREVIEW_PRACTICE) {
+        assert(level->arcade_runtime->race == NATIVE_ARCADE_RACE_PRACTICE);
+        assert(level->arcade_runtime->stream.axis_min == -16144);
+        assert(level->arcade_runtime->stream.axis_span == 360);
+        assert(level->arcade_runtime->dynamic ==
+               &native_course_arcade_preview_practice_dynamic);
+        assert(level->arcade_runtime->dynamic->identity ==
+               NATIVE_ARCADE_PRACTICE_DYNAMIC_IDENTITY);
         assert(level->finish_rollthrough_enabled);
         assert(level->finish_line_count == 3);
         assert(level->finish_lines[0].axis == NATIVE_FINISH_AXIS_Y);
@@ -587,6 +601,13 @@ static void verify_level(size_t index, const char *slug)
         assert(level->arcade_finish_velocity_y_q19 == 0x01800);
         assert(level->arcade_finish_body_steps == 30);
     } else {
+        assert(level->arcade_runtime->race == NATIVE_ARCADE_RACE_BEGINNER);
+        assert(level->arcade_runtime->stream.axis_min == -16152);
+        assert(level->arcade_runtime->stream.axis_span == 920);
+        assert(level->arcade_runtime->dynamic ==
+               &native_course_arcade_preview_beginner_dynamic);
+        assert(level->arcade_runtime->dynamic->identity ==
+               NATIVE_ARCADE_BEGINNER_DYNAMIC_IDENTITY);
         assert(!level->finish_rollthrough_enabled);
         assert(level->finish_line_count == 1);
         assert(level->finish_lines[0].axis == NATIVE_FINISH_AXIS_Y);

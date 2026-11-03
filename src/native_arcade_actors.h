@@ -252,6 +252,12 @@ bool native_arcade_actors_valid(const NativeArcadeActors *actors);
 bool native_arcade_actors_tables_valid(void);
 
 /*
+ * Deterministic FNV-1a over every owned field by name and slot order.  The
+ * operational ground callback and context are deliberately excluded.
+ */
+uint32_t native_arcade_actors_state_hash(const NativeArcadeActors *actors);
+
+/*
  * FUN_15A12 then FUN_14C46, for one change of the stream index
  * s = (scroll - origin) >> 4. Both bytes compare signed. Spawn needs new == a
  * window bound with old outside the window; despawn needs old == a bound with

@@ -10,6 +10,8 @@
 #include "native_course_dynamic.h"
 #include "screen_basis.h"
 
+typedef struct NativeArcadeRuntime NativeArcadeRuntime;
+
 typedef struct Vec3 {
     float x;
     float y;
@@ -202,6 +204,8 @@ typedef struct NativeLevel {
     int32_t arcade_finish_velocity_x_q19;
     int32_t arcade_finish_velocity_y_q19;
     uint32_t arcade_finish_body_steps;
+    /* ROM-free evidence descriptor only; NULL keeps every production path dormant. */
+    const NativeArcadeRuntime *arcade_runtime;
 } NativeLevel;
 
 typedef enum GameMode {

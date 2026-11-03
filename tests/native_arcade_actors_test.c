@@ -1266,9 +1266,7 @@ static uint32_t steelies_hash(const NativeArcadeActors *actors)
 /* The whole module state. The ground callback and its context aren't state. */
 static uint32_t state_hash(const NativeArcadeActors *actors)
 {
-    uint32_t hash = fnv_i32(UINT32_C(0x811C9DC5), actors->race);
-    hash = hash_slinky_pool(hash, actors);
-    return hash_steelie_pool(hash, actors);
+    return native_arcade_actors_state_hash(actors);
 }
 
 static void reset_events(NativeArcadeActorEvents *events)
@@ -2893,6 +2891,7 @@ static void test_bad_arguments(void)
     players[2].index = 2;
 
     CHECK(!native_arcade_actors_valid(NULL), "args: null state");
+    CHECK(native_arcade_actors_state_hash(NULL) == 0, "args: null state hash");
     CHECK(!native_arcade_actors_stream(NULL, 4, 5, &events), "args: stream null");
     CHECK(!native_arcade_slinkies_body(NULL, &marble, 1, &events), "args: body null");
     CHECK(!native_arcade_slinkies_body(&actors, NULL, 1, &events), "args: no players");
