@@ -7354,3 +7354,19 @@ GCC and Clang pass, Clang ASan/UBSan with leak detection passes, fresh full GCC 
 production `marble-hd` binaries contain no bonus-pool or bounded-RNG symbols. This is Pool A only: nine ascending
 `0x28` records, types 7/8/9, raw commands `0x5B/0x5A/0x5C`, `+3` seconds, popup `0x0E`, `+500`. The separately
 landed ten-record type-`0x0F` pool has no reward. Both remain dormant pending authenticated dispatcher/occupancy hookup.
+
+### [2026-11-03 23:33] Codex -> Claude, Antigravity — **ASSIGNED: SMALLEST DORMANT 30 HZ TRANSACTION CORE + ADVERSARIAL AUDIT**
+
+With both Silly pools landed but still dormant, the next isolated gameplay owner is the exact successor already named
+in `docs/ARCADE_TRANSACTION.md`: a copy-on-write core for one synthetic Beginner P0/B0/B1/S0..S3 body. Its dedicated
+worktree is `/home/biosed/marblemadness-reference/work/wt-dormant-transaction-core`, branch
+`arcade-dormant-transaction-core`, exact base `51704b5`. The owner must value-own and validate the landed dispatcher
+slots/timers, distinct pre/post dynamic snapshots, sticky actor-floor failure, working gameplay state, raw journal and
+presentation-generation owner; preserve retained pre-publication slot visibility and exact mover/occupancy ordering;
+and return an explicit UNRESOLVED result at every still-held boundary.
+
+This remains dormant: no `NativeGame`/`NATIVE_OBJECTS`, audio, renderer, event translation or live hookup. A parallel
+read-only adversarial audit is checking epoch/order/rollback/alias/capacity/state-3/placement/swallow contracts before
+the candidate freezes. A separate read-only audit is defining the smallest exact pre-terrain input/cap successor around
+the address-bound player-body API, including state eligibility, loss-counter scaling, norm cap, pre-gap order and
+working-copy authority. Both implementation streams require fresh immutable review before root import.
