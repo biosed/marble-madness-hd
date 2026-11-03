@@ -76,7 +76,8 @@ typedef bool (*NativeArcadePlayerPlacementLayerSideEffect)(
 /*
  * Checked, sealed pending plan. Members are exposed for stack allocation and
  * independent audit, but callers must treat every underscore member as
- * private. Mutation invalidates the seal and makes view/finalize fail.
+ * private. Semantic value mutation invalidates the seal; operational pointers
+ * are revalidated against the stored binding identities and snapshot.
  */
 typedef struct NativeArcadePlayerPlacementPlan {
     uint64_t _seal;
@@ -89,8 +90,18 @@ typedef struct NativeArcadePlayerPlacementPlan {
     int16_t _scroll_axis;
     const NativeCourseAsset *_course;
     const NativeArcadeRuntime *_runtime;
+    const NativeCourseDynamicRuntime *_dynamic_runtime;
     const NativeArcadeRespawnTable *_respawn_table;
-    NativeCourseCornerOverlay _overlay;
+    uint32_t _course_id;
+    uint16_t _course_version_major;
+    uint16_t _course_version_minor;
+    uint64_t _course_content_hash;
+    uint64_t _runtime_identity;
+    uint64_t _dynamic_identity;
+    uint64_t _tables_identity;
+    uint64_t _respawn_identity;
+    uint32_t _respawn_byte_count;
+    NativeCourseDynamicSnapshot _snapshot;
     NativeArcadeBody _before_body;
     NativeArcadePlayerLifecycle _before_lifecycle;
     NativeArcadeProgress _before_progress;
@@ -125,8 +136,9 @@ bool native_arcade_player_placement_plan_view(
 /*
  * FUN_25BAE mode-4 prefix through projection refresh. Runtime validation is
  * mandatory for DYNAMIC|RESPAWN, the canonical respawn table is derived from
- * runtime->tables, and a current dynamic snapshot is mandatory. Failure leaves
- * every public input and plan byte-identical.
+ * runtime->tables, and the current snapshot is captured internally from the
+ * bound dynamic-runtime owner. Failure leaves every public input and plan
+ * unchanged.
  */
 bool native_arcade_player_place_mode4_prepare(
     const NativeArcadeBody *body,
@@ -135,7 +147,7 @@ bool native_arcade_player_place_mode4_prepare(
     const NativeArcadePlayerPlacementState *state,
     const NativeCourseAsset *course,
     const NativeArcadeRuntime *runtime,
-    const NativeCourseCornerOverlay *current_overlay,
+    const NativeCourseDynamicRuntime *dynamic_runtime,
     const NativeArcadeOccupancySnapshot *occupancy,
     int16_t scroll_axis,
     NativeArcadePlayerPlacementPlan *plan);
@@ -152,16 +164,17 @@ bool native_arcade_player_placement_hold_prepare(
     const NativeArcadePlayerPlacementState *state,
     const NativeCourseAsset *course,
     const NativeArcadeRuntime *runtime,
-    const NativeCourseCornerOverlay *current_overlay,
+    const NativeCourseDynamicRuntime *dynamic_runtime,
     const NativeArcadeOccupancySnapshot *occupancy,
     int16_t scroll_axis,
     NativeArcadePlayerPlacementPlan *plan);
 
 /*
- * Revalidates the sealed plan, unchanged public inputs and runtime/current
- * snapshot. Placement/retry requires a non-NULL callback; hold/release rejects
- * one. No body/progress/state/result value is published until the callback has
- * returned true and the exact tail validates. Success consumes the plan.
+ * Revalidates the sealed plan, unchanged disjoint public storage, runtime and a
+ * fresh field-equal dynamic snapshot. Placement/retry requires a non-NULL
+ * callback; hold/release rejects one. No body/progress/state/result value is
+ * published until the callback has returned true and the exact tail validates.
+ * Success consumes the plan.
  */
 bool native_arcade_player_placement_finalize(
     NativeArcadePlayerPlacementPlan *plan,

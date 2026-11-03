@@ -4,6 +4,7 @@
 #include "native_course_dynamic.h"
 
 #include <limits.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -177,6 +178,12 @@ typedef struct MutatingLayerEffectProbe {
     NativeArcadeBody *live_body;
 } MutatingLayerEffectProbe;
 
+typedef struct AliasingLayerEffectProbe {
+    LayerEffectProbe probe;
+    void *target;
+    bool callback_result;
+} AliasingLayerEffectProbe;
+
 static bool layer_effect_probe(
     void *context,
     const NativeArcadePlayerPlacementPreparedView *prepared)
@@ -208,6 +215,17 @@ static bool mutating_layer_effect_probe(
     return result;
 }
 
+static bool aliasing_layer_effect_probe(
+    void *context,
+    const NativeArcadePlayerPlacementPreparedView *prepared)
+{
+    AliasingLayerEffectProbe *aliasing = context;
+    unsigned char *bytes = aliasing->target;
+    bool boundary_ok = layer_effect_probe(&aliasing->probe, prepared);
+    bytes[0] ^= UINT8_C(0x5A);
+    return boundary_ok && aliasing->callback_result;
+}
+
 static bool commit_mode4(PlayerFixture *player,
                          const CourseFixture *course,
                          int16_t scroll_axis,
@@ -225,7 +243,7 @@ static bool commit_mode4(PlayerFixture *player,
     if (!native_arcade_player_place_mode4_prepare(
             &player->body, &player->lifecycle, &player->progress,
             &player->placement, course->level->course,
-            course->level->arcade_runtime, &course->overlay,
+            course->level->arcade_runtime, &course->runtime,
             &player->occupancy, scroll_axis, &plan)) {
         return false;
     }
@@ -265,7 +283,7 @@ static bool commit_hold_body(PlayerFixture *player,
     if (!native_arcade_player_placement_hold_prepare(
             &player->body, &player->lifecycle, &player->progress,
             &player->placement, course->level->course,
-            course->level->arcade_runtime, &course->overlay,
+            course->level->arcade_runtime, &course->runtime,
             &player->occupancy, scroll_axis, &plan) ||
         !native_arcade_player_placement_plan_view(&plan, &view)) {
         return false;
@@ -290,7 +308,7 @@ static void expect_prepare_failure(
     PlayerFixture *player,
     const NativeCourseAsset *course,
     const NativeArcadeRuntime *runtime,
-    const NativeCourseCornerOverlay *overlay,
+    const NativeCourseDynamicRuntime *dynamic_runtime,
     int16_t scroll_axis,
     const char *label)
 {
@@ -301,7 +319,7 @@ static void expect_prepare_failure(
     before_plan = plan;
     CHECK(!native_arcade_player_place_mode4_prepare(
               &player->body, &player->lifecycle, &player->progress,
-              &player->placement, course, runtime, overlay,
+              &player->placement, course, runtime, dynamic_runtime,
               &player->occupancy, scroll_axis, &plan),
           "%s rejects prepare", label);
     CHECK(memcmp(player, &before, sizeof(*player)) == 0 &&
@@ -343,9 +361,9 @@ static void test_normal_placement(size_t index)
     NativeArcadePlayerPlacementResult result;
     NativeArcadeProgress old_progress;
     NativeArcadeBody old_body;
-    uint8_t layer;
-    int16_t x;
-    int16_t y;
+    uint8_t layer = 0;
+    int16_t x = 0;
+    int16_t y = 0;
     int32_t expected_floor = INT32_C(0x76543210);
     uint32_t old_projection;
     uint32_t next_projection;
@@ -603,24 +621,74 @@ static void check_total_failure(size_t index, bool saturated)
           "total-failure placement consequence %zu/%d", index, saturated);
 }
 
-static NativeCourseCornerOverlayResult unresolved_lookup(
-    const void *context, uint32_t patch_id, uint32_t cell_index,
-    uint8_t corner_index, int32_t *delta_q)
+static bool poison_dynamic_words(NativeCourseDynamicRuntime *runtime)
 {
-    (void)context;
-    (void)patch_id;
-    (void)cell_index;
-    (void)corner_index;
-    (void)delta_q;
-    return NATIVE_COURSE_CORNER_UNRESOLVED;
+    size_t word;
+    for (word = 0; word < NATIVE_COURSE_DYNAMIC_WORD_COUNT; ++word) {
+        uint32_t candidate;
+        bool found = false;
+        for (candidate = 0; candidate <= UINT16_MAX; ++candidate) {
+            size_t binding_index;
+            bool used = false;
+            for (binding_index = 0;
+                 binding_index < runtime->sidecar->binding_count;
+                 ++binding_index) {
+                const NativeCourseDynamicCornerBinding *binding =
+                    &runtime->sidecar->bindings[binding_index];
+                size_t variant_index;
+                if (binding->word_index != word) continue;
+                for (variant_index = 0;
+                     variant_index < binding->variant_count;
+                     ++variant_index) {
+                    if (runtime->sidecar->variants[
+                            binding->variant_offset + variant_index]
+                            .raw_word == (uint16_t)candidate) {
+                        used = true;
+                        break;
+                    }
+                }
+                if (used) break;
+            }
+            if (!used) {
+                runtime->words[word] = (uint16_t)candidate;
+                found = true;
+                break;
+            }
+        }
+        if (!found) return false;
+    }
+    return true;
 }
 
-static bool synthetic_current(
-    const NativeCourseCornerOverlay *overlay,
-    const NativeCourseAsset *asset)
+static bool dynamic_respawn_query(
+    const CourseFixture *course,
+    uint8_t *layer, int16_t *x, int16_t *y)
 {
-    return overlay != NULL && overlay->context == asset &&
-           overlay->lookup == unresolved_lookup;
+    const NativeCoursePatch *patch = &course->level->course->patches[0];
+    size_t record_count = course->table->byte_count /
+                          NATIVE_ARCADE_RESPAWN_RECORD_BYTES - 1;
+    size_t record_index;
+    for (record_index = 0; record_index < record_count; ++record_index) {
+        const uint8_t *record = course->table->bytes +
+            record_index * NATIVE_ARCADE_RESPAWN_RECORD_BYTES;
+        uint32_t cell_index = (uint32_t)record[1] * patch->columns +
+                              record[0];
+        size_t binding_index;
+        for (binding_index = 0;
+             binding_index < course->runtime.sidecar->binding_count;
+             ++binding_index) {
+            const NativeCourseDynamicCornerBinding *binding =
+                &course->runtime.sidecar->bindings[binding_index];
+            if (binding->patch_id == patch->id &&
+                binding->cell_index == cell_index) {
+                *x = record[0];
+                *y = record[1];
+                *layer = record[2];
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 static void test_floor_failure_rollback(void)
@@ -632,21 +700,18 @@ static void test_floor_failure_rollback(void)
     NativeArcadePlayerPlacementResult result_before;
     NativeArcadePlayerPlacementPlan plan;
     NativeArcadePlayerPlacementPlan plan_before;
-    NativeCourseCornerOverlay unresolved;
     LayerEffectProbe probe;
-    uint8_t layer;
-    int16_t x;
-    int16_t y;
+    uint8_t layer = 0;
+    int16_t x = 0;
+    int16_t y = 0;
 
     CHECK(course_fixture(&course, NATIVE_ARCADE_PREVIEW_BEGINNER),
           "rollback course fixture");
-    first_query(course.table, &layer, &x, &y);
+    CHECK(dynamic_respawn_query(&course, &layer, &x, &y),
+          "a Beginner checkpoint consumes a dynamic corner");
     player_fixture(&player, layer, x, y);
-    unresolved.context = course.level->course;
-    unresolved.lookup = unresolved_lookup;
-    unresolved.identity = course.level->arcade_runtime->dynamic_identity;
-    unresolved.generation = 1;
-    unresolved.validate_current = synthetic_current;
+    CHECK(poison_dynamic_words(&course.runtime),
+          "construct unresolved runtime-owned dynamic words");
     memset(&result, 0xA5, sizeof(result));
     result_before = result;
     before = player;
@@ -655,7 +720,7 @@ static void test_floor_failure_rollback(void)
     CHECK(!native_arcade_player_place_mode4_prepare(
               &player.body, &player.lifecycle, &player.progress,
               &player.placement, course.level->course,
-              course.level->arcade_runtime, &unresolved,
+              course.level->arcade_runtime, &course.runtime,
               &player.occupancy, -16152, &plan),
           "unresolved normal placement fails");
     CHECK(memcmp(&player, &before, sizeof(player)) == 0 &&
@@ -672,7 +737,7 @@ static void test_floor_failure_rollback(void)
     CHECK(native_arcade_player_place_mode4_prepare(
               &player.body, &player.lifecycle, &player.progress,
               &player.placement, course.level->course,
-              course.level->arcade_runtime, &unresolved,
+              course.level->arcade_runtime, &course.runtime,
               &player.occupancy, -16152, &plan) &&
               native_arcade_player_placement_finalize(
                   &plan, &player.body, &player.lifecycle, &player.progress,
@@ -681,22 +746,6 @@ static void test_floor_failure_rollback(void)
               player.body.z == 0,
           "decoded total failure is distinct from unresolved course corners");
 
-    player_fixture(&player, layer, x, y);
-    before = player;
-    memset(&result, 0x5A, sizeof(result));
-    result_before = result;
-    unresolved.context = NULL;
-    memset(&plan, 0x5B, sizeof(plan));
-    plan_before = plan;
-    CHECK(!native_arcade_player_place_mode4_prepare(
-              &player.body, &player.lifecycle, &player.progress,
-              &player.placement, course.level->course,
-              course.level->arcade_runtime, &unresolved,
-              &player.occupancy, -16152, &plan) &&
-              memcmp(&player, &before, sizeof(player)) == 0 &&
-              memcmp(&result, &result_before, sizeof(result)) == 0 &&
-              memcmp(&plan, &plan_before, sizeof(plan)) == 0,
-          "non-current overlay fails atomically");
 }
 
 static void test_runtime_binding_adversarial(void)
@@ -704,8 +753,7 @@ static void test_runtime_binding_adversarial(void)
     CourseFixture practice;
     CourseFixture beginner;
     PlayerFixture player;
-    NativeCourseCornerOverlay previous;
-    NativeCourseCornerOverlay stale;
+    NativeCourseDynamicRuntime forged_dynamic;
     NativeCourseAsset malformed;
     uint8_t respawn_bytes[240];
     NativeArcadeRespawnTable respawn;
@@ -728,40 +776,46 @@ static void test_runtime_binding_adversarial(void)
 
     expect_prepare_failure(
         &player, practice.level->course, beginner.level->arcade_runtime,
-        &practice.overlay, -16144, "Practice course/Beginner runtime cross-wire");
+        &practice.runtime, -16144,
+        "Practice course/Beginner runtime cross-wire");
     expect_prepare_failure(
         &player, beginner.level->course, practice.level->arcade_runtime,
-        &beginner.overlay, -16144, "Beginner course/Practice runtime cross-wire");
+        &beginner.runtime, -16144,
+        "Beginner course/Practice runtime cross-wire");
     expect_prepare_failure(
         &player, practice.level->course, practice.level->arcade_runtime,
-        NULL, -16144, "dynamic runtime with NULL overlay");
+        NULL, -16144, "NULL dynamic-runtime owner");
 
     player_fixture(&player, UINT8_C(0xFF), 1, 1);
     expect_prepare_failure(
         &player, practice.level->course, practice.level->arcade_runtime,
-        NULL, -16144, "TOTAL_FAILURE with NULL dynamic overlay");
+        NULL, -16144, "TOTAL_FAILURE with NULL dynamic-runtime owner");
     expect_prepare_failure(
         &player, practice.level->course, beginner.level->arcade_runtime,
-        &practice.overlay, -16144,
+        &practice.runtime, -16144,
         "TOTAL_FAILURE with cross-wired runtime infrastructure");
     player_fixture(&player, layer, x, y);
 
-    previous = native_course_dynamic_snapshot_overlay_previous(
-        &practice.snapshot);
+    forged_dynamic = practice.runtime;
+    forged_dynamic.sidecar = beginner.level->arcade_runtime->dynamic;
+    forged_dynamic.sidecar_identity =
+        beginner.level->arcade_runtime->dynamic_identity;
     expect_prepare_failure(
         &player, practice.level->course, practice.level->arcade_runtime,
-        &previous, -16144, "previous rather than current overlay");
-    stale = practice.overlay;
-    ++stale.generation;
+        &forged_dynamic, -16144,
+        "forged dynamic owner with Beginner sidecar");
+    forged_dynamic = practice.runtime;
+    forged_dynamic.sidecar_identity ^= UINT64_C(1);
     expect_prepare_failure(
         &player, practice.level->course, practice.level->arcade_runtime,
-        &stale, -16144, "stale current-overlay generation");
+        &forged_dynamic, -16144,
+        "forged dynamic owner identity token");
 
     malformed = *practice.level->course;
     malformed.version_major = 0;
     expect_prepare_failure(
         &player, &malformed, practice.level->arcade_runtime,
-        &practice.overlay, -16144, "malformed course asset");
+        &practice.runtime, -16144, "malformed course asset");
 
     memcpy(respawn_bytes,
            practice.level->arcade_runtime->tables->respawn->bytes,
@@ -781,7 +835,7 @@ static void test_runtime_binding_adversarial(void)
     runtime.tables_identity = tables.identity;
     runtime.identity = native_arcade_runtime_identity(&runtime);
     expect_prepare_failure(
-        &player, practice.level->course, &runtime, &practice.overlay,
+        &player, practice.level->course, &runtime, &practice.runtime,
         -16144, "resealed noncanonical respawn/table/runtime");
 
     tables = *practice.level->arcade_runtime->tables;
@@ -792,7 +846,7 @@ static void test_runtime_binding_adversarial(void)
     runtime.tables_identity = tables.identity;
     runtime.identity = native_arcade_runtime_identity(&runtime);
     expect_prepare_failure(
-        &player, practice.level->course, &runtime, &practice.overlay,
+        &player, practice.level->course, &runtime, &practice.runtime,
         -16144, "resealed Practice/Beginner respawn cross-wire");
 }
 
@@ -854,6 +908,168 @@ static void test_target_table_identity(void)
           "placement result validation is bound to exact table identity");
 }
 
+static void mutate_dynamic_runtime(
+    NativeCourseDynamicRuntime *runtime,
+    unsigned mutation,
+    const NativeCourseDynamicSidecar *sidecar_clone)
+{
+    switch (mutation) {
+    case 0:
+        runtime->words[0] ^= UINT16_C(1);
+        break;
+    case 1:
+        runtime->words[0] ^= UINT16_C(1);
+        ++runtime->geometry_epoch;
+        break;
+    case 2:
+        runtime->previous_words[0] ^= UINT16_C(1);
+        break;
+    case 3:
+        ++runtime->generation;
+        break;
+    case 4:
+        ++runtime->previous_generation;
+        break;
+    case 5:
+        ++runtime->geometry_epoch;
+        break;
+    case 6:
+        ++runtime->previous_geometry_epoch;
+        break;
+    default:
+        runtime->sidecar = sidecar_clone;
+        break;
+    }
+}
+
+static void test_runtime_snapshot_sealing(void)
+{
+    static const char *const labels[] = {
+        "current word without epoch",
+        "current word with epoch",
+        "previous word without epoch",
+        "generation",
+        "previous generation",
+        "geometry epoch",
+        "previous geometry epoch",
+        "sidecar pointer swap",
+    };
+    CourseFixture course;
+    CourseFixture beginner;
+    PlayerFixture player;
+    PlayerFixture before;
+    NativeArcadePlayerPlacementPlan plan;
+    NativeArcadePlayerPlacementPlan plan_before;
+    NativeArcadePlayerPlacementPlan forged_plan;
+    NativeArcadePlayerPlacementPlan forged_before;
+    NativeArcadePlayerPlacementPreparedView view;
+    NativeArcadePlayerPlacementResult result;
+    NativeArcadePlayerPlacementResult result_before;
+    NativeCourseDynamicRuntime runtime_before;
+    NativeCourseDynamicSidecar sidecar_clone;
+    LayerEffectProbe probe;
+    uint8_t layer;
+    int16_t x;
+    int16_t y;
+    size_t mutation;
+
+    CHECK(course_fixture(&course, NATIVE_ARCADE_PREVIEW_PRACTICE),
+          "snapshot-sealing Practice fixture");
+    CHECK(course_fixture(&beginner, NATIVE_ARCADE_PREVIEW_BEGINNER),
+          "snapshot-sealing Beginner cross-wire fixture");
+    first_query(course.table, &layer, &x, &y);
+    player_fixture(&player, layer, x, y);
+    before = player;
+    memset(&result, 0x91, sizeof(result));
+    result_before = result;
+    native_arcade_player_placement_plan_init(&plan);
+    CHECK(native_arcade_player_place_mode4_prepare(
+              &player.body, &player.lifecycle, &player.progress,
+              &player.placement, course.level->course,
+              course.level->arcade_runtime, &course.runtime,
+              &player.occupancy, -16144, &plan),
+          "prepare fully sealed dynamic snapshot");
+    sidecar_clone = *course.runtime.sidecar;
+    probe = (LayerEffectProbe){
+        .expected_body_state = player.body.state,
+        .expected_animation = player.lifecycle.animation,
+        .expected_counter = player.placement.placement_counter_d2,
+    };
+
+    for (mutation = 0; mutation < sizeof(labels) / sizeof(labels[0]);
+         ++mutation) {
+        runtime_before = course.runtime;
+        plan_before = plan;
+        probe.calls = 0;
+        mutate_dynamic_runtime(
+            &course.runtime, (unsigned)mutation, &sidecar_clone);
+        CHECK(!native_arcade_player_placement_finalize(
+                  &plan, &player.body, &player.lifecycle, &player.progress,
+                  &player.placement, layer_effect_probe, &probe, &result) &&
+                  probe.calls == 0 &&
+                  memcmp(&player, &before, sizeof(player)) == 0 &&
+                  memcmp(&result, &result_before, sizeof(result)) == 0 &&
+                  memcmp(&plan, &plan_before, sizeof(plan)) == 0,
+              "fresh snapshot rejects %s atomically", labels[mutation]);
+        course.runtime = runtime_before;
+        CHECK(native_arcade_player_placement_plan_view(&plan, &view),
+              "plan is reusable after restoring %s", labels[mutation]);
+    }
+
+    forged_plan = plan;
+    forged_plan._snapshot.words[0] ^= UINT16_C(1);
+    forged_before = forged_plan;
+    probe.calls = 0;
+    CHECK(!native_arcade_player_placement_finalize(
+              &forged_plan, &player.body, &player.lifecycle,
+              &player.progress, &player.placement, layer_effect_probe,
+              &probe, &result) && probe.calls == 0 &&
+              memcmp(&player, &before, sizeof(player)) == 0 &&
+              memcmp(&result, &result_before, sizeof(result)) == 0 &&
+              memcmp(&forged_plan, &forged_before,
+                     sizeof(forged_plan)) == 0,
+          "sealed plan rejects an edited copied current word");
+    forged_plan = plan;
+    forged_plan._snapshot.previous_words[0] ^= UINT16_C(1);
+    forged_before = forged_plan;
+    CHECK(!native_arcade_player_placement_finalize(
+              &forged_plan, &player.body, &player.lifecycle,
+              &player.progress, &player.placement, layer_effect_probe,
+              &probe, &result) &&
+              memcmp(&forged_plan, &forged_before,
+                     sizeof(forged_plan)) == 0,
+          "sealed plan rejects an edited copied previous word");
+
+    forged_plan = plan;
+    forged_plan._runtime = beginner.level->arcade_runtime;
+    forged_before = forged_plan;
+    probe.calls = 0;
+    CHECK(!native_arcade_player_placement_finalize(
+              &forged_plan, &player.body, &player.lifecycle,
+              &player.progress, &player.placement, layer_effect_probe,
+              &probe, &result) && probe.calls == 0 &&
+              memcmp(&forged_plan, &forged_before,
+                     sizeof(forged_plan)) == 0,
+          "semantic validation rejects a post-prepare arcade-runtime swap");
+    forged_plan = plan;
+    forged_plan._dynamic_runtime = &beginner.runtime;
+    forged_before = forged_plan;
+    CHECK(!native_arcade_player_placement_finalize(
+              &forged_plan, &player.body, &player.lifecycle,
+              &player.progress, &player.placement, layer_effect_probe,
+              &probe, &result) &&
+              memcmp(&forged_plan, &forged_before,
+                     sizeof(forged_plan)) == 0,
+          "semantic validation rejects a post-prepare dynamic-runtime swap");
+
+    probe.calls = 0;
+    CHECK(native_arcade_player_placement_finalize(
+              &plan, &player.body, &player.lifecycle, &player.progress,
+              &player.placement, layer_effect_probe, &probe, &result) &&
+              probe.calls == 1,
+          "unchanged full snapshot finalizes after adversarial probes");
+}
+
 static void test_layer_effect_boundary_atomicity(void)
 {
     CourseFixture course;
@@ -881,7 +1097,7 @@ static void test_layer_effect_boundary_atomicity(void)
     CHECK(native_arcade_player_place_mode4_prepare(
               &player.body, &player.lifecycle, &player.progress,
               &player.placement, course.level->course,
-              course.level->arcade_runtime, &course.overlay,
+              course.level->arcade_runtime, &course.runtime,
               &player.occupancy, -16144, &plan) &&
               native_arcade_player_placement_plan_view(&plan, &view),
           "prepare exposes a checked pre-tail scratch view");
@@ -900,7 +1116,7 @@ static void test_layer_effect_boundary_atomicity(void)
         .expected_counter = before.placement.placement_counter_d2,
     };
     before_plan = plan;
-    ++course.snapshot.geometry_epoch;
+    ++course.runtime.geometry_epoch;
     CHECK(!native_arcade_player_placement_finalize(
               &plan, &player.body, &player.lifecycle, &player.progress,
               &player.placement, layer_effect_probe, &probe, &result) &&
@@ -909,7 +1125,7 @@ static void test_layer_effect_boundary_atomicity(void)
               memcmp(&result, &before_result, sizeof(result)) == 0 &&
               memcmp(&plan, &before_plan, sizeof(plan)) == 0,
           "stale current snapshot prevents callback and tail publication");
-    --course.snapshot.geometry_epoch;
+    --course.runtime.geometry_epoch;
 
     before_plan = plan;
     CHECK(!native_arcade_player_placement_finalize(
@@ -960,6 +1176,378 @@ static void test_layer_effect_boundary_atomicity(void)
               player.placement.placement_counter_d2 ==
                   (uint16_t)(before.placement.placement_counter_d2 + 1),
           "successful side effect unlocks the exact final tail");
+}
+
+static void test_callback_output_alias_rollback(void)
+{
+    static const char *const target_labels[] = {
+        "plan", "body", "lifecycle", "progress", "placement state",
+        "result",
+    };
+    size_t target_index;
+    unsigned callback_success;
+
+    for (callback_success = 0; callback_success <= 1;
+         ++callback_success) {
+        for (target_index = 0;
+             target_index < sizeof(target_labels) / sizeof(target_labels[0]);
+             ++target_index) {
+            CourseFixture course;
+            PlayerFixture player;
+            PlayerFixture before;
+            NativeArcadePlayerPlacementPlan plan;
+            NativeArcadePlayerPlacementPlan plan_before;
+            NativeArcadePlayerPlacementPlan empty_plan;
+            NativeArcadePlayerPlacementResult result;
+            NativeArcadePlayerPlacementResult result_before;
+            AliasingLayerEffectProbe aliasing;
+            LayerEffectProbe finish_probe;
+            void *target;
+            uint8_t layer;
+            int16_t x;
+            int16_t y;
+
+            CHECK(course_fixture(
+                      &course, NATIVE_ARCADE_PREVIEW_PRACTICE),
+                  "callback-alias fixture %zu/%u",
+                  target_index, callback_success);
+            first_query(course.table, &layer, &x, &y);
+            player_fixture(&player, layer, x, y);
+            before = player;
+            memset(&result, 0xA5, sizeof(result));
+            result_before = result;
+            native_arcade_player_placement_plan_init(&plan);
+            CHECK(native_arcade_player_place_mode4_prepare(
+                      &player.body, &player.lifecycle, &player.progress,
+                      &player.placement, course.level->course,
+                      course.level->arcade_runtime, &course.runtime,
+                      &player.occupancy, -16144, &plan),
+                  "callback-alias prepare %s/%u",
+                  target_labels[target_index], callback_success);
+            plan_before = plan;
+            switch (target_index) {
+            case 0: target = &plan; break;
+            case 1: target = &player.body; break;
+            case 2: target = &player.lifecycle; break;
+            case 3: target = &player.progress; break;
+            case 4: target = &player.placement; break;
+            default: target = &result; break;
+            }
+            aliasing = (AliasingLayerEffectProbe){
+                .probe = {
+                    .expected_body_state = player.body.state,
+                    .expected_animation = player.lifecycle.animation,
+                    .expected_counter =
+                        player.placement.placement_counter_d2,
+                },
+                .target = target,
+                .callback_result = callback_success != 0,
+            };
+            if (callback_success != 0 && target_index == 5) {
+                native_arcade_player_placement_plan_init(&empty_plan);
+                CHECK(native_arcade_player_placement_finalize(
+                          &plan, &player.body, &player.lifecycle,
+                          &player.progress, &player.placement,
+                          aliasing_layer_effect_probe, &aliasing, &result) &&
+                          aliasing.probe.calls == 1 &&
+                          result.transition ==
+                              NATIVE_ARCADE_PLAYER_PLACEMENT_PLACED &&
+                          memcmp(&plan, &empty_plan, sizeof(plan)) == 0,
+                      "successful callback result alias publishes only final result");
+                continue;
+            }
+            CHECK(!native_arcade_player_placement_finalize(
+                      &plan, &player.body, &player.lifecycle,
+                      &player.progress, &player.placement,
+                      aliasing_layer_effect_probe, &aliasing, &result) &&
+                      aliasing.probe.calls == 1 &&
+                      memcmp(&player, &before, sizeof(player)) == 0 &&
+                      memcmp(&result, &result_before, sizeof(result)) == 0 &&
+                      memcmp(&plan, &plan_before, sizeof(plan)) == 0,
+                  "%s callback mutation of %s restores every owned output",
+                  callback_success != 0 ? "successful" : "vetoed",
+                  target_labels[target_index]);
+            finish_probe = (LayerEffectProbe){
+                .expected_body_state = player.body.state,
+                .expected_animation = player.lifecycle.animation,
+                .expected_counter = player.placement.placement_counter_d2,
+            };
+            CHECK(native_arcade_player_placement_finalize(
+                      &plan, &player.body, &player.lifecycle,
+                      &player.progress, &player.placement,
+                      layer_effect_probe, &finish_probe, &result) &&
+                      finish_probe.calls == 1,
+                  "plan remains reusable after %s callback aliases %s",
+                  callback_success != 0 ? "successful" : "vetoed",
+                  target_labels[target_index]);
+        }
+    }
+}
+
+typedef union AdversarialStorage {
+    max_align_t alignment;
+    unsigned char bytes[16384];
+} AdversarialStorage;
+
+enum {
+    STORAGE_PLAN = 0,
+    STORAGE_BODY,
+    STORAGE_LIFECYCLE,
+    STORAGE_PROGRESS,
+    STORAGE_PLACEMENT_STATE,
+    STORAGE_RESULT,
+    STORAGE_OUTPUT_COUNT,
+};
+
+static size_t output_storage_size(size_t storage_class)
+{
+    switch (storage_class) {
+    case STORAGE_PLAN: return sizeof(NativeArcadePlayerPlacementPlan);
+    case STORAGE_BODY: return sizeof(NativeArcadeBody);
+    case STORAGE_LIFECYCLE: return sizeof(NativeArcadePlayerLifecycle);
+    case STORAGE_PROGRESS: return sizeof(NativeArcadeProgress);
+    case STORAGE_PLACEMENT_STATE:
+        return sizeof(NativeArcadePlayerPlacementState);
+    default: return sizeof(NativeArcadePlayerPlacementResult);
+    }
+}
+
+static size_t output_storage_alignment(size_t storage_class)
+{
+    switch (storage_class) {
+    case STORAGE_PLAN: return _Alignof(NativeArcadePlayerPlacementPlan);
+    case STORAGE_BODY: return _Alignof(NativeArcadeBody);
+    case STORAGE_LIFECYCLE: return _Alignof(NativeArcadePlayerLifecycle);
+    case STORAGE_PROGRESS: return _Alignof(NativeArcadeProgress);
+    case STORAGE_PLACEMENT_STATE:
+        return _Alignof(NativeArcadePlayerPlacementState);
+    default: return _Alignof(NativeArcadePlayerPlacementResult);
+    }
+}
+
+static void test_finalize_overlap_case(
+    size_t left_class, size_t right_class,
+    size_t left_offset, size_t right_offset,
+    const char *direction)
+{
+    CourseFixture course;
+    PlayerFixture player;
+    PlayerFixture before;
+    NativeArcadePlayerPlacementPlan source_plan;
+    NativeArcadePlayerPlacementPlan source_before;
+    NativeArcadePlayerPlacementResult result;
+    NativeArcadePlayerPlacementResult result_before;
+    LayerEffectProbe probe;
+    AdversarialStorage storage;
+    AdversarialStorage storage_before;
+    void *outputs[STORAGE_OUTPUT_COUNT];
+    uint8_t layer;
+    int16_t x;
+    int16_t y;
+
+    CHECK(course_fixture(&course, NATIVE_ARCADE_PREVIEW_PRACTICE),
+          "finalize-overlap fixture");
+    first_query(course.table, &layer, &x, &y);
+    player_fixture(&player, layer, x, y);
+    before = player;
+    memset(&result, 0xB6, sizeof(result));
+    result_before = result;
+    native_arcade_player_placement_plan_init(&source_plan);
+    CHECK(native_arcade_player_place_mode4_prepare(
+              &player.body, &player.lifecycle, &player.progress,
+              &player.placement, course.level->course,
+              course.level->arcade_runtime, &course.runtime,
+              &player.occupancy, -16144, &source_plan),
+          "prepare finalize-overlap source plan");
+    source_before = source_plan;
+    memset(&storage, 0xC7, sizeof(storage));
+    outputs[STORAGE_PLAN] = &source_plan;
+    outputs[STORAGE_BODY] = &player.body;
+    outputs[STORAGE_LIFECYCLE] = &player.lifecycle;
+    outputs[STORAGE_PROGRESS] = &player.progress;
+    outputs[STORAGE_PLACEMENT_STATE] = &player.placement;
+    outputs[STORAGE_RESULT] = &result;
+    outputs[left_class] = &storage.bytes[left_offset];
+    outputs[right_class] = &storage.bytes[right_offset];
+    if (left_class == STORAGE_PLAN) {
+        memcpy(outputs[STORAGE_PLAN], &source_plan, sizeof(source_plan));
+    } else if (right_class == STORAGE_PLAN) {
+        memcpy(outputs[STORAGE_PLAN], &source_plan, sizeof(source_plan));
+    }
+    storage_before = storage;
+    probe = (LayerEffectProbe){
+        .expected_body_state = player.body.state,
+        .expected_animation = player.lifecycle.animation,
+        .expected_counter = player.placement.placement_counter_d2,
+    };
+    CHECK(!native_arcade_player_placement_finalize(
+              outputs[STORAGE_PLAN], outputs[STORAGE_BODY],
+              outputs[STORAGE_LIFECYCLE], outputs[STORAGE_PROGRESS],
+              outputs[STORAGE_PLACEMENT_STATE], layer_effect_probe,
+              &probe, outputs[STORAGE_RESULT]) &&
+              probe.calls == 0 &&
+              memcmp(&storage, &storage_before, sizeof(storage)) == 0 &&
+              memcmp(&player, &before, sizeof(player)) == 0 &&
+              memcmp(&source_plan, &source_before,
+                     sizeof(source_plan)) == 0 &&
+              memcmp(&result, &result_before, sizeof(result)) == 0,
+          "finalize rejects %s overlap classes %zu/%zu without mutation",
+          direction, left_class, right_class);
+}
+
+static void test_finalize_all_storage_overlaps(void)
+{
+    size_t left;
+    size_t right;
+    for (left = 0; left < STORAGE_OUTPUT_COUNT; ++left) {
+        for (right = left + 1; right < STORAGE_OUTPUT_COUNT; ++right) {
+            size_t left_alignment = output_storage_alignment(left);
+            size_t right_alignment = output_storage_alignment(right);
+            CHECK(left_alignment < output_storage_size(right) &&
+                      right_alignment < output_storage_size(left),
+                  "partial overlap offsets fit classes %zu/%zu",
+                  left, right);
+            test_finalize_overlap_case(left, right, 0, 0, "exact");
+            test_finalize_overlap_case(
+                left, right, 0, right_alignment, "right-offset partial");
+            test_finalize_overlap_case(
+                left, right, left_alignment, 0, "left-offset partial");
+        }
+    }
+}
+
+enum {
+    PREPARE_BODY = 0,
+    PREPARE_LIFECYCLE,
+    PREPARE_PROGRESS,
+    PREPARE_PLACEMENT_STATE,
+    PREPARE_COURSE,
+    PREPARE_ARCADE_RUNTIME,
+    PREPARE_DYNAMIC_RUNTIME,
+    PREPARE_OCCUPANCY,
+    PREPARE_INPUT_COUNT,
+};
+
+static size_t prepare_input_alignment(size_t input_class)
+{
+    switch (input_class) {
+    case PREPARE_BODY: return _Alignof(NativeArcadeBody);
+    case PREPARE_LIFECYCLE:
+        return _Alignof(NativeArcadePlayerLifecycle);
+    case PREPARE_PROGRESS: return _Alignof(NativeArcadeProgress);
+    case PREPARE_PLACEMENT_STATE:
+        return _Alignof(NativeArcadePlayerPlacementState);
+    case PREPARE_COURSE: return _Alignof(NativeCourseAsset);
+    case PREPARE_ARCADE_RUNTIME: return _Alignof(NativeArcadeRuntime);
+    case PREPARE_DYNAMIC_RUNTIME:
+        return _Alignof(NativeCourseDynamicRuntime);
+    default: return _Alignof(NativeArcadeOccupancySnapshot);
+    }
+}
+
+static size_t prepare_input_size(size_t input_class)
+{
+    switch (input_class) {
+    case PREPARE_BODY: return sizeof(NativeArcadeBody);
+    case PREPARE_LIFECYCLE:
+        return sizeof(NativeArcadePlayerLifecycle);
+    case PREPARE_PROGRESS: return sizeof(NativeArcadeProgress);
+    case PREPARE_PLACEMENT_STATE:
+        return sizeof(NativeArcadePlayerPlacementState);
+    case PREPARE_COURSE: return sizeof(NativeCourseAsset);
+    case PREPARE_ARCADE_RUNTIME: return sizeof(NativeArcadeRuntime);
+    case PREPARE_DYNAMIC_RUNTIME:
+        return sizeof(NativeCourseDynamicRuntime);
+    default: return sizeof(NativeArcadeOccupancySnapshot);
+    }
+}
+
+static void test_prepare_overlap_case(
+    size_t input_class, size_t plan_offset, size_t input_offset,
+    bool hold, const char *direction)
+{
+    CourseFixture course;
+    CourseFixture course_before;
+    PlayerFixture player;
+    PlayerFixture before;
+    AdversarialStorage storage;
+    AdversarialStorage storage_before;
+    const void *inputs[PREPARE_INPUT_COUNT];
+    NativeArcadePlayerPlacementPlan *plan;
+    bool prepared;
+    uint8_t layer;
+    int16_t x;
+    int16_t y;
+
+    CHECK(course_fixture(&course, NATIVE_ARCADE_PREVIEW_PRACTICE),
+          "prepare-overlap fixture");
+    first_query(course.table, &layer, &x, &y);
+    player_fixture(&player, layer, x, y);
+    before = player;
+    course_before = course;
+    memset(&storage, 0xD8, sizeof(storage));
+    plan = (NativeArcadePlayerPlacementPlan *)&storage.bytes[plan_offset];
+    inputs[PREPARE_BODY] = &player.body;
+    inputs[PREPARE_LIFECYCLE] = &player.lifecycle;
+    inputs[PREPARE_PROGRESS] = &player.progress;
+    inputs[PREPARE_PLACEMENT_STATE] = &player.placement;
+    inputs[PREPARE_COURSE] = course.level->course;
+    inputs[PREPARE_ARCADE_RUNTIME] = course.level->arcade_runtime;
+    inputs[PREPARE_DYNAMIC_RUNTIME] = &course.runtime;
+    inputs[PREPARE_OCCUPANCY] = &player.occupancy;
+    inputs[input_class] = &storage.bytes[input_offset];
+    storage_before = storage;
+    if (hold) {
+        prepared = native_arcade_player_placement_hold_prepare(
+            inputs[PREPARE_BODY], inputs[PREPARE_LIFECYCLE],
+            inputs[PREPARE_PROGRESS], inputs[PREPARE_PLACEMENT_STATE],
+            inputs[PREPARE_COURSE], inputs[PREPARE_ARCADE_RUNTIME],
+            inputs[PREPARE_DYNAMIC_RUNTIME], inputs[PREPARE_OCCUPANCY],
+            -16144, plan);
+    } else {
+        prepared = native_arcade_player_place_mode4_prepare(
+            inputs[PREPARE_BODY], inputs[PREPARE_LIFECYCLE],
+            inputs[PREPARE_PROGRESS], inputs[PREPARE_PLACEMENT_STATE],
+            inputs[PREPARE_COURSE], inputs[PREPARE_ARCADE_RUNTIME],
+            inputs[PREPARE_DYNAMIC_RUNTIME], inputs[PREPARE_OCCUPANCY],
+            -16144, plan);
+    }
+    CHECK(!prepared &&
+              memcmp(&storage, &storage_before, sizeof(storage)) == 0 &&
+              memcmp(&player, &before, sizeof(player)) == 0 &&
+              memcmp(&course, &course_before, sizeof(course)) == 0,
+          "%s prepare rejects %s overlap with input class %zu",
+          hold ? "hold" : "mode4", direction, input_class);
+}
+
+static void test_prepare_all_storage_overlaps(void)
+{
+    size_t input_class;
+    size_t plan_alignment = _Alignof(NativeArcadePlayerPlacementPlan);
+    for (input_class = 0; input_class < PREPARE_INPUT_COUNT;
+         ++input_class) {
+        size_t input_alignment = prepare_input_alignment(input_class);
+        CHECK(plan_alignment < prepare_input_size(input_class) &&
+                  input_alignment <
+                      sizeof(NativeArcadePlayerPlacementPlan),
+              "prepare partial offsets fit input class %zu", input_class);
+        test_prepare_overlap_case(
+            input_class, 0, 0, false, "exact");
+        test_prepare_overlap_case(
+            input_class, 0, input_alignment, false,
+            "input-offset partial");
+        test_prepare_overlap_case(
+            input_class, plan_alignment, 0, false,
+            "plan-offset partial");
+        test_prepare_overlap_case(
+            input_class, 0, 0, true, "exact");
+        test_prepare_overlap_case(
+            input_class, 0, input_alignment, true,
+            "input-offset partial");
+        test_prepare_overlap_case(
+            input_class, plan_alignment, 0, true,
+            "plan-offset partial");
+    }
 }
 
 static void run_hold(PlayerFixture *player,
@@ -1028,7 +1616,7 @@ static void test_hold_release_and_retry(void)
     CHECK(native_arcade_player_placement_hold_prepare(
               &special.body, &special.lifecycle, &special.progress,
               &special.placement, course.level->course,
-              course.level->arcade_runtime, &course.overlay,
+              course.level->arcade_runtime, &course.runtime,
               &special.occupancy, -16144, &retry_plan) &&
               native_arcade_player_placement_plan_view(
                   &retry_plan, &retry_view) &&
@@ -1103,7 +1691,7 @@ static void test_swallowed_entry_and_malformed_rollback(void)
     CHECK(!native_arcade_player_place_mode4_prepare(
               &player.body, &player.lifecycle, &player.progress,
               &player.placement, course.level->course,
-              course.level->arcade_runtime, &course.overlay,
+              course.level->arcade_runtime, &course.runtime,
               &player.occupancy, -16152, &plan) &&
               memcmp(&player, &before, sizeof(player)) == 0 &&
               memcmp(&result, &before_result, sizeof(result)) == 0 &&
@@ -1122,7 +1710,7 @@ static void test_swallowed_entry_and_malformed_rollback(void)
     CHECK(!native_arcade_player_placement_hold_prepare(
               &player.body, &player.lifecycle, &player.progress,
               &player.placement, course.level->course,
-              course.level->arcade_runtime, &course.overlay,
+              course.level->arcade_runtime, &course.runtime,
               &player.occupancy, -16152, &plan) &&
               memcmp(&player, &before, sizeof(player)) == 0 &&
               memcmp(&result, &before_result, sizeof(result)) == 0 &&
@@ -1139,7 +1727,7 @@ static void test_swallowed_entry_and_malformed_rollback(void)
     CHECK(!native_arcade_player_place_mode4_prepare(
               &player.body, &player.lifecycle, &player.progress,
               &player.placement, course.level->course,
-              course.level->arcade_runtime, &course.overlay,
+              course.level->arcade_runtime, &course.runtime,
               &player.occupancy, -16152, &plan) &&
               memcmp(&player, &before, sizeof(player)) == 0 &&
               memcmp(&result, &before_result, sizeof(result)) == 0 &&
@@ -1166,8 +1754,13 @@ int main(void)
     puts("runtime binding and exact target identity");
     test_runtime_binding_adversarial();
     test_target_table_identity();
+    test_runtime_snapshot_sealing();
     puts("checked layer-side-effect prepare/finalize seam");
     test_layer_effect_boundary_atomicity();
+    test_callback_output_alias_rollback();
+    puts("prepare/finalize storage disjointness");
+    test_prepare_all_storage_overlaps();
+    test_finalize_all_storage_overlaps();
     puts("48/24-body hold, release and occupied retry");
     test_hold_release_and_retry();
     puts("state-7 entry and malformed rollback");

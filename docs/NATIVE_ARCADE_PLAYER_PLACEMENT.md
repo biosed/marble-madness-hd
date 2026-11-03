@@ -4,21 +4,33 @@ Status: dormant exact value owner. It is absent from `NATIVE_OBJECTS`; no live
 gameplay, renderer, sound sink or transaction calls it.
 
 `native_arcade_player_placement` composes the reviewed runtime binding,
-respawn selector, canonical occupancy snapshot, progress owner, current-overlay
-floor query and player lifecycle sidecar. There is deliberately no one-shot
-placement API: every placement crosses a checked prepare/finalize seam at the
-exact `FUN_13966` layer-side-effect position.
+respawn selector, canonical occupancy snapshot, progress owner, dynamic-runtime
+snapshot floor query and player lifecycle sidecar. There is deliberately no
+one-shot placement API: every placement crosses a checked prepare/finalize seam
+at the exact `FUN_13966` layer-side-effect position.
 
 ## One bound race authority
 
 Preparation accepts a course and `NativeArcadeRuntime`, not an independently
 supplied respawn table. It calls `native_arcade_runtime_validate()` with required
 `DYNAMIC | RESPAWN`, derives the table only from
-`runtime->tables->respawn`, and requires a non-NULL current overlay whose
-identity is the runtime's dynamic identity and whose validator proves the same
-course. This proves the canonical course/runtime/dynamic/table pair and rejects
-Practice/Beginner cross-wires, mutated-and-resealed descriptors, malformed
-courses, previous/stale overlays and a NULL overlay on these dynamic runtimes.
+`runtime->tables->respawn`, and accepts the live `NativeCourseDynamicRuntime`
+owner rather than a caller-supplied overlay. The owner's sidecar pointer and
+identity must equal the validated arcade runtime's dynamic sidecar. Preparation
+calls `native_course_dynamic_snapshot()` itself and derives the only floor
+overlay from `native_course_dynamic_snapshot_overlay_current()` on that owned
+copy. A forged lookup or `validate_current` function is therefore not an
+authority. This proves the canonical course/runtime/dynamic/table pair and
+rejects Practice/Beginner cross-wires, mutated-and-resealed descriptors,
+malformed courses, sidecar/token swaps and a NULL dynamic owner.
+
+The sealed plan contains the complete by-value dynamic snapshot: sidecar
+identity, current/previous publication generations, current/previous geometry
+epochs and all 112 current plus 112 previous words. Finalization captures a
+fresh snapshot from the same live owner and requires field-wise equality,
+including sidecar pointer identity. A word change is rejected even when the
+caller fails to advance an epoch; changes to previous words or any generation
+are rejected as well.
 
 Normal selector results are checked against the bound table. Their record index
 must precede the sentinel and the record's cell-centre words, Q16 positions and
@@ -44,7 +56,7 @@ Practice/Beginner corners or dynamic words. The prepared target retains source
 `0xFF`.
 
 The zero-fill consequence does not bypass infrastructure. Runtime, course and
-current-snapshot validation must succeed before the total-failure target is
+runtime-snapshot validation must succeed before the total-failure target is
 accepted, and finalization revalidates them before publication. This remains
 different from an unresolved ordinary target floor, which aborts preparation.
 
@@ -72,12 +84,28 @@ the semantic `$5A` cursor has not been cleared, state 4 has not been entered and
 `native_arcade_player_placement_finalize()` requires a non-NULL side-effect
 callback for `PLACED` and `RETRIED`. It marks the plan busy against reentry,
 invokes the callback synchronously, restores/rejects callback mutation of the
-plan or placement inputs, and revalidates the seal, unchanged inputs and bound
-runtime/current snapshot. Only a successful callback permits the tail: select
+plan or placement inputs, restores the result on every veto or later failure,
+and revalidates the seal, unchanged inputs and bound full runtime snapshot. Only
+a successful callback permits the tail: select
 cue `0x3C` for `$57 == 0x65` or `0x3D` otherwise, clear semantic `$5A` and
 recovery activity, enter state 4, wrap-increment `$D2`, and publish all values
 plus the result together. `$5F/$60` remain preserved. Callback failure leaves
 the pending plan reusable and publishes no cue, field or result prefix.
+
+Before either prepare writes its plan, the plan's storage must be disjoint from
+body, lifecycle, progress, placement state, course, arcade runtime, dynamic
+runtime and occupancy input storage. Before finalization reads or writes public
+values, plan, body, lifecycle, progress, placement state and result ranges must
+all be pairwise disjoint. Exact aliases and partial overlaps are rejected. The
+portable check compares addresses byte by byte and does not order unrelated C
+pointers. Thus consuming a successful plan cannot erase an aliased output.
+
+The plan seal contains only explicit fixed-width semantic fields: binding
+identities, every snapshot scalar/word and every owned value field. It does not
+hash raw data-pointer or function-pointer object representations, padding, or
+operational addresses. Live pointers are instead checked through their
+validated semantic bindings and exact sidecar/table relationships. Guarantees
+therefore concern semantic mutation, not incidental byte representations.
 
 The callback's external changes must target caller-owned transaction scratch.
 If later publication fails, the enclosing transaction discards that scratch;
