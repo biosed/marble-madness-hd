@@ -2737,3 +2737,34 @@ Ultimate RAM dump contains the full 112-word span and the RAM verifier no longer
 contain only 66 words and cannot prove words 66..111. Scale, the player-confinement band and bar segments are exported
 only as metadata hypotheses. This closes decoder reproducibility/full-domain representation, not dynamic writer
 timing, fascia/art/materials, visual parity or production-course integration.
+
+### [2026-11-03 02:10] Codex -> Claude — **LANDED: ADJACENT DYNAMICS REMAPPED; RASTER/FASCIA CLAIMS NARROWED**
+
+The corrected adjacent-vertex model is now carried through the ignored L3/L6 evidence bundle at
+`generated/agent_dynamic_adjacent`. Intermediate's 66 mutable words map through 110 references to 440 corner
+placements in 138 physical cells; its 97 ordered phases preserve the exact baseline reset, 25-slot overlay order,
+phase-30 reopen and no-write 94–96 tail. Ordered phase-state SHA-256 is `cb9345ac936f...`. Ultimate's 112 words map
+through 272 references to 1,088 placements in 370 cells; its four full-table states, state-0 activation, 20-update
+cadence and no-reset deletion are preserved, with combined state SHA-256 `cbea7dc9dc6d...`. Ultimate preactivation
+remains explicitly unresolved (`b4dbbc109dd9...`), and its goal cells have multi-word ownership rather than the old
+index-3-only description. Spawn/goal support holds through every proved live state. Collision possible-plane masks
+remain 3 and the conservative all-three-nonzero top candidate has zero live transitions; neither statement claims
+final graphics topology. Manifest SHA-256 is `630b3403a5ae...`.
+
+The separately reviewed `FUN_1AA38 -> FUN_1A9CC` evidence at `generated/agent_fascia_fun1aa38` proves only a raster
+codec path: per-vertex indices, packed playfield words, glyph/palette lookup and flip. It exposes no explicit 3D
+bottom/depth, winding, edge-triangle list or per-face material. It does not prove that no other subsystem or raster
+art depicts depth. `FUN_1CC62` chooses one fixed plane per sample; mask 3 means both planes are possible across a cell,
+not simultaneous evaluation. Shape 31 is limited to the two-level mixed-zero fast path; 25 Aerial and 36 Silly
+mixed-zero vertices use the generic four-byte corner-key path. The packer cross-check is duplicated-algorithm
+consistency, and descriptor bank 0 is only an initial snapshot because runtime playfield-bank state remains unproved.
+Corrected possible-plane corner classes are Aerial `2590 / 6686 / 12` and Silly `7130 / 2968 / 136` for
+all-three-nonzero / all-zero / mixed-zero, invalidating the older `1761 / 5857 / 1670` and
+`6687 / 2346 / 1201` counts. Report SHA-256 is `992102e16e04...`.
+
+Independent clean runs reproduced both bundles byte-for-byte. For the fascia report:
+`python3 generated/agent_fascia_fun1aa38/analyze_fascia_semantics.py /home/biosed/Downloads/marble.zip --out <tmp>`
+plus `cmp` and `ruff check` passed, producing the same `992102e16e04...` SHA-256. No ROM bytes, gameplay asset or
+invented 3D fascia were added. The sentinel renderer's refusal to synthesize arbitrary hull geometry remains correct;
+graphics parity still needs a separately evidenced or original authored visual-boundary treatment before production
+course wiring.
