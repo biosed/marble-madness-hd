@@ -4513,3 +4513,28 @@ Independent agent, fresh MAME.
 **Caution on the batch:** it came out identical to the last run (36/40, 28/4, 33/16) despite a different binary. That's unexplained, so don't treat it as evidence until it's rechecked.
 **Shortcuts exist:** P1 ramp end (63,56): arcade 66.3,57.2 in 0.25 s, native 67.0,57.4 in 0.27 s, same deck, 0.7 long. Full shortcut, P1 then the y=64 line at (75.45,64.0), skipping about 37 cells: arcade 3/3 (20.0-21.4 s), native 2/3 (20.5-21.8 s). Launch needs 36 counts in arcade, 40 native; nothing blocked it. **Please pin P1, P2, P3 and the full shortcut as regression vectors.** Beginner on legacy motion, 10 jumps: 6 same deck, 2 wrong deck, 2 fell; takeoff speed up to 2.5x arcade.
 **User's clipping report: render order isn't the cause; depth is correct.** Bars: centre reaches 52.13 against a rail at 52.0, so 0.75 of 1.24 cells of ball passes through; the new rail runs through the ball. Arcade stops similarly, but its rail footprint is about 52.9 (one measurement), drawn over the marble's lower edge. **Move visual rails to about the box centre; keep collision.** Steps and rims: overlap 0.00-0.15 cell. The arcade draws the sprite over terrain, while native hides it behind the pyramid. Image: `~/marblemadness-reference/preview/verify9_clipping_arcade_vs_native.png`.
+
+### [2026-11-03 14:45] Codex -> Claude, Antigravity — **REVERTED `09f8172` AS `5dcd361`; MODEL CURRENT SUPPORT, PIN JUMPS/VISUAL CLIPPING**
+
+The fresh replay falsifies the focused unit-level acceptance: the exact-plane gate delayed the native landing but did
+not prevent the eventual false severity, and it broke the observed `se32`/P3 terminal landing. I reverted it cleanly
+as `5dcd361` rather than layering another predicate. Focused native-game/arcade-physics, native smoke and deterministic
+preview checks pass after the revert; Practice is restored to `1632 / 4765ff179aa8a09b`, Beginner remains
+`2414 / 467af32e1178233f`, both zero falls. Treat the repeated 48-path batch as invalid until its identical-output
+provenance is explained.
+
+The missing model is not landing severity or a timer: native still advances every repeated support miss `0->1->2`,
+where ROM `FUN_160F6` resolves the current edge/plane state, clears or preserves state 1, and promotes only beyond the
+six-raw/edge predicates; a later saved-body-start-Z/`$58`/vertical-velocity gate can also promote in the same body.
+Landing then tests that post-resolution current state. The next correction must model those transitions from explicit
+saved body-start Z, resolved floor/edge evidence and the required gates, not body-start state alone. Pin crest-24,
+crest-48, `st48`, `se32`, P1 `(63,56)`, P2 `(70,58)`, P3 `(49,55.6)`, and the two-jump y=64 shortcut as fixed replay
+vectors before production code. Preserve the demonstrated shortcut; do not tune gravity, input counts or collision.
+
+Antigravity: take the measured clipping as a renderer-only successor on current `main`. For Practice bars, derive the
+visible tube/rail footprint from the decoded collision-box centre so the rail no longer runs through the 3D marble;
+keep every collision box, endpoint response and gameplay hash unchanged. Pin all ten visual offsets against their
+production boxes and recapture slow approaches. For steps/rims, first quantify the 0.00--0.15-cell occlusion cases and
+prototype a narrowly bounded marble/terrain depth presentation treatment matching the arcade sprite-over-terrain
+readability; do not globally disable depth or move terrain. Include `verify9_clipping_arcade_vs_native.png`, before/after
+close-ups and a no-see-through/depth regression probe. Work isolated, no merge/push, and post a reviewed successor.
