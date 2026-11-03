@@ -1371,6 +1371,15 @@ static Vec3 course_smooth_vertex_normal(const NativeCourseAsset *asset,
     if (asset == NULL || patch == NULL || patch->cell_size_q == 0) {
         return face_n;
     }
+    /*
+     * Sentinel patches have independently visible triangles.  Until the
+     * arcade's authored fascia primitives are decoded, keep their exact face
+     * normals: the hidden sentinel corner must not bend a visible triangle.
+     * Legacy patches retain the established crease-aware smoothing below.
+     */
+    if (native_course_patch_requires_authored_fascia(asset, patch)) {
+        return face_n;
+    }
     pitch = native_course_q_to_float(patch->cell_size_q);
     gx = (int)floorf((v_pos.x - native_course_q_to_float(patch->origin_x_q)) / pitch + 0.5f);
     gy = (int)floorf((v_pos.y - native_course_q_to_float(patch->origin_y_q)) / pitch + 0.5f);
@@ -1450,13 +1459,12 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
 
         course_style_linear_rgb(type, patch, face.region_id, &r, &g, &b, &mat);
 
+        if ((face.ref.face_kind == NATIVE_COURSE_FACE_TOP ||
+             face.ref.face_kind == NATIVE_COURSE_FACE_UNDERSIDE) &&
+            !native_course_face_is_visible(asset, face.ref)) {
+            continue;
+        }
         if (face.ref.face_kind == NATIVE_COURSE_FACE_TOP) {
-            if (patch == NULL ||
-                (native_course_effective_render_mask(
-                     asset, patch, face.ref.cell_index) &
-                 (uint8_t)(1u << face.ref.subindex)) == 0) {
-                continue;
-            }
             Vec3 n0 = course_smooth_vertex_normal(asset, patch, p0, n);
             Vec3 n1 = course_smooth_vertex_normal(asset, patch, p1, n);
             Vec3 n2 = course_smooth_vertex_normal(asset, patch, p2, n);
@@ -1506,6 +1514,8 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
         bool is_bridge = (patch->flags & NATIVE_COURSE_PATCH_SOLID_UNDERSIDE) != 0 &&
                          patch->deck_thickness_q > 0;
         bool no_fascia = (patch->flags & NATIVE_COURSE_PATCH_NO_FASCIA) != 0;
+        bool needs_authored_fascia =
+            native_course_patch_requires_authored_fascia(asset, patch);
         float deck_thick = is_bridge ? native_course_q_to_float(patch->deck_thickness_q) : 3.0f;
         bool patch_has_rail_flags = false;
         float min_x = 1e9f, min_y = 1e9f, max_x = -1e9f, max_y = -1e9f, sum_z = 0.0f;
@@ -1614,7 +1624,8 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                         mb_add_edge_rail_segment(mb, base_c[c_a[dir]], base_c[c_b[dir]],
                                                  out_nx[dir], out_ny[dir], r, g, b);
                     }
-                    if (!neighbor_shared && !no_fascia) {
+                    if (!neighbor_shared && !no_fascia &&
+                        !needs_authored_fascia) {
                         mb_add_edge_hull_segment(mb, base_c[c_a[dir]], base_c[c_b[dir]],
                                                  out_nx[dir], out_ny[dir], deck_thick,
                                                  is_bridge, r, g, b);
@@ -1622,7 +1633,8 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                 }
 
                 /* Half-cell diagonal boundary in the visible topology. */
-                if (render_mask == 1u || render_mask == 2u) {
+                if (!needs_authored_fascia &&
+                    (render_mask == 1u || render_mask == 2u)) {
                     Vec3 da, db;
                     float dx, dy, len, nx, ny;
                     if (cell->diagonal == 0) {
@@ -1665,7 +1677,8 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
         }
 
         /* Sleek Tapered Floating WipEout Underside Hull + Thruster Core beneath main patches */
-        if (active_cells > 0 && !no_fascia && !is_bridge) {
+        if (active_cells > 0 && !no_fascia && !is_bridge &&
+            !needs_authored_fascia) {
             CourseSurface proxy;
             float r, g, b, mat;
             memset(&proxy, 0, sizeof(proxy));

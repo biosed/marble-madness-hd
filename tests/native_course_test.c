@@ -541,6 +541,83 @@ static void test_direct_support_lookup(void)
     CHECK(native_course_validate(&exact_i16, &result) &&
               native_course_validate(&exact_i32, &result),
           "equivalence fixtures cover shared, int16-exact and int32-exact cells");
+    CHECK(!native_course_patch_requires_authored_fascia(
+              &native_course_fixture, &native_course_fixture.patches[0]) &&
+              native_course_patch_requires_authored_fascia(
+                  &exact_i32, &patches_i32[0]),
+          "only sentinel patches require separately authored fascia");
+    CHECK(native_course_face_is_visible(
+              &native_course_fixture,
+              (NativeFaceRef){20, 0, NATIVE_COURSE_FACE_UNDERSIDE, 0}),
+          "legacy solid undersides retain collision-mask visibility");
+
+    {
+        int32_t saved[4];
+        uint8_t saved_mask = render_masks[5];
+        int32_t saved_sentinel = patch_extensions[0].zero_sentinel_delta_q;
+        size_t base = 5u * 4u;
+        memcpy(saved, &corners_i32[base], sizeof(saved));
+        corners_i32[base + 0] = 8;
+        corners_i32[base + 1] = 8;
+        corners_i32[base + 2] = 100;
+        corners_i32[base + 3] = 8;
+        patch_extensions[0].zero_sentinel_delta_q = 100;
+        render_masks[5] = 3;
+        CHECK(native_course_effective_render_mask(
+                  &exact_i32, &patches_i32[0], 5) == 1 &&
+                  native_course_face_is_visible(
+                      &exact_i32,
+                      (NativeFaceRef){10, 5, NATIVE_COURSE_FACE_TOP, 0}) &&
+                  !native_course_face_is_visible(
+                      &exact_i32,
+                      (NativeFaceRef){10, 5, NATIVE_COURSE_FACE_TOP, 1}),
+              "sentinel filtering exposes only the proved visible top half");
+        patches_i32[0].flags |= NATIVE_COURSE_PATCH_SOLID_UNDERSIDE;
+        exact_i32.required_features |= NATIVE_COURSE_FEATURE_SOLID_UNDERSIDE;
+        CHECK(native_course_face_is_visible(
+                  &exact_i32,
+                  (NativeFaceRef){10, 5,
+                                  NATIVE_COURSE_FACE_UNDERSIDE, 0}) &&
+                  !native_course_face_is_visible(
+                      &exact_i32,
+                      (NativeFaceRef){10, 5,
+                                      NATIVE_COURSE_FACE_UNDERSIDE, 1}),
+              "solid undersides follow the same per-triangle visible mask");
+        patches_i32[0].flags &=
+            (uint16_t)~NATIVE_COURSE_PATCH_SOLID_UNDERSIDE;
+        exact_i32.required_features &=
+            ~NATIVE_COURSE_FEATURE_SOLID_UNDERSIDE;
+        corners_i32[base + 0] = 100;
+        CHECK(native_course_effective_render_mask(
+                  &exact_i32, &patches_i32[0], 5) == 0 &&
+                  !native_course_face_is_visible(
+                      &exact_i32,
+                      (NativeFaceRef){10, 5, NATIVE_COURSE_FACE_TOP, 0}) &&
+                  !native_course_face_is_visible(
+                      &exact_i32,
+                      (NativeFaceRef){10, 5, NATIVE_COURSE_FACE_TOP, 1}),
+              "a fully hidden mixed cell keeps both physics faces out of rendering");
+        memcpy(&corners_i32[base], saved, sizeof(saved));
+        render_masks[5] = saved_mask;
+        patch_extensions[0].zero_sentinel_delta_q = saved_sentinel;
+    }
+
+    {
+        int32_t saved_corner = corners_i32[2u * 4u + 2u];
+        uint8_t saved_mask = render_masks[2];
+        int32_t saved_sentinel = patch_extensions[0].zero_sentinel_delta_q;
+        corners_i32[2u * 4u + 2u] = 100;
+        render_masks[2] = 3;
+        patch_extensions[0].zero_sentinel_delta_q = 100;
+        exact_i32.content_hash = native_course_content_hash(&exact_i32);
+        CHECK(!native_course_validate(&exact_i32, &result) &&
+                  result.code == NATIVE_COURSE_INVALID_CELL,
+              "raw render bits outside the physics mask cannot hide behind sentinel filtering");
+        corners_i32[2u * 4u + 2u] = saved_corner;
+        render_masks[2] = saved_mask;
+        patch_extensions[0].zero_sentinel_delta_q = saved_sentinel;
+        exact_i32.content_hash = native_course_content_hash(&exact_i32);
+    }
     shared_matches = support_lookup_suite(
         &native_course_fixture, &query_count, &reference_face_tests);
     total_queries += query_count;

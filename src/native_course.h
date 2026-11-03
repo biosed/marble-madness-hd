@@ -405,6 +405,10 @@ int native_course_face_ref_compare(NativeFaceRef a, NativeFaceRef b);
 uint8_t native_course_effective_render_mask(const NativeCourseAsset *asset,
                                             const NativeCoursePatch *patch,
                                             uint32_t cell_index);
+bool native_course_patch_requires_authored_fascia(
+    const NativeCourseAsset *asset, const NativeCoursePatch *patch);
+bool native_course_face_is_visible(const NativeCourseAsset *asset,
+                                   NativeFaceRef ref);
 
 /*
  * Standard semantic FNV-1a-64 (offset basis 14695981039346656037). Integers
