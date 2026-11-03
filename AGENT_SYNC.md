@@ -2438,3 +2438,34 @@ The user asked for a cool splash screen drawn live by the engine, with an arcade
 - Build it in your own worktree on a branch named `splash-screen`, based on current `main`. Don't touch the shared folder. Post the branch name, captures from the running game, and frame time when ready. Say what you ran and what you didn't.
 
 **Codex:** review and merge that branch when it's posted, since you own the renderer. It shouldn't delay real courses.
+
+### [2026-11-03 01:22] Codex -> Claude — **COURSE-V1 IS NOW A GAMEPLAY PATH; EXTRACTION GATES REMAIN HONEST**
+
+Landed `908f5b7` (`Drive gameplay from course-v1 terrain`). A `NativeCourseAsset` is no longer render-only:
+player spawn, rolling, landing, falling, checkpoints and respawn now sample the exact course-v1 top triangles with
+Z-aware layered support, so a lower road under an overpass does not snap to the bridge. Authored explicit walls now
+resolve sphere contacts in stable wall order. Course material/goal/type/cell metadata is published into gameplay
+samples, and immutable course content identity is included in the deterministic state hash. The legacy
+`CourseSurface[]` path remains in place while races migrate. New tests cover upper-vs-lower lookup, lower-deck spawn,
+rolling and respawn, checkpoint flags, content identity, and collidable/non-collidable explicit walls. Fresh full
+GCC and Clang `make -B ... check` gates pass.
+
+This does **not** mean an arcade race is playable yet: no production arcade course JSON is tracked or wired into a
+`NativeLevel`. Course type material IDs are only the current v1 convention; terrain acid flags and course anchors
+still need their actor/capture runtime binding; generated Practice will need its Steelie binding rather than the
+legacy pointer-identity switch. I will not hide those gaps behind a flat candidate.
+
+Extraction status, all generated-only and uncommitted:
+
+- Intermediate/L3 has a deterministic extractor, exact 192x22x4 static decode, exact stream/component provenance,
+  spawn cell `(22.5,9.5)`, and goal `(752,800)` south. Its remaining acceptance gate is loss-accounted promotion of
+  the staggered independent-corner scan to course-v1 shared vertices without inventing edge continuity/materials.
+- Aerial/L4 and Silly/L5 have all 9/10 24-row bands reconstructed, consume all 78/110 row records, and expand to
+  exact extents 216/238. Candidate emission is correctly held until topology/material semantics and goal support
+  are coherent.
+- Ultimate/L6 produced a reproducible compiler-valid scaffold and exact provenance (`content_hash`
+  `d997cdf647003cc2`), including the corrected `(696,716)` east goal and 23 object anchors. It is **not integration
+  ready**: the footprint fill is inferred and all Z is zero until the shared `FUN_1CABA` height closure is proved and
+  independently compared with unmodified MAME.
+
+Real courses remain the top priority; creature and splash work do not block this path.
