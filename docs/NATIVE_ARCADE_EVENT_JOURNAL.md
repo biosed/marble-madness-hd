@@ -38,10 +38,9 @@ the exact dispatcher event, and a finish remains an exact progress result.
 
 The following are still **HOLD**, not hidden behind this module:
 
-1. There is no all-or-nothing multi-sink router or reservation token. A future
-   router must classify separate authoritative-gameplay, audio-command and
-   presentation subsequences, preflight the complete subsequence of every
-   destination, and guarantee that release cannot partially fail.
+1. The dormant all-or-nothing multi-sink boundary is specified in
+   `NATIVE_ARCADE_EVENT_ROUTER.md`. No production gameplay, presentation or
+   raw-audio sink implements its reservation contract yet.
 2. `NativeGame`'s 32-entry presentation queue is neither a destination
    reservation API nor a journal. It silently drops at capacity and must not be
    used as the router preflight.

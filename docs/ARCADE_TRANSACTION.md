@@ -163,9 +163,11 @@ reserved batches are released only after that state and its render snapshot are
 visible. A sink API which can fail after partially enqueueing is not an
 admissible router.
 
-That multi-sink reservation/release API does not exist yet and remains **HOLD**.
-The paragraph above is its acceptance contract, not approval to approximate it
-with the current presentation queue.
+The dormant multi-sink reservation/release boundary is specified in
+`NATIVE_ARCADE_EVENT_ROUTER.md`, but no production gameplay, presentation or
+raw-audio sink implements it. Live routing therefore remains **HOLD**; the
+value router is not approval to approximate a sink with the current
+presentation queue.
 
 `NATIVE_ARCADE_DISPATCH_EVENT_CAPACITY` is 80 for one call,
 `NATIVE_ARCADE_ACTOR_EVENT_CAPACITY` is 32, and `NATIVE_GAME_MAX_EVENTS` is 32.
@@ -219,8 +221,9 @@ either full-setup row or resets the timeline.
    height without an immediately checked fault is forbidden.
 3. The dormant raw-event union and checked chronological 710-entry capacity are
    specified in `NATIVE_ARCADE_EVENT_JOURNAL.md`. It remains outside production.
-   The all-or-nothing multi-sink reservation/router is still missing; the
-   current 32-entry presentation sink is not it.
+   The dormant all-or-nothing router is specified in
+   `NATIVE_ARCADE_EVENT_ROUTER.md`; production reservation sinks are still
+   missing, and the current 32-entry presentation sink is not one.
 4. The landed actor/player presentation owner must receive one coherent
    post-Slinky candidate and be reset or published in the same atomic commit as
    gameplay. Swallowed-player/Slinky-target coherence remains HOLD at that
