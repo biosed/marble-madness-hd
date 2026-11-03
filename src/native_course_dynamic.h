@@ -67,6 +67,7 @@ typedef struct NativeCourseDynamicProgram {
     uint16_t initial_state;
     uint16_t flags;
     uint16_t reserved;
+    /* Inclusive bounds in the arcade's signed camera-stream sector domain. */
     int16_t stream_min;
     int16_t stream_max;
     int16_t trigger_x;
@@ -118,6 +119,7 @@ typedef struct NativeCourseDynamicSidecar {
 typedef struct NativeCourseDynamicInput {
     int16_t player_x[2];
     int16_t player_y[2];
+    /* Signed camera-stream sector; valid bounds are inclusive at both ends. */
     int16_t stream_position;
     bool player_position_valid[2];
     bool stream_position_valid;

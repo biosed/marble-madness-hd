@@ -290,6 +290,93 @@ static void test_beginner(void)
     }
 }
 
+static void check_stream_window_boundaries(
+    const NativeCourseAsset *bound_asset,
+    NativeCourseDynamicSidecar *sidecar, int16_t minimum, int16_t maximum)
+{
+    static const bool expected[] = {false,true,true,false};
+    NativeCourseDynamicRuntime runtime;
+    NativeCourseDynamicInput input={0};
+    int16_t sectors[] = {
+        (int16_t)(minimum-1), minimum, maximum, (int16_t)(maximum+1),
+    };
+
+    finish_sidecar(sidecar,bound_asset);
+    for(size_t i=0;i<COUNT(sectors);++i){
+        native_course_dynamic_power_on(&runtime);
+        input=(NativeCourseDynamicInput){0};
+        input.stream_position_valid=true;
+        input.stream_position=sectors[i];
+        CHECK(native_course_dynamic_setup(&runtime,bound_asset,sidecar,input),
+              "stream-boundary direct setup");
+        CHECK(runtime.owners[0].stream_resident==expected[i] &&
+                  runtime.owners[0].active==expected[i],
+              "direct setup uses inclusive stream bounds");
+    }
+
+    native_course_dynamic_power_on(&runtime);
+    input=(NativeCourseDynamicInput){0};
+    input.stream_position_valid=true;
+    input.stream_position=(int16_t)(minimum-1);
+    CHECK(native_course_dynamic_setup(&runtime,bound_asset,sidecar,input) &&
+              !runtime.owners[0].stream_resident &&
+              !runtime.owners[0].active,
+          "ordinary-boundary setup starts outside");
+    body(&runtime);
+    CHECK(!runtime.owners[0].active,
+          "minimum-minus-one remains streamed out");
+
+    input.stream_position=minimum;
+    native_course_dynamic_set_input(&runtime,input);
+    body(&runtime);
+    CHECK(runtime.owners[0].stream_resident && runtime.owners[0].active &&
+              runtime.owners[0].pending_valid &&
+              runtime.owners[0].pending_state==0,
+          "inclusive minimum streams in and queues initial state");
+    body(&runtime);
+    CHECK(runtime.owners[0].applied_valid &&
+              runtime.owners[0].applied_state==0,
+          "initial state applies on the body after stream-in");
+
+    input.stream_position=maximum;
+    native_course_dynamic_set_input(&runtime,input);
+    body(&runtime);
+    CHECK(runtime.owners[0].stream_resident && runtime.owners[0].active,
+          "inclusive maximum remains resident");
+
+    input.stream_position=(int16_t)(maximum+1);
+    native_course_dynamic_set_input(&runtime,input);
+    body(&runtime);
+    CHECK(!runtime.owners[0].stream_resident && !runtime.owners[0].active &&
+              runtime.owners[0].applied_valid,
+          "maximum-plus-one drains prior patch then streams out");
+    {
+        uint16_t frozen[NATIVE_COURSE_DYNAMIC_WORD_COUNT];
+        memcpy(frozen,runtime.words,sizeof(frozen));
+        body(&runtime);
+        CHECK(memcmp(frozen,runtime.words,sizeof(frozen))==0,
+              "outside stream window preserves frozen words");
+    }
+
+    input.stream_position=maximum;
+    native_course_dynamic_set_input(&runtime,input);
+    body(&runtime);
+    CHECK(runtime.owners[0].stream_resident && runtime.owners[0].active &&
+              runtime.owners[0].pending_valid &&
+              runtime.owners[0].pending_state==0,
+          "inclusive maximum re-entry queues initial state");
+}
+
+static void test_stream_window_boundaries(void)
+{
+    NativeCourseAsset beginner_asset=asset;
+    beginner_asset.course_id=NATIVE_COURSE_ID_BEGINNER;
+    beginner_asset.content_hash=0;
+    beginner_asset.content_hash=native_course_content_hash(&beginner_asset);
+    check_stream_window_boundaries(&asset,&practice_sidecar,0,13);
+    check_stream_window_boundaries(&beginner_asset,&beginner_sidecar,13,40);
+}
+
 WORDS(o0,100); WORDS(o1,200);
 static const NativeCourseDynamicStatePatch overlay_states[] =
     {{o0_span,1},{o1_span,1}};
@@ -597,6 +684,16 @@ static void test_hash_validation_and_legacy_wrappers(void)
     malformed=practice_sidecar; malformed.programs=&bad_program;
     CHECK(!native_course_dynamic_validate_sidecar(&malformed),
           "NULL nested state array is rejected before hashing");
+    bad_program=practice_programs[0];
+    bad_program.stream_min=7; bad_program.stream_max=7;
+    malformed=practice_sidecar; malformed.programs=&bad_program;
+    malformed.identity=native_course_dynamic_sidecar_hash(&malformed);
+    CHECK(native_course_dynamic_validate_sidecar(&malformed),
+          "single-sector inclusive stream window validates");
+    bad_program.stream_min=8;
+    malformed.identity=native_course_dynamic_sidecar_hash(&malformed);
+    CHECK(!native_course_dynamic_validate_sidecar(&malformed),
+          "reversed inclusive stream window is rejected");
     malformed=overlay_sidecar; malformed.bindings=NULL;
     CHECK(!native_course_dynamic_validate_sidecar(&malformed),
           "NULL binding array is rejected before hashing");
@@ -757,7 +854,8 @@ int main(void)
 {
     asset.content_hash=native_course_content_hash(&asset);
     CHECK(asset.content_hash!=0,"asset semantic hash");
-    test_practice(); test_beginner(); test_overlay(); test_geometry_epoch();
+    test_practice(); test_beginner(); test_stream_window_boundaries();
+    test_overlay(); test_geometry_epoch();
     test_hash_validation_and_legacy_wrappers();
     test_ordered_multi_span_publish();
     if(failures){fprintf(stderr,"%d dynamic test(s) failed\n",failures);return 1;}

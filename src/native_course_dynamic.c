@@ -54,7 +54,7 @@ bool native_course_dynamic_validate_sidecar(
             ((program->activation == NATIVE_COURSE_DYNAMIC_STREAMED_OWNER ||
               program->activation ==
                   NATIVE_COURSE_DYNAMIC_SETUP_STREAMED_OWNER) &&
-             program->stream_min >= program->stream_max)) {
+             program->stream_min > program->stream_max)) {
             return false;
         }
         for (j = 0; j < program->state_count; ++j) {
@@ -494,7 +494,7 @@ static bool in_stream_window(const NativeCourseDynamicProgram *program,
 {
     return input.stream_position_valid &&
            input.stream_position >= program->stream_min &&
-           input.stream_position < program->stream_max;
+           input.stream_position <= program->stream_max;
 }
 
 static void execute_object_body(NativeCourseDynamicRuntime *runtime)
