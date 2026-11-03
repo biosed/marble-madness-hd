@@ -1,0 +1,55 @@
+{
+  "format": "arcade-practice-beginner-legacy-rejection-audit-v1",
+  "levels": [
+    {
+      "candidate_cells": 1840,
+      "candidate_default_sha256": "63ea7705d1f9ac7f4d3e93424bc998de578a5727a1dd32c1f7fcb4f59e9ec759",
+      "candidate_sha256": "09fe924fa99a806471379a4261863f41437d880b82d56b5664128670ba2dfdaa",
+      "dynamic_affected_cell_extent": [
+        15,
+        15,
+        18,
+        19
+      ],
+      "dynamic_affected_cells": 20,
+      "dynamic_default_zero_omissions": 0,
+      "dynamic_start_players": [
+        "player_1",
+        "player_2"
+      ],
+      "dynamic_vertex_references": 12,
+      "exact_shared_cells": 1773,
+      "exterior_mixed_zero_cells": 67,
+      "exterior_total_cells": 67,
+      "level": 0,
+      "name": "practice",
+      "rejection": "bakes_runtime_words_and_does_not_match_full_physical_domain",
+      "shared_cells": 1773,
+      "static_all_zero_omissions": 1667
+    },
+    {
+      "candidate_cells": 2457,
+      "candidate_default_sha256": "a10071f3ab3125b99aad072e25e038b4486f54cb8f655de07f3e667e3d867c92",
+      "candidate_sha256": "6f9215a483b4b9ed11cb35d3169b4ddd09b73a40a2f1a986397923d1146c9da6",
+      "dynamic_affected_cell_extent": [
+        60,
+        55,
+        65,
+        59
+      ],
+      "dynamic_affected_cells": 30,
+      "dynamic_default_zero_omissions": 4,
+      "dynamic_start_players": [],
+      "dynamic_vertex_references": 20,
+      "exact_shared_cells": 2416,
+      "exterior_mixed_zero_cells": 41,
+      "exterior_total_cells": 41,
+      "level": 1,
+      "name": "beginner",
+      "rejection": "bakes_runtime_words_and_does_not_match_full_physical_domain",
+      "shared_cells": 2416,
+      "static_all_zero_omissions": 2224
+    }
+  ],
+  "scope": "compact reviewed counts and source hashes only; no ROM, dump, log, or candidate geometry"
+}

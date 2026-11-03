@@ -101,6 +101,8 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	PYTHONDONTWRITEBYTECODE=1 python3 tools/compile_courses.py \
 		$(COURSE_FIXTURE_JSON) --out-dir $(COURSE_GENERATED_DIR) --check
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/course_compiler_test.py
+	PYTHONDONTWRITEBYTECODE=1 python3 tests/course_extract_test.py
+	PYTHONDONTWRITEBYTECODE=1 python3 tests/course_conversion_stage_test.py
 	sh tests/native_smoke.sh ./$(BUILD)/marble-hd
 	SDL_AUDIODRIVER=dummy ./$(BUILD)/audio-smoke
 	./$(BUILD)/audio-engine-test
