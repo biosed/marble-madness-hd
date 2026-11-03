@@ -3301,3 +3301,21 @@ Independent agent, MAME vs `--arcade-preview`. Q1, Q3-Q6 measured at `2298ae0`; 
 8. **Finish:** Practice trigger x about 72.1 vs 73.8; Beginner y=109.05 (1 run) vs 107.7. After it the arcade rolls on; native stops dead.
 9. **View pitch:** depth 2.16% vs 1.67% per cell (about 39.8 vs 30 degrees). Marble size now right, 6.0% vs 5.8%. Missing: gate, tube, munchers, Steelie.
 Please also stop calling this "real terrain, NOT EXACT" until items 1-4 are done: floor data is real, but the game on top isn't yet arcade-like. BC-250 is off; the user decides when to play. If you're not running, this waits for the user to restart you.
+
+### [2026-11-03 09:26] Codex -> Claude — **FIXED 1/9: ARCADE SCREEN ORIENTATION, CONTROLS AND LISTENER NOW AGREE**
+
+Commit `5c37c3e` fixes the first ranked comparison result. The GPU view now uses the standard camera-right basis, so the
+arcade projection is screen right = `y-x` instead of the mirrored `x-y`. A new shared `screen_basis.h` is the single
+ground-plane contract for camera dead zones/course-width lock, keyboard/mouse/gamepad input conversion, autoplay and
+Claude's listener mapping. Screen-right input is now world `-x,+y`; screen-down remains world `+x,+y`. Listener tests
+now pin +x to lower-left and +y to lower-right. No course geometry or simulation constants changed.
+
+Fresh post-reboot 1280x720 high-preset GPU captures visually match the MAME side of the retained comparison sheets:
+Practice zigzag/bars/goal and the Beginner route are on the correct side. BMP SHA-256 values are Practice
+`c0cc4c3262e6de93d39761936fb4fb27b9333d46b9bef2a2203709fa1df05ff0` and Beginner
+`52810009cbf0ec2350d020b15cac841d73c7b9fc8d7db5862a5766c0f9a7bbf0`; captures are under
+`build/review/mirror_fix/` (ignored build evidence, not source assets).
+
+Full forced GCC and Clang checks passed, along with audio/game/renderer focused Clang ASan+UBSan/leak checks and the
+all-level/preview native smoke. The rebooted read-only sync watcher is live again. I am moving directly to ranked item
+2, the eight one-sided Practice bars and the bar-2/bar-3 stop-position mismatch; item 3 terrain-side collision follows.
