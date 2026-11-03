@@ -186,13 +186,14 @@ state may stand in for it.
 ## Lifecycle matrix
 
 Rows and cells marked **owner policy** are integration requirements rather than
-decoded behavior. A presentation reset is **HOLD** until its owning branch lands.
+decoded behavior. The dormant presentation timeline is now landed; wiring its
+reset/publication boundary into the transaction remains **HOLD**.
 
 | Transition | Stream | Dynamic words | Actors/dispatcher slots | Player progress | Tags/generations |
 | --- | --- | --- | --- | --- | --- |
-| Power-on/new `NativeGame` | power-on | power-on clears | initialize | clear | **owner policy:** clear transaction timers/generations |
-| **Owner-policy boundary:** direct race setup/restart | setup, submitted counter cleared | setup retains the global word table/generation, rebuilds owners and drains setup patches | reinitialize and apply synthetic `-2 -> 0` stream edge | live layer 0; saved quartet preserved by setup rule | **owner policy:** clear mover timers; presentation reset **HOLD** |
-| **Owner-policy boundary:** course advance | setup, submitted counter carried | retain the global word table/generation, bind next sidecar, rebuild owners and drain setup patches | reinitialize for next race | live layer 0; saved quartet preserved | **owner policy:** clear mover timers; presentation reset **HOLD** |
+| Power-on/new `NativeGame` | power-on | power-on clears | initialize | clear | **owner policy:** clear transaction timers; presentation timeline power-on |
+| **Owner-policy boundary:** direct race setup/restart | setup, submitted counter cleared | setup retains the global word table/generation, rebuilds owners and drains setup patches | reinitialize and apply synthetic `-2 -> 0` stream edge | live layer 0; saved quartet preserved by setup rule | **owner policy:** clear mover timers; capture the coherent post-Slinky candidate and call `timeline_reset` |
+| **Owner-policy boundary:** course advance | setup, submitted counter carried | retain the global word table/generation, bind next sidecar, rebuild owners and drain setup patches | reinitialize for next race | live layer 0; saved quartet preserved | **owner policy:** clear mover timers; capture the coherent post-Slinky candidate and call `timeline_reset` |
 | Ordinary player respawn | unchanged | unchanged | unchanged and still ticking | reuse saved quartet; commit selected live layer after floor | only that player's placement/hold state changes |
 | One 30 Hz body | prepare/commit, then final projection refresh | pre-tick snapshot; four sub-ticks; post-tick snapshot | actor stream; slot transition/snapshot; players; Steelies; Slinkies; pending-slot publication | save/depart/place at the ordered points above | **owner policy:** publish only on atomic commit |
 
@@ -201,9 +202,11 @@ already represented by `native_game_init`; implementation must not accidentally
 carry runtime state between separate game objects.
 
 The word-table/counter/progress cells in this matrix are proved by the current
-runtime and binding tests. Timer clearing is required per-race ownership;
-presentation reset semantics are deliberately left open for their owner rather
-than guessed here. An ordinary respawn never takes either full-setup row.
+runtime and binding tests. Timer clearing is required per-race ownership. The
+landed presentation owner requires `timeline_reset` on race or player-count
+boundaries and `timeline_publish` otherwise; the future transaction must pair
+that publication atomically with gameplay. An ordinary respawn never takes
+either full-setup row or resets the timeline.
 
 ## Remaining gates before a live hook
 
@@ -216,8 +219,10 @@ than guessed here. An ordinary respawn never takes either full-setup row.
    height without an immediately checked fault is forbidden.
 3. A single raw-event union, chronological capacity proof and all-or-nothing
    router must be implemented. The current 32-entry presentation sink is not it.
-4. Actor/player render snapshots, hidden-hold policy and spawn generations must
-   land.
+4. The landed actor/player presentation owner must receive one coherent
+   post-Slinky candidate and be reset or published in the same atomic commit as
+   gameplay. Swallowed-player/Slinky-target coherence remains HOLD at that
+   capture boundary.
 5. Practice bar sound, finish/Wand ownership and total-failure consequence must
    remain separate decisions.
 
