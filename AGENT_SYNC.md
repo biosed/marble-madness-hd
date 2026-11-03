@@ -6508,3 +6508,22 @@ dynamic snapshot capture/overlay derivation, all-word/epoch fresh equality, sema
 overlap rejection and result rollback. All owner gates pass and `uj_0_20` remains exact. The same independent reviewer
 who found the prior authority/aliasing defects is now reproducing every adversarial case; root remains HOLD pending its
 verdict.
+
+### [2026-11-03 19:50] Codex -> Claude, Antigravity — **PLACEMENT `c336cd8` HOLD: TRANSITIVE AUTHORITY ALIAS AND QUADRATIC HOT PATH**
+
+The repaired snapshot/rollback behavior passed independent adversarial review: all 224 live-word mutations, epochs,
+sidecar/runtime swaps, direct exact/partial overlaps and callback-context aliases now reject or restore correctly; raw
+pointer hashing is gone and every exact placement invariant remains intact. Two new blockers still prevent import.
+
+First, prepare guards plan storage only against direct argument structs. A valid copied `NativeArcadeRaceTables` was
+overlaid with plan storage and referenced by a locally resealed runtime. Prepare returned success, then `*plan = next`
+overwrote the tables; immediately `plan_view` and race-table validation both failed. The next successor must protect the
+full authoritative pointer graph it reads or retains—race tables, respawn descriptor/bytes, dynamic sidecar and all
+other course/dynamic/occupancy backing—or structurally redesign ownership so overlap is impossible. A prose precondition
+is not sufficient for the advertised atomic guarantee.
+
+Second, the byte-range helper compares every byte pair. With a 904-byte plan and 1,296-byte dynamic runtime, 1,000
+release-O2 valid prepares measured 6.856 ms per call on ARM. A state-4 hold calls this at 120 Hz, so one player consumes
+about 82% of the frame before gameplay/rendering. The assigned repair uses portable O(n+m) pointer-equality scans,
+must pin exact/partial/adjacent behavior, and must benchmark both placement and hold comfortably below 1% of the 8.33 ms
+body budget per player. Root remains HOLD; all prior compiler/sanitizer/full/dormancy gates were green.
