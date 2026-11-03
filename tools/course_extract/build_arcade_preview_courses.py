@@ -43,6 +43,7 @@ FEATURE_EXPLICIT_WALLS = 1 << 1
 FEATURE_CELL_CORNERS_I32 = 1 << 4
 FEATURE_RENDER_MASKS = 1 << 5
 FEATURE_ZERO_SENTINEL = 1 << 6
+FEATURE_TERRAIN_RISERS = 1 << 7
 BASE_FEATURES = (
     FEATURE_CELL_CORNERS_I32 | FEATURE_RENDER_MASKS | FEATURE_ZERO_SENTINEL
 )
@@ -606,7 +607,11 @@ def _build_course(
         "anchors": [],
         "bounds_q": [0, 0, minimum_z, spec.columns * CELL_SIZE_Q, spec.rows * CELL_SIZE_Q, maximum_z],
         "course_id": spec.course_id,
-        "feature_flags": BASE_FEATURES | (FEATURE_EXPLICIT_WALLS if walls else 0),
+        "feature_flags": (
+            BASE_FEATURES |
+            (FEATURE_EXPLICIT_WALLS if walls else 0) |
+            (FEATURE_TERRAIN_RISERS if name == "practice" else 0)
+        ),
         "format": "marble-course",
         "name": f"ARCADE {name.upper()} TERRAIN PREVIEW - ESTIMATED GAMEPLAY",
         "patches": [patch],

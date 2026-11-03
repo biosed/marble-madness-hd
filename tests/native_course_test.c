@@ -1301,6 +1301,93 @@ static void test_course_barrier_collision(void)
     }
 }
 
+static void test_terrain_riser_collision(void)
+{
+    NativeCourseType types[2] = {
+        {0, 0, 0, 0, 0},
+        {1, 0, 0, 0,
+         NATIVE_COURSE_TYPE_RENDER_TOP |
+         NATIVE_COURSE_TYPE_TOP_COLLISION},
+    };
+    NativeCoursePatch patch = {
+        .id = 88, .columns = 2, .rows = 1, .cell_size_q = 64,
+        .flags = NATIVE_COURSE_PATCH_CELL_CORNERS,
+        .height_count = 6, .corner_height_count = 8, .cell_count = 2,
+    };
+    int16_t heights[6] = {0};
+    int16_t corners[8] = {80, 80, 80, 80, 0, 0, 0, 0};
+    NativeCourseCell cells[2] = {
+        {.region_id = 1, .type_id = 1, .triangle_mask = 3},
+        {.region_id = 1, .type_id = 1, .triangle_mask = 3},
+    };
+    NativeCourseAsset asset = {
+        .required_features = NATIVE_COURSE_FEATURE_CELL_CORNERS |
+                             NATIVE_COURSE_FEATURE_TERRAIN_RISERS,
+        .types = types, .type_count = 2,
+        .patches = &patch, .patch_count = 1,
+        .height_deltas_q = heights, .height_delta_count = 6,
+        .cell_corner_deltas_q = corners, .cell_corner_delta_count = 8,
+        .cells = cells, .cell_count = 2,
+    };
+    NativeCourseFace face;
+    NativeCourseVec3 normal;
+
+    puts("arcade terrain riser barriers");
+    CHECK(native_course_terrain_riser_face(&asset, 88, 0, 2, &face) &&
+              native_course_face_from_ref(&asset, face.ref, &face),
+          "a ten-raw-height step has a stable derived east-side face");
+    normal = face_normal(&face);
+    CHECK(normal.x > 0.999f && fabsf(normal.y) < 0.0001f &&
+              fabsf(normal.z) < 0.0001f,
+          "the high cell's riser normal points outward toward low terrain");
+    {
+        NativeCourseVec3 position = {0.35f, 0.125f, 0.155f};
+        NativeCourseVec3 velocity = {-1.0f, 0.0f, 0.0f};
+        CHECK(native_course_resolve_sphere_barriers(
+                  &asset, &position, &velocity, 0.155f) &&
+                  position.x > 0.4049f && fabsf(velocity.x) < 0.0001f,
+              "a low-side marble stops outside a ten-raw-height step");
+    }
+    {
+        NativeCourseVec3 position = {0.20f, 0.125f, 0.15f};
+        NativeCourseVec3 velocity = {1.0f, 0.0f, 0.0f};
+        NativeCourseVec3 original_position = position;
+        NativeCourseVec3 original_velocity = velocity;
+        CHECK(!native_course_resolve_sphere_barriers(
+                  &asset, &position, &velocity, 0.10f) &&
+                  memcmp(&position, &original_position, sizeof(position)) == 0 &&
+                  memcmp(&velocity, &original_velocity, sizeof(velocity)) == 0,
+              "the same riser is one-sided so a marble may roll down it");
+    }
+    for (int i = 0; i < 4; ++i) corners[i] = 56;
+    {
+        NativeCourseVec3 position = {0.35f, 0.125f, 0.155f};
+        NativeCourseVec3 velocity = {-1.0f, 0.0f, 0.0f};
+        CHECK(native_course_terrain_riser_face(&asset, 88, 0, 2, &face) &&
+                  native_course_resolve_sphere_barriers(
+                      &asset, &position, &velocity, 0.155f),
+              "a seven-raw-height rim remains a collidable riser");
+    }
+    for (int i = 0; i < 4; ++i) corners[i] = 24;
+    {
+        NativeCourseVec3 position = {0.35f, 0.125f, 0.155f};
+        NativeCourseVec3 velocity = {-1.0f, 0.0f, 0.0f};
+        NativeCourseVec3 original_position = position;
+        NativeCourseVec3 original_velocity = velocity;
+        CHECK(!native_course_terrain_riser_face(&asset, 88, 0, 2, &face) &&
+                  !native_course_resolve_sphere_barriers(
+                      &asset, &position, &velocity, 0.155f) &&
+                  memcmp(&position, &original_position, sizeof(position)) == 0 &&
+                  memcmp(&velocity, &original_velocity, sizeof(velocity)) == 0,
+              "a three-raw-height seam stays below the preview riser threshold");
+    }
+    for (int i = 0; i < 4; ++i) corners[i] = 80;
+    cells[1].type_id = 0;
+    cells[1].triangle_mask = 0;
+    CHECK(!native_course_terrain_riser_face(&asset, 88, 0, 2, &face),
+          "a deck-to-void edge remains a real fall rather than an invisible wall");
+}
+
 static void test_malformed_data(void)
 {
     NativeCourseAsset malformed;
@@ -1368,6 +1455,7 @@ int main(void)
     test_explicit_wall_collision();
     test_wall_broadphase_equivalence();
     test_course_barrier_collision();
+    test_terrain_riser_collision();
     test_malformed_data();
     if (failures != 0) {
         printf("native course tests failed: %u\n", failures);

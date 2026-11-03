@@ -105,7 +105,7 @@ NativeFaceRef native_course_invalid_face_ref(void)
 bool native_course_face_ref_valid(NativeFaceRef ref)
 {
     bool ordinary;
-    bool wall_column;
+    bool derived_side;
     if (ref.patch_id == NATIVE_COURSE_INVALID_ID ||
         ref.cell_index == NATIVE_COURSE_INVALID_ID) {
         return false;
@@ -114,9 +114,10 @@ bool native_course_face_ref_valid(NativeFaceRef ref)
                (ref.face_kind == NATIVE_COURSE_FACE_TOP ||
                 ref.face_kind == NATIVE_COURSE_FACE_UNDERSIDE ||
                 ref.face_kind == NATIVE_COURSE_FACE_EXPLICIT_WALL);
-    wall_column = ref.face_kind == NATIVE_COURSE_FACE_WALL_COLUMN &&
-                  ref.subindex < 8;
-    return ordinary || wall_column;
+    derived_side = (ref.face_kind == NATIVE_COURSE_FACE_WALL_COLUMN ||
+                    ref.face_kind == NATIVE_COURSE_FACE_TERRAIN_RISER) &&
+                   ref.subindex < 8;
+    return ordinary || derived_side;
 }
 
 int native_course_face_ref_compare(NativeFaceRef a, NativeFaceRef b)
@@ -624,6 +625,28 @@ static bool cell_has_collision_cardinal_edge(const NativeCourseAsset *asset,
     return (mask & 2u) != 0;
 }
 
+static bool cell_has_visible_cardinal_edge(
+    const NativeCourseAsset *asset, const NativeCoursePatch *patch,
+    uint32_t cell_index, const NativeCourseCell *cell,
+    const NativeCourseCornerOverlay *overlay, int side)
+{
+    uint8_t mask;
+    if (asset == NULL || patch == NULL || cell == NULL ||
+        side < 0 || side > 3) {
+        return false;
+    }
+    mask = native_course_effective_render_mask_with_overlay(
+        asset, patch, cell_index, overlay);
+    if (mask == 0) return false;
+    if (mask == 3u) return true;
+    if (cell->diagonal == 0) {
+        if (side == 0 || side == 1) return (mask & 1u) != 0;
+        return (mask & 2u) != 0;
+    }
+    if (side == 0 || side == 3) return (mask & 1u) != 0;
+    return (mask & 2u) != 0;
+}
+
 static bool cell_corners_q_with_overlay(
     const NativeCourseAsset *asset, const NativeCoursePatch *patch,
     uint32_t cell_index, const NativeCourseCornerOverlay *overlay,
@@ -793,6 +816,145 @@ static bool wall_column_face(const NativeCourseAsset *asset,
         asset, patch, cell_index, subindex, NULL, face);
 }
 
+static bool cell_is_collision_terrain(const NativeCourseAsset *asset,
+                                      const NativeCoursePatch *patch,
+                                      uint32_t cell_index)
+{
+    const NativeCourseCell *cell;
+    const NativeCourseType *type;
+    if (asset == NULL ||
+        (asset->required_features &
+         NATIVE_COURSE_FEATURE_TERRAIN_RISERS) == 0 ||
+        !patch_cell(asset, patch, cell_index, &cell) ||
+        cell->type_id == 0 || cell->triangle_mask == 0) {
+        return false;
+    }
+    type = find_type(asset, cell->type_id);
+    return type != NULL &&
+           (type->flags & NATIVE_COURSE_TYPE_TOP_COLLISION) != 0 &&
+           (type->flags & NATIVE_COURSE_TYPE_WALL_COLUMN) == 0;
+}
+
+static bool terrain_riser_face_with_overlay_internal(
+    const NativeCourseAsset *asset, const NativeCoursePatch *patch,
+    uint32_t cell_index, uint16_t subindex,
+    const NativeCourseCornerOverlay *overlay, NativeCourseFace *face)
+{
+    static const int dc[4] = {0, 1, 0, -1};
+    static const int dr[4] = {-1, 0, 1, 0};
+    static const int opposite[4] = {2, 3, 0, 1};
+    static const int corner_a[4] = {0, 1, 3, 2};
+    static const int corner_b[4] = {1, 3, 2, 0};
+    static const int neighbor_a[4] = {2, 0, 1, 3};
+    static const int neighbor_b[4] = {3, 2, 0, 1};
+    NativeCoursePointQ base[4];
+    NativeCoursePointQ top[4];
+    NativeCoursePointQ neighbor_base[4];
+    NativeCoursePointQ neighbor_top[4];
+    NativeCoursePointQ top_a;
+    NativeCoursePointQ top_b;
+    NativeCoursePointQ bottom_a;
+    NativeCoursePointQ bottom_b;
+    const NativeCourseCell *cell;
+    const NativeCourseCell *neighbor_cell;
+    uint32_t column;
+    uint32_t row;
+    uint32_t neighbor_index;
+    int side;
+    int triangle;
+    int ncolumn;
+    int nrow;
+
+    if (asset == NULL || patch == NULL || face == NULL || subindex >= 8 ||
+        !cell_is_collision_terrain(asset, patch, cell_index) ||
+        !cell_corners_q_with_overlay(asset, patch, cell_index, overlay,
+                                     base, top, &cell, NULL)) {
+        return false;
+    }
+    side = subindex / 2;
+    triangle = subindex & 1;
+    if (!cell_has_collision_cardinal_edge(asset, cell, side) ||
+        !cell_has_visible_cardinal_edge(asset, patch, cell_index, cell,
+                                        overlay, side)) {
+        return false;
+    }
+    column = cell_index % patch->columns;
+    row = cell_index / patch->columns;
+    if (row >= patch->rows) return false;
+    ncolumn = (int)column + dc[side];
+    nrow = (int)row + dr[side];
+    if (ncolumn < 0 || ncolumn >= (int)patch->columns ||
+        nrow < 0 || nrow >= (int)patch->rows) {
+        return false;
+    }
+    neighbor_index =
+        (uint32_t)nrow * patch->columns + (uint32_t)ncolumn;
+    if (!cell_is_collision_terrain(asset, patch, neighbor_index) ||
+        !cell_corners_q_with_overlay(asset, patch, neighbor_index, overlay,
+                                     neighbor_base, neighbor_top,
+                                     &neighbor_cell, NULL) ||
+        !cell_has_collision_cardinal_edge(asset, neighbor_cell,
+                                          opposite[side]) ||
+        !cell_has_visible_cardinal_edge(asset, patch, neighbor_index,
+                                        neighbor_cell, overlay,
+                                        opposite[side])) {
+        return false;
+    }
+
+    top_a = top[corner_a[side]];
+    top_b = top[corner_b[side]];
+    bottom_a = top_a;
+    bottom_b = top_b;
+    bottom_a.z = neighbor_top[neighbor_a[side]].z;
+    bottom_b.z = neighbor_top[neighbor_b[side]].z;
+    if ((int64_t)top_a.z - bottom_a.z <
+            NATIVE_COURSE_ARCADE_RISER_MIN_Q ||
+        (int64_t)top_b.z - bottom_b.z <
+            NATIVE_COURSE_ARCADE_RISER_MIN_Q) {
+        return false;
+    }
+
+    memset(face, 0, sizeof(*face));
+    face->ref = (NativeFaceRef){patch->id, cell_index,
+                                NATIVE_COURSE_FACE_TERRAIN_RISER,
+                                subindex};
+    if (triangle == 0) {
+        face->vertices_q[0] = top_a;
+        face->vertices_q[1] = bottom_a;
+        face->vertices_q[2] = bottom_b;
+    } else {
+        face->vertices_q[0] = top_a;
+        face->vertices_q[1] = bottom_b;
+        face->vertices_q[2] = top_b;
+    }
+    face->region_id = cell->region_id;
+    face->type_id = cell->type_id;
+    face->cell_flags = cell->flags;
+    face->flags = NATIVE_COURSE_FACE_COLLIDABLE;
+    return true;
+}
+
+bool native_course_terrain_riser_face_with_overlay(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    uint32_t patch_id, uint32_t cell_index, uint16_t subindex,
+    NativeCourseFace *face)
+{
+    const NativeCoursePatch *patch = find_patch(asset, patch_id, NULL);
+    return patch != NULL && terrain_riser_face_with_overlay_internal(
+                                asset, patch, cell_index, subindex, overlay,
+                                face);
+}
+
+bool native_course_terrain_riser_face(const NativeCourseAsset *asset,
+                                      uint32_t patch_id,
+                                      uint32_t cell_index,
+                                      uint16_t subindex,
+                                      NativeCourseFace *face)
+{
+    return native_course_terrain_riser_face_with_overlay(
+        asset, NULL, patch_id, cell_index, subindex, face);
+}
+
 bool native_course_wall_column_face(const NativeCourseAsset *asset,
                                     uint32_t patch_id,
                                     uint32_t cell_index,
@@ -895,6 +1057,10 @@ bool native_course_face_from_ref_with_overlay(
     }
     if (ref.face_kind == NATIVE_COURSE_FACE_WALL_COLUMN) {
         return wall_column_face_with_overlay_internal(
+            asset, patch, ref.cell_index, ref.subindex, overlay, face);
+    }
+    if (ref.face_kind == NATIVE_COURSE_FACE_TERRAIN_RISER) {
+        return terrain_riser_face_with_overlay_internal(
             asset, patch, ref.cell_index, ref.subindex, overlay, face);
     }
     return false;
@@ -1560,21 +1726,30 @@ static bool resolve_grid_barrier_kind(const NativeCourseAsset *asset,
             for (int column = first_column; column <= last_column; ++column) {
                 uint32_t cell_index =
                     (uint32_t)row * patch->columns + (uint32_t)column;
-                if (face_kind == NATIVE_COURSE_FACE_WALL_COLUMN &&
-                    !cell_is_collision_wall_column(asset, patch,
-                                                   cell_index)) {
+                if ((face_kind == NATIVE_COURSE_FACE_WALL_COLUMN &&
+                     !cell_is_collision_wall_column(asset, patch,
+                                                    cell_index)) ||
+                    (face_kind == NATIVE_COURSE_FACE_TERRAIN_RISER &&
+                     !cell_is_collision_terrain(asset, patch, cell_index))) {
                     continue;
                 }
                 for (uint16_t subindex = 0; subindex < face_count;
                      ++subindex) {
                     NativeCourseFace face;
-                    bool exists = face_kind == NATIVE_COURSE_FACE_UNDERSIDE
-                                      ? underside_face_with_overlay(
-                                            asset, patch, cell_index,
-                                            subindex, overlay, &face)
-                                      : wall_column_face_with_overlay_internal(
-                                            asset, patch, cell_index,
-                                            subindex, overlay, &face);
+                    bool exists;
+                    if (face_kind == NATIVE_COURSE_FACE_UNDERSIDE) {
+                        exists = underside_face_with_overlay(
+                            asset, patch, cell_index, subindex, overlay,
+                            &face);
+                    } else if (face_kind == NATIVE_COURSE_FACE_WALL_COLUMN) {
+                        exists = wall_column_face_with_overlay_internal(
+                            asset, patch, cell_index, subindex, overlay,
+                            &face);
+                    } else {
+                        exists = terrain_riser_face_with_overlay_internal(
+                            asset, patch, cell_index, subindex, overlay,
+                            &face);
+                    }
                     if (exists && resolve_sphere_face(&face, position,
                                                       velocity, radius)) {
                         collided = true;
@@ -1610,6 +1785,11 @@ bool native_course_resolve_sphere_barriers_with_overlay(
         }
         if (resolve_grid_barrier_kind(asset, overlay, position, velocity, radius,
                                       NATIVE_COURSE_FACE_WALL_COLUMN)) {
+            collided = true;
+        }
+        if (resolve_grid_barrier_kind(asset, overlay, position, velocity,
+                                      radius,
+                                      NATIVE_COURSE_FACE_TERRAIN_RISER)) {
             collided = true;
         }
     }
@@ -2047,7 +2227,8 @@ bool native_course_validate(const NativeCourseAsset *asset,
           (asset->required_features &
            (NATIVE_COURSE_FEATURE_CELL_CORNERS_I32 |
             NATIVE_COURSE_FEATURE_RENDER_MASKS |
-            NATIVE_COURSE_FEATURE_ZERO_SENTINEL)) != 0)) ||
+            NATIVE_COURSE_FEATURE_ZERO_SENTINEL |
+            NATIVE_COURSE_FEATURE_TERRAIN_RISERS)) != 0)) ||
         (asset->version_minor == NATIVE_COURSE_VERSION_MINOR_EXTENDED &&
          asset->extension == NULL)) {
         validation_result(result, NATIVE_COURSE_INVALID_FEATURES, 0,

@@ -36,11 +36,12 @@ FEATURE_CELL_CORNERS = 1 << 3
 FEATURE_CELL_CORNERS_I32 = 1 << 4
 FEATURE_RENDER_MASKS = 1 << 5
 FEATURE_ZERO_SENTINEL = 1 << 6
+FEATURE_TERRAIN_RISERS = 1 << 7
 KNOWN_FEATURES = (
     FEATURE_LAYERED_PATCHES | FEATURE_EXPLICIT_WALLS |
     FEATURE_SOLID_UNDERSIDE | FEATURE_CELL_CORNERS |
     FEATURE_CELL_CORNERS_I32 | FEATURE_RENDER_MASKS |
-    FEATURE_ZERO_SENTINEL
+    FEATURE_ZERO_SENTINEL | FEATURE_TERRAIN_RISERS
 )
 
 TYPE_RENDER_TOP = 1 << 0
@@ -1165,11 +1166,12 @@ def parse_course(source: dict[str, Any]) -> Course:
         required |= FEATURE_CELL_CORNERS_I32 | FEATURE_ZERO_SENTINEL
     if any(patch.render_triangle_rows is not None for patch in patches):
         required |= FEATURE_RENDER_MASKS
+    required |= feature_flags & FEATURE_TERRAIN_RISERS
     if feature_flags != required:
         fail("$.feature_flags", f"must be the exact required feature mask {required}")
     if (schema_minor == SCHEMA_MINOR) != (
         (required & (FEATURE_CELL_CORNERS_I32 | FEATURE_RENDER_MASKS |
-                     FEATURE_ZERO_SENTINEL)) == 0
+                     FEATURE_ZERO_SENTINEL | FEATURE_TERRAIN_RISERS)) == 0
     ):
         fail("$.schema_minor", "v1.1 is required exactly when extended features are used")
     name = expect_ascii(root["name"], "$.name")

@@ -85,6 +85,47 @@ static void verify_practice_bar_collisions(void)
     }
 }
 
+static void verify_practice_terrain_risers(void)
+{
+    const NativeCourseAsset *practice =
+        native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_PRACTICE)->course;
+    const NativeCourseAsset *beginner =
+        native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_BEGINNER)->course;
+    size_t riser_count = 0;
+
+    assert((practice->required_features &
+            NATIVE_COURSE_FEATURE_TERRAIN_RISERS) != 0);
+    assert((beginner->required_features &
+            NATIVE_COURSE_FEATURE_TERRAIN_RISERS) == 0);
+    for (size_t patch_index = 0; patch_index < practice->patch_count;
+         ++patch_index) {
+        const NativeCoursePatch *patch = &practice->patches[patch_index];
+        const NativeCoursePatchExtension *patch_extension;
+        int64_t sentinel_z;
+        assert(practice->extension != NULL);
+        assert(patch_index < practice->extension->patch_extension_count);
+        patch_extension =
+            &practice->extension->patch_extensions[patch_index];
+        sentinel_z = (int64_t)patch->origin_z_q +
+                     patch_extension->zero_sentinel_delta_q;
+        for (uint32_t cell_index = 0; cell_index < patch->cell_count;
+             ++cell_index) {
+            for (uint16_t subindex = 0; subindex < 8; ++subindex) {
+                NativeCourseFace face;
+                if (!native_course_terrain_riser_face(
+                        practice, patch->id, cell_index, subindex, &face)) {
+                    continue;
+                }
+                ++riser_count;
+                for (size_t vertex = 0; vertex < 3; ++vertex) {
+                    assert(face.vertices_q[vertex].z != sentinel_z);
+                }
+            }
+        }
+    }
+    assert(riser_count == 74);
+}
+
 static void verify_level(size_t index, const char *slug)
 {
     const NativeLevel *level = native_arcade_preview_level(index);
@@ -121,6 +162,7 @@ int main(void)
     verify_level(NATIVE_ARCADE_PREVIEW_PRACTICE, "practice");
     verify_level(NATIVE_ARCADE_PREVIEW_BEGINNER, "beginner");
     verify_practice_bar_collisions();
+    verify_practice_terrain_risers();
     assert(native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_COUNT) == NULL);
     assert(native_arcade_preview_slug(NATIVE_ARCADE_PREVIEW_COUNT) == NULL);
     assert(native_arcade_preview_known_gaps(NATIVE_ARCADE_PREVIEW_COUNT) == NULL);

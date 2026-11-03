@@ -21,18 +21,18 @@ BUILDER_PATH = (
 )
 COMPILER_PATH = ROOT / "tools" / "compile_courses.py"
 EXPECTED_JSON_SHA256 = {
-    "practice": "ac97cbd320f490f74c00f6e81bc8878890c117fb4a3bcb72250ec7eca60a288d",
+    "practice": "6190112f77a1af8313f63ca2147b61b5c9cca06c88c2b1be6bc03ea84e9b6cdb",
     "beginner": "f521efda007f57eb349affd74bdd610b57bab1f72e844cf130b62f2f5a0e110f",
     "manifest": "685aa6a24ed533ae63d2973333ec8f53bff64d472b9bd6b815fc49b509108f25",
 }
 EXPECTED_GENERATED_SHA256 = {
-    "native_course_arcade_preview_practice.c": "cce451fc0fcab1efcfa9c89ef5a7ab91701d39896b2c31b5efdc81895935f1ce",
+    "native_course_arcade_preview_practice.c": "bbed5c089351600739bad7ef3a6c64b0e5bcf435dc84f1ae6d1db2e65a37e209",
     "native_course_arcade_preview_practice.h": "582c75bef5460334ce3469a06cf48f034a634f4451f0b5a0312ed6c2c5d48dc6",
     "native_course_arcade_preview_beginner.c": "1c5b8b0f99a255329ddee2dd70d28e562a1ee82769082f71a42c2e286e940785",
     "native_course_arcade_preview_beginner.h": "aaf3d6f948163281a441eb40de4309d05a345777dd65f0cd9e6974df6e13938e",
 }
 EXPECTED_CONTENT_HASHES = {
-    "practice": 0xE515DDC51AAFB77A,
+    "practice": 0x06D9B446C0F35EFA,
     "beginner": 0xBE4670B69372897B,
 }
 
@@ -221,6 +221,12 @@ class ArcadePreviewCourseTests(unittest.TestCase):
         beginner = self.manifest_by_symbol["arcade_preview_beginner"]
         self.assertEqual((practice["bar_proxy_count"], len(self.practice["walls"])), (10, 10))
         self.assertEqual((beginner["bar_proxy_count"], len(self.beginner["walls"])), (0, 0))
+        self.assertNotEqual(
+            self.practice["feature_flags"] & BUILDER.FEATURE_TERRAIN_RISERS, 0
+        )
+        self.assertEqual(
+            self.beginner["feature_flags"] & BUILDER.FEATURE_TERRAIN_RISERS, 0
+        )
         provenance = practice["bar_provenance"]
         self.assertEqual(
             [item["script_address"] for item in provenance],

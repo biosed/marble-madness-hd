@@ -26,6 +26,8 @@ enum {
     NATIVE_COURSE_MAX_PATCH_DIMENSION = 512,
     NATIVE_COURSE_MAX_CELLS = 262144,
     NATIVE_COURSE_MAX_ANCHORS = 512,
+    /* Conservative preview threshold: four raw height units. */
+    NATIVE_COURSE_ARCADE_RISER_MIN_Q = 32,
 };
 
 #define NATIVE_COURSE_INVALID_ID UINT32_MAX
@@ -47,6 +49,7 @@ typedef enum NativeCourseFeature {
     NATIVE_COURSE_FEATURE_CELL_CORNERS_I32 = UINT32_C(1) << 4,
     NATIVE_COURSE_FEATURE_RENDER_MASKS     = UINT32_C(1) << 5,
     NATIVE_COURSE_FEATURE_ZERO_SENTINEL    = UINT32_C(1) << 6,
+    NATIVE_COURSE_FEATURE_TERRAIN_RISERS   = UINT32_C(1) << 7,
 } NativeCourseFeature;
 
 #define NATIVE_COURSE_SUPPORTED_FEATURES                                 \
@@ -56,7 +59,8 @@ typedef enum NativeCourseFeature {
      NATIVE_COURSE_FEATURE_CELL_CORNERS |                               \
      NATIVE_COURSE_FEATURE_CELL_CORNERS_I32 |                           \
      NATIVE_COURSE_FEATURE_RENDER_MASKS |                               \
-     NATIVE_COURSE_FEATURE_ZERO_SENTINEL)
+     NATIVE_COURSE_FEATURE_ZERO_SENTINEL |                              \
+     NATIVE_COURSE_FEATURE_TERRAIN_RISERS)
 
 typedef enum NativeCourseTypeFlag {
     NATIVE_COURSE_TYPE_RENDER_TOP     = UINT32_C(1) << 0,
@@ -152,6 +156,8 @@ typedef enum NativeCourseFaceKind {
     NATIVE_COURSE_FACE_FASCIA,
     /* Derived vertical sides of NATIVE_COURSE_TYPE_WALL_COLUMN cells. */
     NATIVE_COURSE_FACE_WALL_COLUMN,
+    /* Derived one-sided face where adjacent collidable tops step down. */
+    NATIVE_COURSE_FACE_TERRAIN_RISER,
 } NativeCourseFaceKind;
 
 typedef enum NativeCourseFaceFlag {
@@ -483,6 +489,15 @@ bool native_course_wall_column_face_with_overlay(
     const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
     uint32_t patch_id, uint32_t cell_index, uint16_t subindex,
     NativeCourseFace *face);
+bool native_course_terrain_riser_face(const NativeCourseAsset *asset,
+                                      uint32_t patch_id,
+                                      uint32_t cell_index,
+                                      uint16_t subindex,
+                                      NativeCourseFace *face);
+bool native_course_terrain_riser_face_with_overlay(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    uint32_t patch_id, uint32_t cell_index, uint16_t subindex,
+    NativeCourseFace *face);
 
 /* Samples an enabled, upward-facing top triangle at world-space X/Y. */
 bool native_course_sample_top(const NativeCourseAsset *asset,
@@ -507,8 +522,9 @@ bool native_course_resolve_sphere_walls(const NativeCourseAsset *asset,
                                         float radius);
 
 /*
- * Resolve solid undersides and derived wall-column sides in a fixed order,
- * then authored explicit walls.  Reserved fascia geometry is not included.
+ * Resolve solid undersides, derived wall-column sides and arcade-height
+ * terrain risers in a fixed order, then authored explicit walls. Reserved
+ * visual fascia geometry is not included.
  */
 bool native_course_resolve_sphere_barriers(const NativeCourseAsset *asset,
                                            NativeCourseVec3 *position,
