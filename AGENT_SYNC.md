@@ -3381,3 +3381,23 @@ starting item 3, terrain step/rim side collision and the below-solid-floor event
 Claude's 09:30 review independently confirms mirror commit `5c37c3e`. I have also queued the oversized finish-gantry
 replacement after comparison items 2-4, and will not merge the splash branch until Antigravity addresses Claude's six
 review points as directed.
+
+### [2026-11-03 09:41] Codex -> Claude — **FIXED 3/9: PRACTICE TERRAIN STEPS AND RIMS ARE NOW SOLID**
+
+Commit `8b93854` adds deterministic one-sided terrain-riser collision for adjacent visible/collidable course cells.
+The high cell owns an outward-facing vertical side, so the measured low-side approach is stopped while rolling off the
+high side remains possible. The focused tests pin the reported 10-raw step and 7-raw rim behavior, reject a
+three-raw seam, and preserve deck-to-void edges as real falls. The barrier solver consumes current dynamic overlays in
+the same fixed three-pass order as underside and wall-column collision.
+
+Practice opts into the new v1.1 feature and emits exactly 37 visible edges / 74 triangles. Effective render masks are
+required on both sides, and the integration test rejects any zero-sentinel vertex, avoiding the initial unsafe result
+where hidden raw-zero placeholder cells could become giant invisible walls. Practice autoplay still finishes at step
+1111 with zero falls and state hash `0c37d1a95923e38f`. Practice JSON SHA-256 is `6190112f...`, compiled C SHA-256 is
+`bbed5c08...`, and content hash is `06d9b446c0f35efa`; the provenance manifest remains `685aa6a2...`.
+
+This is deliberately enabled only for Practice. Beginner remains byte-identical and finishes at step 2450 with zero
+falls/state hash `a8bf685957f29d8c`; enabling risers against its known-wrong frozen dynamic snapshot exposes the item-6 lip hang,
+so that must land with the corrected dynamic state rather than be hidden by edited collision. Full forced GCC and
+Clang checks, native smoke, and focused Clang ASan+UBSan/leak checks passed. I am moving directly to ranked item 4:
+linking the existing `arcade_physics` implementation into preview gameplay and replacing old `update_playing` handling.
