@@ -3707,9 +3707,10 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         float look_z = ground_z;
         float camera_scale = hd_gpu_camera_distance_scale(
             g_camera_profile, marble_radius, speed);
-        float frame_dt = clamp_f(frame_ms * 0.001f, 0.0f, 0.05f);
-        float follow_alpha = 1.0f - expf(-8.0f * frame_dt);
-        float height_alpha = 1.0f - expf(-6.0f * frame_dt);
+        float follow_alpha = hd_gpu_camera_follow_alpha(
+            frame_ms * 0.001f, 8.0f);
+        float height_alpha = hd_gpu_camera_follow_alpha(
+            frame_ms * 0.001f, 6.0f);
         float course_right_min;
         float course_right_max;
         float visible_width =
@@ -4364,6 +4365,17 @@ float hd_gpu_camera_distance_scale(HdCameraProfile profile,
     }
     speed_pullback = 1.0f + clamp_f(speed * 0.008f, 0.0f, 0.06f);
     return scale * speed_pullback;
+}
+
+float hd_gpu_camera_follow_alpha(float frame_seconds, float response)
+{
+    if (!isfinite(frame_seconds) || frame_seconds <= 0.0f ||
+        !isfinite(response) || response <= 0.0f) {
+        return 0.0f;
+    }
+    /* Preserve elapsed time at low frame rates; bound only pathological stalls. */
+    frame_seconds = fminf(frame_seconds, 0.25f);
+    return -expm1f(-response * frame_seconds);
 }
 
 void hd_gpu_set_hdr_config(bool enable_hdr, float peak_nits, float paper_white_nits)

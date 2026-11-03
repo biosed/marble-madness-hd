@@ -150,6 +150,21 @@ int main(void)
                     HD_CAMERA_ARCADE, 0.155f, 100.0f) -
                 (0.155f / 0.535f) * 1.06f) < 0.000001f,
           "speed pull-back remains capped and composes with arcade framing");
+    {
+        float one_tenth = hd_gpu_camera_follow_alpha(0.1f, 8.0f);
+        float one_twentieth = hd_gpu_camera_follow_alpha(0.05f, 8.0f);
+        float two_twentieths =
+            one_twentieth + (1.0f - one_twentieth) * one_twentieth;
+        CHECK(fabsf(one_tenth - two_twentieths) < 0.000001f,
+              "camera follow composes identically across frame rates");
+        CHECK(one_tenth > one_twentieth &&
+                  hd_gpu_camera_follow_alpha(0.30f, 8.0f) ==
+                      hd_gpu_camera_follow_alpha(0.25f, 8.0f),
+              "low-frame-rate elapsed time is consumed up to the stall bound");
+        CHECK(hd_gpu_camera_follow_alpha(NAN, 8.0f) == 0.0f &&
+                  hd_gpu_camera_follow_alpha(0.1f, -1.0f) == 0.0f,
+              "invalid camera timing inputs fail closed");
+    }
     asset.content_hash = native_course_content_hash(&asset);
     immutable.level = &level;
     current = overlay_view(&overlay, 7);
