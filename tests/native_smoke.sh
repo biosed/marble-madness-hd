@@ -6,12 +6,21 @@ program=${1:-./build/marble-hd}
 help=$($program --help)
 printf '%s\n' "$help" | grep -q -- '--fullscreen'
 printf '%s\n' "$help" | grep -q -- '--bench-frames N'
+printf '%s\n' "$help" | grep -q -- '--arcade-preview practice|beginner'
 if $program --headless --bench >/dev/null 2>&1; then
     printf 'mutually exclusive run modes were accepted\n' >&2
     exit 1
 fi
 if $program --preset invalid >/dev/null 2>&1; then
     printf 'invalid renderer preset was accepted\n' >&2
+    exit 1
+fi
+if $program --headless --arcade-preview invalid >/dev/null 2>&1; then
+    printf 'invalid arcade preview was accepted\n' >&2
+    exit 1
+fi
+if $program --headless --level 1 --arcade-preview practice >/dev/null 2>&1; then
+    printf 'normal and arcade preview level selectors were accepted together\n' >&2
     exit 1
 fi
 
@@ -36,6 +45,48 @@ for level in 1 2 3 4 5 6; do
     printf '%s\n' "$finish" | grep -q ' mode=2 '
     printf '%s\n' "$finish" | grep -q 'falls=0 '
 done
+
+practice_notice=$($program --headless --arcade-preview practice --steps 1 \
+    2>&1 >/dev/null)
+printf '%s\n' "$practice_notice" | grep -q 'ARCADE TERRAIN PREVIEW - NOT EXACT'
+printf '%s\n' "$practice_notice" | grep -q 'Practice state 0'
+printf '%s\n' "$practice_notice" | grep -q 'route/goal'
+printf '%s\n' "$practice_notice" | grep -q 'materials/fascia'
+printf '%s\n' "$practice_notice" | grep -q '0.155 radius'
+printf '%s\n' "$practice_notice" | grep -q 'current native wall solver'
+printf '%s\n' "$practice_notice" | grep -q 'no live arcade objects'
+
+practice_start=$($program --headless --arcade-preview practice --steps 360 \
+    2>/dev/null)
+practice_a=$($program --headless --arcade-preview practice --steps 480 \
+    2>/dev/null)
+practice_b=$($program --headless --arcade-preview practice --steps 480 \
+    2>/dev/null)
+test "$practice_a" = "$practice_b"
+printf '%s\n' "$practice_a" | grep -q 'level=preview-practice '
+printf '%s\n' "$practice_a" | grep -q 'NOT EXACT: PRACTICE'
+printf '%s\n' "$practice_a" | grep -q ' mode=1 '
+printf '%s\n' "$practice_a" | grep -q ' radius=0.1550 '
+test "$(printf '%s\n' "$practice_start" | sed -n 's/.* position=\([^ ]*\) .*/\1/p')" != \
+    "$(printf '%s\n' "$practice_a" | sed -n 's/.* position=\([^ ]*\) .*/\1/p')"
+
+beginner_notice=$($program --headless --arcade-preview beginner --steps 1 \
+    2>&1 >/dev/null)
+printf '%s\n' "$beginner_notice" | grep -q 'sequential-arrival stale-Practice-P0'
+printf '%s\n' "$beginner_notice" | grep -q 'Beginner has no proxy bars'
+beginner_start=$($program --headless --arcade-preview beginner --steps 360 \
+    2>/dev/null)
+beginner_a=$($program --headless --arcade-preview beginner --steps 480 \
+    2>/dev/null)
+beginner_b=$($program --headless --arcade-preview beginner --steps 480 \
+    2>/dev/null)
+test "$beginner_a" = "$beginner_b"
+printf '%s\n' "$beginner_a" | grep -q 'level=preview-beginner '
+printf '%s\n' "$beginner_a" | grep -q 'NOT EXACT: BEGINNER'
+printf '%s\n' "$beginner_a" | grep -q ' mode=1 '
+printf '%s\n' "$beginner_a" | grep -q ' radius=0.1550 '
+test "$(printf '%s\n' "$beginner_start" | sed -n 's/.* position=\([^ ]*\) .*/\1/p')" != \
+    "$(printf '%s\n' "$beginner_a" | sed -n 's/.* position=\([^ ]*\) .*/\1/p')"
 
 printf 'native smoke tests passed\n'
 

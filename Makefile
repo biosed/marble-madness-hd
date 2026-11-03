@@ -25,6 +25,9 @@ NATIVE_OBJECTS := $(BUILD)/native_main.o $(BUILD)/native_game.o $(BUILD)/native_
 	$(BUILD)/audio.o $(BUILD)/audio_engine.o \
 	$(BUILD)/levels.o $(BUILD)/levels_beginner_intermediate.o \
 	$(BUILD)/levels_aerial_silly.o $(BUILD)/levels_ultimate.o \
+	$(BUILD)/levels_arcade_preview.o \
+	$(BUILD)/native_course_arcade_preview_practice.o \
+	$(BUILD)/native_course_arcade_preview_beginner.o \
 	$(BUILD)/native_course.o $(BUILD)/native_course_dynamic.o
 AUDIO_SMOKE_OBJECTS := $(BUILD)/audio_smoke_test.o $(BUILD)/audio.o \
 	$(BUILD)/audio_engine.o $(BUILD)/native_game.o $(BUILD)/native_course.o \
@@ -43,6 +46,10 @@ ARCADE_PHYSICS_TEST_OBJECTS := $(BUILD)/arcade_physics_test.o \
 NATIVE_ARCADE_STREAM_TEST_OBJECTS := $(BUILD)/native_arcade_stream_test.o \
 	$(BUILD)/native_arcade_stream.o $(BUILD)/native_course_dynamic.o \
 	$(BUILD)/native_course.o
+ARCADE_PREVIEW_LEVEL_TEST_OBJECTS := $(BUILD)/levels_arcade_preview_test.o \
+	$(BUILD)/levels_arcade_preview.o \
+	$(BUILD)/native_course_arcade_preview_practice.o \
+	$(BUILD)/native_course_arcade_preview_beginner.o
 
 .PHONY: all arcade-preview-assets clean check dist dist-core
 
@@ -123,6 +130,21 @@ arcade-preview-assets: $(ARCADE_PREVIEW_MANIFEST) \
 		$(ARCADE_PREVIEW_PRACTICE_C) $(ARCADE_PREVIEW_PRACTICE_H) \
 		$(ARCADE_PREVIEW_BEGINNER_C) $(ARCADE_PREVIEW_BEGINNER_H)
 
+$(BUILD)/levels_arcade_preview.o: src/levels_arcade_preview.c \
+		src/levels_arcade_preview.h $(ARCADE_PREVIEW_PRACTICE_H) \
+		$(ARCADE_PREVIEW_BEGINNER_H) | $(BUILD)
+	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/native_course_arcade_preview_practice.o: \
+		$(ARCADE_PREVIEW_PRACTICE_C) $(ARCADE_PREVIEW_PRACTICE_H) | $(BUILD)
+	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) \
+		-c $(ARCADE_PREVIEW_PRACTICE_C) -o $@
+
+$(BUILD)/native_course_arcade_preview_beginner.o: \
+		$(ARCADE_PREVIEW_BEGINNER_C) $(ARCADE_PREVIEW_BEGINNER_H) | $(BUILD)
+	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) \
+		-c $(ARCADE_PREVIEW_BEGINNER_C) -o $@
+
 $(BUILD)/native_course_dynamic_test.o: tests/native_course_dynamic_test.c \
 		src/native_course_dynamic.h src/native_course.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
@@ -134,6 +156,10 @@ $(BUILD)/arcade_physics_test.o: tests/arcade_physics_test.c \
 $(BUILD)/native_arcade_stream_test.o: tests/native_arcade_stream_test.c \
 		src/native_arcade_stream.h src/native_course_dynamic.h \
 		src/native_course.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/levels_arcade_preview_test.o: tests/levels_arcade_preview_test.c \
+		src/levels_arcade_preview.h src/native_game.h src/native_course.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/marble-hd: $(NATIVE_OBJECTS) Makefile
@@ -160,10 +186,14 @@ $(BUILD)/arcade-physics-test: $(ARCADE_PHYSICS_TEST_OBJECTS)
 $(BUILD)/native-arcade-stream-test: $(NATIVE_ARCADE_STREAM_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
+$(BUILD)/levels-arcade-preview-test: $(ARCADE_PREVIEW_LEVEL_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -lm -o $@
+
 check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	$(BUILD)/native-game-test $(BUILD)/native-course-test \
 	$(BUILD)/native-course-dynamic-test $(BUILD)/arcade-physics-test \
-	$(BUILD)/native-arcade-stream-test arcade-preview-assets
+	$(BUILD)/native-arcade-stream-test $(BUILD)/levels-arcade-preview-test \
+	arcade-preview-assets
 	PYTHONDONTWRITEBYTECODE=1 python3 tools/compile_courses.py \
 		$(COURSE_FIXTURE_JSON) --out-dir $(COURSE_GENERATED_DIR) --check
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/course_compiler_test.py
@@ -188,6 +218,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/native-course-dynamic-test
 	./$(BUILD)/arcade-physics-test
 	./$(BUILD)/native-arcade-stream-test
+	./$(BUILD)/levels-arcade-preview-test
 
 dist: CFLAGS := $(filter-out -Werror,$(CFLAGS))
 dist: dist-core

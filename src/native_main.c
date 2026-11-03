@@ -1,7 +1,8 @@
 #include "audio.h"
 #include "hd_gpu.h"
-#include "native_game.h"
 #include "levels.h"
+#include "levels_arcade_preview.h"
+#include "native_game.h"
 
 #include <SDL3/SDL.h>
 
@@ -18,7 +19,9 @@ typedef struct Options {
     bool autoplay;
     bool benchmark;
     bool fullscreen;
+    bool level_explicit;
     unsigned level_index;
+    int arcade_preview_index;
     unsigned steps;
     unsigned benchmark_frames;
     int width;
@@ -35,6 +38,8 @@ static void usage(FILE *stream, const char *program)
             "  --headless       run deterministic game logic without a window\n"
             "  --autoplay       use the native course-following test controller\n"
             "  --level N        select race 1-6 (default 1)\n"
+            "  --arcade-preview practice|beginner\n"
+            "                  play reviewed terrain with frozen/estimated gaps\n"
             "  --steps N        fixed 120 Hz steps for headless mode (default 1200)\n"
             "  --width N        initial window width (default 1280)\n"
             "  --height N       initial window height (default 720)\n"
@@ -83,6 +88,7 @@ static bool parse_options(int argc, char **argv, Options *options)
         .width = 1280,
         .height = 720,
         .preset = HD_PRESET_DEFAULT,
+        .arcade_preview_index = -1,
     };
     for (i = 1; i < argc; ++i) {
         unsigned parsed;
@@ -102,6 +108,24 @@ static bool parse_options(int argc, char **argv, Options *options)
                 return false;
             }
             options->level_index = parsed - 1;
+            options->level_explicit = true;
+        } else if (strcmp(argv[i], "--arcade-preview") == 0 &&
+                   i + 1 < argc) {
+            const char *name = argv[++i];
+            if (options->arcade_preview_index >= 0) {
+                fprintf(stderr, "--arcade-preview may be specified only once\n");
+                return false;
+            }
+            if (strcmp(name, "practice") == 0) {
+                options->arcade_preview_index = NATIVE_ARCADE_PREVIEW_PRACTICE;
+            } else if (strcmp(name, "beginner") == 0) {
+                options->arcade_preview_index = NATIVE_ARCADE_PREVIEW_BEGINNER;
+            } else {
+                fprintf(stderr,
+                        "invalid arcade preview (expected practice or beginner): %s\n",
+                        name);
+                return false;
+            }
         } else if (strcmp(argv[i], "--steps") == 0 && i + 1 < argc) {
             if (!parse_unsigned(argv[++i], &options->steps)) {
                 fprintf(stderr, "invalid step count: %s\n", argv[i]);
@@ -146,7 +170,41 @@ static bool parse_options(int argc, char **argv, Options *options)
         fprintf(stderr, "--headless, --bench, and --preview are mutually exclusive\n");
         return false;
     }
+    if (options->level_explicit && options->arcade_preview_index >= 0) {
+        fprintf(stderr, "--level and --arcade-preview are mutually exclusive\n");
+        return false;
+    }
     return true;
+}
+
+static bool arcade_preview_selected(const Options *options)
+{
+    return options->arcade_preview_index >= 0;
+}
+
+static const NativeLevel *selected_level(const Options *options)
+{
+    if (arcade_preview_selected(options)) {
+        return native_arcade_preview_level(
+            (size_t)options->arcade_preview_index);
+    }
+    return native_level_by_index(options->level_index);
+}
+
+static void report_arcade_preview(const Options *options)
+{
+    const char *slug;
+    const char *gaps;
+    if (!arcade_preview_selected(options)) return;
+    slug = native_arcade_preview_slug((size_t)options->arcade_preview_index);
+    gaps = native_arcade_preview_known_gaps(
+        (size_t)options->arcade_preview_index);
+    fprintf(stderr,
+            "*** ARCADE TERRAIN PREVIEW - NOT EXACT: %s ***\n"
+            "known gaps: %s\n"
+            "production level registry and exactness flags remain unchanged.\n",
+            slug != NULL ? slug : "invalid",
+            gaps != NULL ? gaps : "invalid preview selection");
 }
 
 static uint32_t headless_demo_input(unsigned step)
@@ -281,8 +339,9 @@ static uint32_t autoplay_input(const NativeGame *game)
 static int run_headless(const Options *options)
 {
     NativeGame game;
+    const NativeLevel *level = selected_level(options);
     unsigned step;
-    native_game_init(&game, native_level_by_index(options->level_index));
+    native_game_init(&game, level);
     native_game_start(&game);
     for (step = 0; step < options->steps; ++step) {
         uint32_t input = options->autoplay ? autoplay_input(&game)
@@ -293,14 +352,29 @@ static int run_headless(const Options *options)
             break;
         }
     }
-    printf("level=%u name=\"%s\" steps=%u mode=%d position=%.4f,%.4f,%.4f "
-           "time=%.4f countdown=%.4f go=%.4f falls=%u "
-           "state_hash=%016llx\n",
-           options->level_index + 1, game.level->name, step, game.mode,
-           game.marble_position.x, game.marble_position.y, game.marble_position.z,
-           game.time_remaining, game.countdown_time,
-           game.race_start_cue_time, game.falls,
-           (unsigned long long)native_game_state_hash(&game));
+    if (arcade_preview_selected(options)) {
+        printf("level=preview-%s name=\"%s\" steps=%u mode=%d "
+               "position=%.4f,%.4f,%.4f radius=%.4f "
+               "time=%.4f countdown=%.4f go=%.4f falls=%u "
+               "state_hash=%016llx\n",
+               native_arcade_preview_slug(
+                   (size_t)options->arcade_preview_index),
+               game.level->name, step, game.mode,
+               game.marble_position.x, game.marble_position.y,
+               game.marble_position.z, game.marble_radius,
+               game.time_remaining, game.countdown_time,
+               game.race_start_cue_time, game.falls,
+               (unsigned long long)native_game_state_hash(&game));
+    } else {
+        printf("level=%u name=\"%s\" steps=%u mode=%d position=%.4f,%.4f,%.4f "
+               "time=%.4f countdown=%.4f go=%.4f falls=%u "
+               "state_hash=%016llx\n",
+               options->level_index + 1, game.level->name, step, game.mode,
+               game.marble_position.x, game.marble_position.y,
+               game.marble_position.z, game.time_remaining,
+               game.countdown_time, game.race_start_cue_time, game.falls,
+               (unsigned long long)native_game_state_hash(&game));
+    }
     return 0;
 }
 
@@ -315,7 +389,7 @@ static int run_preview(const Options *options)
         fprintf(stderr, "SDL initialization failed: %s\n", SDL_GetError());
         return 1;
     }
-    native_game_init(&game, native_level_by_index(options->level_index));
+    native_game_init(&game, selected_level(options));
     native_game_start(&game);
     for (step = 0; step < options->steps; ++step) {
         native_game_update(&game, 1.0f / 120.0f,
@@ -343,7 +417,7 @@ static int run_benchmark(const Options *options)
         fprintf(stderr, "SDL initialization failed: %s\n", SDL_GetError());
         return 1;
     }
-    ok = hd_gpu_run_benchmark(native_level_by_index(options->level_index),
+    ok = hd_gpu_run_benchmark(selected_level(options),
                               options->width, options->height,
                               options->preset, options->benchmark_frames);
     if (!ok) {
@@ -545,7 +619,7 @@ static int run_interactive(const Options *options)
     NativeGame game;
     bool running = true;
     uint32_t input = 0;
-    size_t selected_level = options->level_index;
+    size_t selected_level_index = options->level_index;
     float mouse_x = 0;
     float mouse_y = 0;
     uint64_t previous_time;
@@ -556,10 +630,13 @@ static int run_interactive(const Options *options)
         fprintf(stderr, "SDL initialization failed: %s\n", SDL_GetError());
         return 1;
     }
-    window = SDL_CreateWindow("Marble Madness: Native HD",
-                              options->width, options->height,
-                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
-                                  (options->fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
+    window = SDL_CreateWindow(
+        arcade_preview_selected(options)
+            ? "ARCADE TERRAIN PREVIEW - NOT EXACT"
+            : "Marble Madness: Native HD",
+        options->width, options->height,
+        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+            (options->fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
     if (window == NULL) {
         fprintf(stderr, "window creation failed: %s\n", SDL_GetError());
         goto cleanup;
@@ -575,7 +652,7 @@ static int run_interactive(const Options *options)
     if (audio == NULL) {
         fprintf(stderr, "audio disabled: %s\n", SDL_GetError());
     }
-    native_game_init(&game, native_level_by_index(selected_level));
+    native_game_init(&game, selected_level(options));
     previous_time = SDL_GetTicksNS();
 
     while (running) {
@@ -587,11 +664,13 @@ static int run_interactive(const Options *options)
                 running = false;
             } else if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
                 int selected = level_index_for_key(event.key.key);
-                if (event.type == SDL_EVENT_KEY_DOWN && selected >= 0 &&
+                if (!arcade_preview_selected(options) &&
+                    event.type == SDL_EVENT_KEY_DOWN && selected >= 0 &&
                     (size_t)selected < native_level_count() &&
                     game.mode != GAME_PLAYING) {
-                    selected_level = (size_t)selected;
-                    native_game_init(&game, native_level_by_index(selected_level));
+                    selected_level_index = (size_t)selected;
+                    native_game_init(
+                        &game, native_level_by_index(selected_level_index));
                     input = 0;
                 }
                 update_key(&input, event.key.key, event.type == SDL_EVENT_KEY_DOWN, &running);
@@ -615,15 +694,20 @@ static int run_interactive(const Options *options)
                 SDL_CloseGamepad(gamepad);
                 gamepad = NULL;
             } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+                       !arcade_preview_selected(options) &&
                        gamepad != NULL && game.mode != GAME_PLAYING &&
                        event.gbutton.which == SDL_GetGamepadID(gamepad)) {
                 if (event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_LEFT) {
-                    selected_level = (selected_level + native_level_count() - 1) %
-                                     native_level_count();
-                    native_game_init(&game, native_level_by_index(selected_level));
+                    selected_level_index =
+                        (selected_level_index + native_level_count() - 1) %
+                        native_level_count();
+                    native_game_init(
+                        &game, native_level_by_index(selected_level_index));
                 } else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
-                    selected_level = (selected_level + 1) % native_level_count();
-                    native_game_init(&game, native_level_by_index(selected_level));
+                    selected_level_index =
+                        (selected_level_index + 1) % native_level_count();
+                    native_game_init(
+                        &game, native_level_by_index(selected_level_index));
                 }
             }
         }
@@ -638,11 +722,12 @@ static int run_interactive(const Options *options)
             bool advance_pressed =
                 (controls.actions & INPUT_START) != 0 &&
                 (game.previous_input & INPUT_START) == 0;
-            if (game.mode == GAME_FINISHED && advance_pressed &&
-                selected_level + 1 < native_level_count()) {
-                ++selected_level;
+            if (!arcade_preview_selected(options) &&
+                game.mode == GAME_FINISHED && advance_pressed &&
+                selected_level_index + 1 < native_level_count()) {
+                ++selected_level_index;
                 native_game_advance_level(
-                    &game, native_level_by_index(selected_level));
+                    &game, native_level_by_index(selected_level_index));
             }
             native_game_update_controls(&game, 1.0f / 120.0f, controls);
             rumble_for_events(gamepad, &game);
@@ -654,10 +739,11 @@ static int run_interactive(const Options *options)
         {
             RenderView view = native_game_render_view(
                 &game, (float)(accumulator / (1.0 / 120.0)));
-            if (selected_level + 1 < native_level_count()) {
+            if (!arcade_preview_selected(options) &&
+                selected_level_index + 1 < native_level_count()) {
                 view.has_next_race = true;
                 view.next_time_bonus =
-                    native_level_by_index(selected_level + 1)->time_limit;
+                    native_level_by_index(selected_level_index + 1)->time_limit;
             }
             if (!hd_gpu_render_window(window, &view)) {
                 fprintf(stderr, "rendering failed: %s\n", SDL_GetError());
@@ -683,6 +769,7 @@ int main(int argc, char **argv)
         usage(stderr, argv[0]);
         return 2;
     }
+    report_arcade_preview(&options);
     if (options.headless) return run_headless(&options);
     if (options.benchmark) return run_benchmark(&options);
     if (options.preview_path != NULL) return run_preview(&options);
