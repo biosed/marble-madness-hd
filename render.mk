@@ -25,7 +25,8 @@ $(BUILD)/shaders/%.spv: shaders/% | $(BUILD)/shaders
 $(BUILD)/shaders_embedded.h: tools/pack_shaders.py $(SHADER_SPVS)
 	$(PYTHON) tools/pack_shaders.py $@ $(SHADER_SPVS)
 
-$(BUILD)/hd_gpu.o: src/hd_gpu.c src/hd_gpu.h src/render_view.h $(BUILD)/shaders_embedded.h | $(BUILD)
+$(BUILD)/hd_gpu.o: src/hd_gpu.c src/hd_gpu.h src/render_view.h \
+		src/screen_basis.h $(BUILD)/shaders_embedded.h | $(BUILD)
 $(BUILD)/native_render.o: src/native_render.c src/native_render.h src/hd_gpu.h src/render_view.h | $(BUILD)
 
 NATIVE_OBJECTS += $(BUILD)/hd_gpu.o

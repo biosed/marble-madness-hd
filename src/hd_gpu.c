@@ -1,4 +1,5 @@
 #include "hd_gpu.h"
+#include "screen_basis.h"
 #include "native_course.h"
 #include "shaders_embedded.h"
 
@@ -343,7 +344,7 @@ static void mat4_look_at(float m[16], Vec3 eye, Vec3 center, Vec3 up)
     uz = sx * fy - sy * fx;
 
     mat4_identity(m);
-    m[0] = -sx; m[4] = -sy; m[8]  = -sz; m[12] =  (sx * eye.x + sy * eye.y + sz * eye.z);
+    m[0] =  sx; m[4] =  sy; m[8]  =  sz; m[12] = -(sx * eye.x + sy * eye.y + sz * eye.z);
     m[1] =  ux; m[5] =  uy; m[9]  =  uz; m[13] = -(ux * eye.x + uy * eye.y + uz * eye.z);
     m[2] = -fx; m[6] = -fy; m[10] = -fz; m[14] =  (fx * eye.x + fy * eye.y + fz * eye.z);
 }
@@ -2692,7 +2693,6 @@ static bool rebuild_course_mesh(HdGpuState *st, const RenderView *view)
 static bool level_screen_right_bounds(const NativeLevel *level,
                                       float *minimum, float *maximum)
 {
-    const float inv_sqrt_two = 0.70710678118f;
     float min_x;
     float min_y;
     float max_x;
@@ -2719,8 +2719,8 @@ static bool level_screen_right_bounds(const NativeLevel *level,
     } else {
         return false;
     }
-    *minimum = (min_x - max_y) * inv_sqrt_two;
-    *maximum = (max_x - min_y) * inv_sqrt_two;
+    *minimum = marble_screen_right(max_x, min_y);
+    *maximum = marble_screen_right(min_x, max_y);
     return isfinite(*minimum) && isfinite(*maximum) && *maximum >= *minimum;
 }
 
@@ -3701,7 +3701,6 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             target.z + framing * 9.0f,
         };
     } else {
-        const float inv_sqrt_two = 0.70710678118f;
         float look_x = marble_pos.x;
         float look_y = marble_pos.y;
         float look_z = ground_z;
@@ -3724,27 +3723,28 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                               visible_width * 0.90f;
         if (!st->cam_initialized || view->elapsed < 0.05f ||
             view->respawn_cue_time > 0.40f) {
-            float right = (look_x - look_y) * inv_sqrt_two;
-            float forward = (look_x + look_y) * inv_sqrt_two;
+            float right = marble_screen_right(look_x, look_y);
+            float forward = marble_screen_down(look_x, look_y);
             if (lock_right) {
                 right = (course_right_min + course_right_max) * 0.5f;
             }
-            st->cam_smooth_x = (right + forward) * inv_sqrt_two;
-            st->cam_smooth_y = (forward - right) * inv_sqrt_two;
+            st->cam_smooth_x = marble_world_x(right, forward);
+            st->cam_smooth_y = marble_world_y(right, forward);
             st->cam_smooth_z = look_z;
             st->cam_initialized = true;
         } else {
             float delta_x = look_x - st->cam_smooth_x;
             float delta_y = look_y - st->cam_smooth_y;
-            float right = (delta_x - delta_y) * inv_sqrt_two;
-            float forward = (delta_x + delta_y) * inv_sqrt_two;
+            float right = marble_screen_right(delta_x, delta_y);
+            float forward = marble_screen_down(delta_x, delta_y);
             float right_shift;
             float forward_shift;
             float right_dead_zone = 1.90f * camera_scale;
             float forward_dead_zone = 1.25f * camera_scale;
             if (lock_right) {
                 float current_right =
-                    (st->cam_smooth_x - st->cam_smooth_y) * inv_sqrt_two;
+                    marble_screen_right(st->cam_smooth_x,
+                                        st->cam_smooth_y);
                 right_shift =
                     (course_right_min + course_right_max) * 0.5f -
                     current_right;
@@ -3761,9 +3761,9 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                                 ? forward + forward_dead_zone
                                 : 0.0f;
             st->cam_smooth_x +=
-                (right_shift + forward_shift) * inv_sqrt_two * follow_alpha;
+                marble_world_x(right_shift, forward_shift) * follow_alpha;
             st->cam_smooth_y +=
-                (forward_shift - right_shift) * inv_sqrt_two * follow_alpha;
+                marble_world_y(right_shift, forward_shift) * follow_alpha;
             st->cam_smooth_z += (look_z - st->cam_smooth_z) * height_alpha;
         }
         target = (Vec3){

@@ -2300,25 +2300,25 @@ void native_game_update_controls(NativeGame *game, float dt,
 
 void native_game_update(NativeGame *game, float dt, uint32_t input)
 {
-    const float diagonal = 0.70710678f;
-    NativeControls controls = {0, 0, input};
-    if ((input & INPUT_UP) != 0) {
-        controls.move_x -= diagonal;
-        controls.move_y -= diagonal;
-    }
-    if ((input & INPUT_DOWN) != 0) {
-        controls.move_x += diagonal;
-        controls.move_y += diagonal;
-    }
-    if ((input & INPUT_LEFT) != 0) {
-        controls.move_x -= diagonal;
-        controls.move_y += diagonal;
-    }
-    if ((input & INPUT_RIGHT) != 0) {
-        controls.move_x += diagonal;
-        controls.move_y -= diagonal;
-    }
+    float screen_right = ((input & INPUT_RIGHT) != 0 ? 1.0f : 0.0f) -
+                         ((input & INPUT_LEFT) != 0 ? 1.0f : 0.0f);
+    float screen_down = ((input & INPUT_DOWN) != 0 ? 1.0f : 0.0f) -
+                        ((input & INPUT_UP) != 0 ? 1.0f : 0.0f);
+    NativeControls controls =
+        native_controls_from_screen(screen_right, screen_down, input);
     native_game_update_controls(game, dt, controls);
+}
+
+NativeControls native_controls_from_screen(float screen_right,
+                                           float screen_down,
+                                           uint32_t actions)
+{
+    NativeControls controls = {
+        marble_world_x(screen_right, screen_down),
+        marble_world_y(screen_right, screen_down),
+        actions,
+    };
+    return controls;
 }
 
 static uint64_t hash_bytes(uint64_t hash, const void *data, size_t size)

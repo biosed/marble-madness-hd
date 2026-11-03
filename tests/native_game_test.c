@@ -24,6 +24,25 @@ static int failures;
         putchar('\n');                                                       \
     } while (0)
 
+static void test_arcade_screen_controls(void)
+{
+    NativeControls right = native_controls_from_screen(1.0f, 0.0f, 0);
+    NativeControls down = native_controls_from_screen(0.0f, 1.0f, 0);
+    puts("arcade screen controls");
+    CHECK(right.move_x < 0.0f && right.move_y > 0.0f &&
+              fabsf(marble_screen_right(right.move_x, right.move_y) - 1.0f) <
+                  0.00001f &&
+              fabsf(marble_screen_down(right.move_x, right.move_y)) <
+                  0.00001f,
+          "screen right maps to world -x +y");
+    CHECK(down.move_x > 0.0f && down.move_y > 0.0f &&
+              fabsf(marble_screen_right(down.move_x, down.move_y)) <
+                  0.00001f &&
+              fabsf(marble_screen_down(down.move_x, down.move_y) - 1.0f) <
+                  0.00001f,
+          "screen down maps to world +x +y");
+}
+
 static const CourseSurface test_surface = {
     -20, -20, 20, 20, 0, 0, 0, SURFACE_STONE, {80, 160, 240},
 };
@@ -2612,6 +2631,7 @@ static void test_course_dynamic_overlay_consumers(void)
 
 int main(void)
 {
+    test_arcade_screen_controls();
     test_landing_threshold();
     test_shatter_lifecycle();
     test_marble_rolls_off_edges();

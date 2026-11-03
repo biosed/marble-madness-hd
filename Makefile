@@ -58,7 +58,8 @@ all: $(BUILD)/marble-hd
 $(BUILD):
 	mkdir -p $@
 
-$(BUILD)/%.o: src/%.c src/native_game.h src/native_course_dynamic.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/native_game.h src/native_course_dynamic.h \
+		src/screen_basis.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/native_course.o: src/native_course.c src/native_course.h | $(BUILD)
@@ -81,13 +82,16 @@ $(BUILD)/audio_smoke_test.o: tests/audio_smoke.c src/audio.h src/native_game.h |
 $(BUILD)/audio_engine.o: src/audio_engine.c src/audio_engine.h src/audio_arcade_scores.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/audio.o: src/audio.c src/audio.h src/audio_engine.h src/audio_listener.h src/native_game.h | $(BUILD)
+$(BUILD)/audio.o: src/audio.c src/audio.h src/audio_engine.h src/audio_listener.h \
+		src/native_game.h src/screen_basis.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/audio_engine_test.o: tests/audio_engine_test.c src/audio_engine.h src/audio_listener.h | $(BUILD)
+$(BUILD)/audio_engine_test.o: tests/audio_engine_test.c src/audio_engine.h \
+		src/audio_listener.h src/screen_basis.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/native_game_test.o: tests/native_game_test.c src/native_game.h src/render_view.h | $(BUILD)
+$(BUILD)/native_game_test.o: tests/native_game_test.c src/native_game.h \
+		src/render_view.h src/screen_basis.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(COURSE_FIXTURE_C) $(COURSE_FIXTURE_H) &: $(COURSE_FIXTURE_JSON) \
@@ -131,7 +135,7 @@ arcade-preview-assets: $(ARCADE_PREVIEW_MANIFEST) \
 		$(ARCADE_PREVIEW_BEGINNER_C) $(ARCADE_PREVIEW_BEGINNER_H)
 
 $(BUILD)/native_main.o: src/native_main.c src/levels_arcade_preview.h \
-		src/native_game.h src/native_course_dynamic.h | $(BUILD)
+		src/native_game.h src/native_course_dynamic.h src/screen_basis.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/levels_arcade_preview.o: src/levels_arcade_preview.c \

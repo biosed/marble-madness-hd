@@ -411,8 +411,10 @@ static uint32_t autoplay_input(const NativeGame *game, AutoplayState *state)
             }
         }
     }
-    horizontal = control_x - control_y;
-    vertical = control_x + control_y;
+    horizontal = marble_screen_right(control_x, control_y) /
+                 MARBLE_SCREEN_AXIS;
+    vertical = marble_screen_down(control_x, control_y) /
+               MARBLE_SCREEN_AXIS;
     if (horizontal > 0.35f) input |= INPUT_RIGHT;
     else if (horizontal < -0.35f) input |= INPUT_LEFT;
     if (vertical > 0.35f) input |= INPUT_DOWN;
@@ -575,27 +577,21 @@ static SDL_Gamepad *open_first_gamepad(void)
 static NativeControls interactive_controls(uint32_t keyboard, SDL_Gamepad *gamepad,
                                            float mouse_x, float mouse_y)
 {
-    const float diagonal = 0.70710678f;
-    NativeControls controls = {0, 0,
-                               keyboard & (INPUT_START | INPUT_RESTART)};
     float screen_x = mouse_x;
     float screen_y = mouse_y;
+    uint32_t actions = keyboard & (INPUT_START | INPUT_RESTART);
 
     if ((keyboard & INPUT_UP) != 0) {
-        controls.move_x -= diagonal;
-        controls.move_y -= diagonal;
+        screen_y -= 1.0f;
     }
     if ((keyboard & INPUT_DOWN) != 0) {
-        controls.move_x += diagonal;
-        controls.move_y += diagonal;
+        screen_y += 1.0f;
     }
     if ((keyboard & INPUT_LEFT) != 0) {
-        controls.move_x -= diagonal;
-        controls.move_y += diagonal;
+        screen_x -= 1.0f;
     }
     if ((keyboard & INPUT_RIGHT) != 0) {
-        controls.move_x += diagonal;
-        controls.move_y -= diagonal;
+        screen_x += 1.0f;
     }
 
     if (gamepad != NULL) {
@@ -617,16 +613,14 @@ static NativeControls interactive_controls(uint32_t keyboard, SDL_Gamepad *gamep
         }
         if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_START) ||
             SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH)) {
-            controls.actions |= INPUT_START;
+            actions |= INPUT_START;
         }
         if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_BACK)) {
-            controls.actions |= INPUT_RESTART;
+            actions |= INPUT_RESTART;
         }
     }
 
-    controls.move_x += (screen_x + screen_y) * diagonal;
-    controls.move_y += (-screen_x + screen_y) * diagonal;
-    return controls;
+    return native_controls_from_screen(screen_x, screen_y, actions);
 }
 
 static void rumble_for_events(SDL_Gamepad *gamepad, const NativeGame *game)

@@ -104,13 +104,13 @@ static void test_panner(void)
 
 static void test_listener_axes(void)
 {
-    /* The Practice Race ramp runs toward +x and renders toward the lower right. */
+    /* The arcade projection has +x lower-left and +y lower-right. */
     AeVec3 along_x = audio_listener_direction(4, 0, 0);
     AeVec3 along_y = audio_listener_direction(0, 4, 0);
     AeVec3 up = audio_listener_direction(0, 0, 3);
     puts("listener axes match the renderer");
-    CHECK(along_x.right > 0 && along_x.front < 0, "+x is screen right and toward the viewer");
-    CHECK(along_y.right < 0 && along_y.front < 0, "+y is screen left and toward the viewer");
+    CHECK(along_x.right < 0 && along_x.front < 0, "+x is screen left and toward the viewer");
+    CHECK(along_y.right > 0 && along_y.front < 0, "+y is screen right and toward the viewer");
     CHECK(up.up == 3 && up.right == 0 && up.front == 0, "+z is up");
 }
 

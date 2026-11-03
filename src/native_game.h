@@ -7,6 +7,7 @@
 
 #include "native_course.h"
 #include "native_course_dynamic.h"
+#include "screen_basis.h"
 
 typedef struct Vec3 {
     float x;
@@ -222,6 +223,10 @@ typedef struct NativeControls {
     float move_y;
     uint32_t actions;
 } NativeControls;
+
+NativeControls native_controls_from_screen(float screen_right,
+                                           float screen_down,
+                                           uint32_t actions);
 
 typedef struct NativeGame {
     const NativeLevel *level;
