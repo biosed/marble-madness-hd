@@ -548,9 +548,10 @@ bool native_course_resolve_sphere_barriers_with_overlay(
 
 /*
  * Arcade preview response: wall columns and terrain risers reverse normal
- * speed while preserving tangent speed. Box-backed proxy walls use exclusive
- * marble-centre bounds, restore every crossed XY axis to its prior coordinate,
- * negate those velocity components, and intentionally ignore Z.
+ * speed while preserving tangent speed; terrain-riser endpoints use the
+ * arcade's axis-expanded marble-centre footprint. Box-backed proxy walls use
+ * exclusive marble-centre bounds, restore every crossed XY axis to its prior
+ * coordinate, negate those velocity components, and intentionally ignore Z.
  */
 bool native_course_resolve_arcade_sphere_barriers_with_overlay(
     const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,

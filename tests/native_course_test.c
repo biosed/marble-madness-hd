@@ -1392,6 +1392,43 @@ static void test_terrain_riser_collision(void)
               "arcade terrain risers reflect normal speed and preserve tangent");
     }
     {
+        NativeCourseVec3 legacy_position = {0.35f, 0.40f, 0.155f};
+        NativeCourseVec3 legacy_velocity = {-1.0f, 0.25f, 0.0f};
+        NativeCourseVec3 arcade_position = legacy_position;
+        NativeCourseVec3 arcade_velocity = legacy_velocity;
+        NativeCourseVec3 previous_position = arcade_position;
+        CHECK(!native_course_resolve_sphere_barriers(
+                  &asset, &legacy_position, &legacy_velocity, 0.155f) &&
+                  native_course_resolve_arcade_sphere_barriers_with_overlay(
+                      &asset, NULL, &previous_position, &arcade_position,
+                      &arcade_velocity, 0.155f) &&
+                  arcade_position.x > 0.4049f &&
+                  near(arcade_position.y, 0.40, 0.0001) &&
+                  near(arcade_velocity.x, 1.0, 0.0001) &&
+                  near(arcade_velocity.y, 0.25, 0.0001),
+              "arcade risers block the axis-expanded step corner instead of sliding past");
+    }
+    {
+        const float tangent_boundaries[2] = {
+            -0.155f,
+            0.25f + 0.155f,
+        };
+        bool excluded = true;
+        for (size_t i = 0; i < 2; ++i) {
+            NativeCourseVec3 position = {
+                0.35f, tangent_boundaries[i], 0.155f,
+            };
+            NativeCourseVec3 previous_position = position;
+            NativeCourseVec3 velocity = {-1.0f, 0.25f, 0.0f};
+            excluded = excluded &&
+                !native_course_resolve_arcade_sphere_barriers_with_overlay(
+                    &asset, NULL, &previous_position, &position,
+                    &velocity, 0.155f);
+        }
+        CHECK(excluded,
+              "arcade riser tangent bounds stay exclusive at both endpoints");
+    }
+    {
         NativeCourseVec3 position = {0.20f, 0.125f, 0.15f};
         NativeCourseVec3 velocity = {1.0f, 0.0f, 0.0f};
         NativeCourseVec3 original_position = position;

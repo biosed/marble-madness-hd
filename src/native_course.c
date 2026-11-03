@@ -1789,6 +1789,75 @@ static bool resolve_sphere_face(const NativeCourseFace *face,
     return true;
 }
 
+static bool resolve_arcade_terrain_riser_face(
+    const NativeCourseFace *face, NativeCourseVec3 *position,
+    NativeCourseVec3 *velocity, float radius)
+{
+    NativeCourseVec3 a;
+    NativeCourseVec3 b;
+    NativeCourseVec3 c;
+    NativeCourseVec3 normal;
+    float min_x;
+    float max_x;
+    float min_y;
+    float max_y;
+    float min_z;
+    float max_z;
+    float side;
+    float tangent;
+    float tangent_min;
+    float tangent_max;
+    float inward_speed;
+    if (face == NULL || position == NULL || velocity == NULL ||
+        (face->flags & NATIVE_COURSE_FACE_COLLIDABLE) == 0) {
+        return false;
+    }
+    a = face_vertex(face, 0);
+    b = face_vertex(face, 1);
+    c = face_vertex(face, 2);
+    normal = normalized_cross(face);
+    if (fabsf(normal.z) > 0.0001f ||
+        (fabsf(normal.x) < 0.9999f && fabsf(normal.y) < 0.9999f)) {
+        return false;
+    }
+    side = (position->x - a.x) * normal.x +
+           (position->y - a.y) * normal.y +
+           (position->z - a.z) * normal.z;
+    if (side < 0.0f || !(side < radius)) return false;
+
+    min_x = fminf(a.x, fminf(b.x, c.x));
+    max_x = fmaxf(a.x, fmaxf(b.x, c.x));
+    min_y = fminf(a.y, fminf(b.y, c.y));
+    max_y = fmaxf(a.y, fmaxf(b.y, c.y));
+    min_z = fminf(a.z, fminf(b.z, c.z));
+    max_z = fmaxf(a.z, fmaxf(b.z, c.z));
+    if (position->z + radius <= min_z ||
+        position->z - radius >= max_z) {
+        return false;
+    }
+    if (fabsf(normal.x) > 0.9999f) {
+        tangent = position->y;
+        tangent_min = min_y;
+        tangent_max = max_y;
+    } else {
+        tangent = position->x;
+        tangent_min = min_x;
+        tangent_max = max_x;
+    }
+    if (tangent <= tangent_min - radius ||
+        tangent >= tangent_max + radius) {
+        return false;
+    }
+
+    *position = course_vec3_add_scaled(*position, normal, radius - side);
+    inward_speed = course_vec3_dot(*velocity, normal);
+    if (inward_speed < 0.0f) {
+        *velocity = course_vec3_add_scaled(
+            *velocity, normal, -2.0f * inward_speed);
+    }
+    return true;
+}
+
 static bool resolve_grid_barrier_kind(const NativeCourseAsset *asset,
                                       const NativeCourseCornerOverlay *overlay,
                                       NativeCourseVec3 *position,
@@ -1869,10 +1938,18 @@ static bool resolve_grid_barrier_kind(const NativeCourseAsset *asset,
                             asset, patch, cell_index, subindex, overlay,
                             &face);
                     }
-                    if (exists && resolve_sphere_face(
-                                      &face, position, velocity, radius,
-                                      restitution)) {
-                        collided = true;
+                    if (exists) {
+                        bool hit;
+                        if (face_kind == NATIVE_COURSE_FACE_TERRAIN_RISER &&
+                            restitution > 0.0f) {
+                            hit = resolve_arcade_terrain_riser_face(
+                                &face, position, velocity, radius);
+                        } else {
+                            hit = resolve_sphere_face(
+                                &face, position, velocity, radius,
+                                restitution);
+                        }
+                        if (hit) collided = true;
                     }
                 }
             }
