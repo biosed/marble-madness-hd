@@ -146,6 +146,7 @@ static void verify_level(size_t index, const char *slug)
     assert(native_arcade_preview_known_gaps(index) != NULL);
     assert(fabsf(level->marble_radius - 0.155f) < 0.000001f);
     assert(fabsf(level->time_limit - 60.0f) < 0.000001f);
+    assert(level->finish_rollthrough_enabled);
 
     course = level->course;
     assert(course->route_count >= 2);

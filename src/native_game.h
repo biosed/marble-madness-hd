@@ -172,6 +172,8 @@ typedef struct NativeLevel {
     bool arcade_physics_enabled;
     /* Keep a one-cell-lagged static course anchor for local respawn. */
     bool local_respawn_enabled;
+    /* Keep simulating hands-off marble motion after the finish trigger. */
+    bool finish_rollthrough_enabled;
 } NativeLevel;
 
 typedef enum GameMode {

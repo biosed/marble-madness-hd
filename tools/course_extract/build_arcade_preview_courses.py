@@ -97,6 +97,7 @@ class PreviewSpec:
     approach_q: tuple[int, int, int]
     goal_q: tuple[int, int, int]
     goal_cell: tuple[int, int]
+    goal_radius_q: int
     time_limit_seconds: int
 
 
@@ -117,6 +118,7 @@ SPECS = {
         (4832, 4000, -288),
         (4832, 4192, -348),
         (75, 65),
+        218,
         60,
     ),
     "beginner": PreviewSpec(
@@ -135,6 +137,7 @@ SPECS = {
         (7136, 6880, -2144),
         (7136, 7008, -2144),
         (111, 109),
+        115,
         60,
     ),
 }
@@ -556,7 +559,7 @@ def _preview_route(name: str, patch: dict, spec: PreviewSpec) -> list[dict]:
             raise ValueError("Practice navigation endpoints changed")
         radii = [32] * len(positions)
         radii[0] = 115
-        radii[-1] = 115
+        radii[-1] = spec.goal_radius_q
     else:
         positions = [
             _cell_centre_route_position_q(patch, a, b)
@@ -567,7 +570,7 @@ def _preview_route(name: str, patch: dict, spec: PreviewSpec) -> list[dict]:
             raise ValueError("Beginner navigation endpoints changed")
         radii = [32] * len(positions)
         radii[0] = 115
-        radii[-1] = 115
+        radii[-1] = spec.goal_radius_q
     return [
         {
             "flags": ((1 if index == 0 else 0) |
@@ -642,7 +645,7 @@ def _build_course(
         "dynamic_binding_replacements": binding_provenance,
         "estimated_gameplay": {
             "goal_cell": list(spec.goal_cell),
-            "goal_radius_q": 115,
+            "goal_radius_q": spec.goal_radius_q,
             "materials": "neutral preview stone/goal and proxy-bar presentation; not arcade-authored material proof",
             "route_positions_q": [node["position_q"] for node in route],
             "time_limit_seconds": spec.time_limit_seconds,

@@ -12,12 +12,13 @@ static const NativeLevel arcade_preview_practice = {
     .name = "ARCADE TERRAIN PREVIEW - NOT EXACT: PRACTICE",
     .spawn = {4.375f, 4.375f, 0.0f},
     .goal = {18.875f, 16.375f, -1.359375f},
-    .goal_radius = 0.44921875f,
+    .goal_radius = 0.8515625f,
     .time_limit = 60.0f,
     .course = &native_course_arcade_preview_practice,
     .marble_radius = 0.155f,
     .arcade_physics_enabled = true,
     .local_respawn_enabled = true,
+    .finish_rollthrough_enabled = true,
 };
 
 static const NativeLevel arcade_preview_beginner = {
@@ -30,6 +31,7 @@ static const NativeLevel arcade_preview_beginner = {
     .marble_radius = 0.155f,
     .arcade_physics_enabled = false,
     .local_respawn_enabled = true,
+    .finish_rollthrough_enabled = true,
 };
 
 static const NativeLevel *const preview_levels[NATIVE_ARCADE_PREVIEW_COUNT] = {
@@ -43,13 +45,13 @@ static const char *const preview_slugs[NATIVE_ARCADE_PREVIEW_COUNT] = {
 };
 
 static const char *const preview_gaps[NATIVE_ARCADE_PREVIEW_COUNT] = {
-    "terrain dynamics frozen at reviewed Practice state 0; route/goal, "
+    "terrain dynamics frozen at reviewed Practice state 0; route/goal center, "
     "materials/fascia and 0.155 radius are estimates; 10 corroborated "
     "Practice bars use approximate visuals and the current native wall "
     "solver; MAME-verified 30 Hz planar handling and local respawn are active; "
     "no live arcade objects, stream controller or dynamic scheduling",
     "terrain dynamics frozen at reviewed Beginner B0 (mostly raw -120); "
-    "route/goal, materials/fascia and 0.155 radius are estimates; legacy "
+    "route/goal center, materials/fascia and 0.155 radius are estimates; legacy "
     "motion remains pending live B0-B6 scheduling and an arcade-authored route; "
     "local respawn is active; Beginner has no proxy bars; no live arcade "
     "objects or stream controller",

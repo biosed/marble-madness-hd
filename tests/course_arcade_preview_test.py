@@ -21,18 +21,18 @@ BUILDER_PATH = (
 )
 COMPILER_PATH = ROOT / "tools" / "compile_courses.py"
 EXPECTED_JSON_SHA256 = {
-    "practice": "6190112f77a1af8313f63ca2147b61b5c9cca06c88c2b1be6bc03ea84e9b6cdb",
+    "practice": "12e428c2d7d5cdd1ff44b3454709cbb305e326de1c880f31e3b70c0a1c233411",
     "beginner": "114b20284c84c0d98cb0c529dbe786a24074e623cf7c2ef7ac5c27aeea013959",
-    "manifest": "c139c3428f36a4a02e40d6e12a69e73218834f1be8fb90066a5c490813fcf076",
+    "manifest": "829b2a7378377dee952ad27a09b643ee822dc572d4e595797f0c320c3c1050c1",
 }
 EXPECTED_GENERATED_SHA256 = {
-    "native_course_arcade_preview_practice.c": "bbed5c089351600739bad7ef3a6c64b0e5bcf435dc84f1ae6d1db2e65a37e209",
+    "native_course_arcade_preview_practice.c": "c668de05b565148e864711ce41ccc2a3466d2d243808754af76111b9f943892e",
     "native_course_arcade_preview_practice.h": "582c75bef5460334ce3469a06cf48f034a634f4451f0b5a0312ed6c2c5d48dc6",
     "native_course_arcade_preview_beginner.c": "704a01a379f1f9d68f4eca4cd6c45b985db5fe116fc553f5ae977601b1941fd2",
     "native_course_arcade_preview_beginner.h": "aaf3d6f948163281a441eb40de4309d05a345777dd65f0cd9e6974df6e13938e",
 }
 EXPECTED_CONTENT_HASHES = {
-    "practice": 0x06D9B446C0F35EFA,
+    "practice": 0x2129250C22C1F14B,
     "beginner": 0x1D46FB58F11EB9A4,
 }
 
@@ -184,13 +184,15 @@ class ArcadePreviewCourseTests(unittest.TestCase):
                     [4832, 4192, -348],
                 ],
                 [75, 65],
+                218,
             ),
             "arcade_preview_beginner": (
                 None,
                 [111, 109],
+                115,
             ),
         }
-        for symbol, (positions, goal_cell) in expected.items():
+        for symbol, (positions, goal_cell, goal_radius_q) in expected.items():
             with self.subTest(symbol=symbol):
                 level = self.manifest_by_symbol[symbol]
                 estimated = level["estimated_gameplay"]
@@ -204,6 +206,7 @@ class ArcadePreviewCourseTests(unittest.TestCase):
                 else:
                     self.assertEqual(estimated["route_positions_q"], positions)
                 self.assertEqual(estimated["goal_cell"], goal_cell)
+                self.assertEqual(estimated["goal_radius_q"], goal_radius_q)
                 self.assertIn("not arcade-authored", estimated["materials"])
                 course = (
                     self.practice if symbol.endswith("practice") else self.beginner
@@ -211,9 +214,12 @@ class ArcadePreviewCourseTests(unittest.TestCase):
                 self.assertEqual(
                     [node["position_q"] for node in course["route"]], positions
                 )
+                self.assertEqual(course["route"][-1]["radius_q"], goal_radius_q)
                 expected_flags = [1] + [0] * (len(positions) - 2) + [2]
                 self.assertEqual([node["flags"] for node in course["route"]], expected_flags)
-                expected_radii = [115] + [32] * (len(positions) - 2) + [115]
+                expected_radii = (
+                    [115] + [32] * (len(positions) - 2) + [goal_radius_q]
+                )
                 self.assertEqual([node["radius_q"] for node in course["route"]], expected_radii)
                 self.assertIn("ESTIMATED GAMEPLAY", course["name"])
         self.assertEqual(

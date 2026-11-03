@@ -65,6 +65,7 @@ static const NativeLevel test_level = {
     0.0f,
     false,
     false,
+    false,
 };
 
 static void test_arcade_planar_adapter(void)
@@ -365,6 +366,7 @@ static const NativeLevel next_test_level = {
     0.0f,
     false,
     false,
+    false,
 };
 
 static const NativeHazardSpec test_muncher = {
@@ -404,6 +406,7 @@ static const NativeLevel muncher_test_level = {
     0.0f,
     false,
     false,
+    false,
 };
 
 static const NativeHazardSpec acid_test_spec = {
@@ -441,6 +444,7 @@ static const NativeLevel acid_test_level = {
     0,
     NULL,
     0.0f,
+    false,
     false,
     false,
 };
@@ -486,6 +490,7 @@ static const NativeLevel popup_test_level = {
     0.0f,
     false,
     false,
+    false,
 };
 
 static const CourseSurface wave_test_surface = {
@@ -523,6 +528,7 @@ static const NativeLevel wave_test_level = {
     1,
     NULL,
     0.0f,
+    false,
     false,
     false,
 };
@@ -568,6 +574,64 @@ static bool has_hazard_phase_event(const NativeGame *game, size_t actor_index,
         }
     }
     return false;
+}
+
+static void test_finish_rollthrough(void)
+{
+    NativeLevel coast_level = test_level;
+    NativeLevel stop_level = test_level;
+    NativeGame coast;
+    NativeGame stop;
+    float finish_x;
+    float finish_time_remaining;
+    float finish_elapsed;
+    uint64_t policy_hash;
+
+    puts("finish trigger roll-through");
+    coast_level.goal = (Vec3){0.02f, 0, 0.72f};
+    coast_level.goal_radius = 0.10f;
+    coast_level.finish_rollthrough_enabled = true;
+    stop_level.goal = coast_level.goal;
+    stop_level.goal_radius = coast_level.goal_radius;
+
+    native_game_init(&coast, &coast_level);
+    native_game_start(&coast);
+    coast.countdown_time = 0;
+    coast.marble_velocity.x = 2.0f;
+    native_game_update_controls(&coast, 1.0f / 120.0f,
+                                (NativeControls){0});
+    CHECK(coast.mode == GAME_FINISHED &&
+              has_event(&coast, GAME_EVENT_FINISH, NULL),
+          "crossing the trigger emits one finish event");
+    finish_x = coast.marble_position.x;
+    finish_time_remaining = coast.time_remaining;
+    finish_elapsed = coast.elapsed;
+    for (unsigned tick = 0; tick < 120; ++tick) {
+        native_game_update_controls(&coast, 1.0f / 120.0f,
+                                    (NativeControls){0});
+    }
+    CHECK(coast.mode == GAME_FINISHED &&
+              coast.marble_position.x > finish_x + 0.5f &&
+              coast.time_remaining == finish_time_remaining &&
+              coast.elapsed == finish_elapsed &&
+              !has_event(&coast, GAME_EVENT_FINISH, NULL),
+          "opted-in finish motion coasts through without consuming race time");
+    policy_hash = native_game_state_hash(&coast);
+    coast_level.finish_rollthrough_enabled = false;
+    CHECK(native_game_state_hash(&coast) != policy_hash,
+          "deterministic state identity includes finish roll-through policy");
+
+    native_game_init(&stop, &stop_level);
+    native_game_start(&stop);
+    stop.countdown_time = 0;
+    stop.marble_velocity.x = 2.0f;
+    native_game_update_controls(&stop, 1.0f / 120.0f,
+                                (NativeControls){0});
+    finish_x = stop.marble_position.x;
+    native_game_update_controls(&stop, 1.0f / 120.0f,
+                                (NativeControls){0});
+    CHECK(stop.mode == GAME_FINISHED && stop.marble_position.x == finish_x,
+          "legacy levels retain their frozen finish pose");
 }
 
 static bool drop_until_event(NativeGame *game, float drop_height,
@@ -2851,6 +2915,7 @@ int main(void)
 {
     test_arcade_screen_controls();
     test_arcade_planar_adapter();
+    test_finish_rollthrough();
     test_landing_threshold();
     test_arcade_vertical_adapter();
     test_shatter_lifecycle();

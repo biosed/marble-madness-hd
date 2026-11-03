@@ -430,6 +430,7 @@ static const NativeLevel practice_level = {
     0.0f,
     false,
     false,
+    false,
 };
 
 const NativeLevel *native_practice_level(void)
@@ -2514,7 +2515,9 @@ static void update_playing(NativeGame *game, float dt, float input_x,
     }
 
     if (shattered) {
-        advance_race_clock(game, dt);
+        if (game->mode == GAME_PLAYING) {
+            advance_race_clock(game, dt);
+        }
         return;
     }
 
@@ -2538,6 +2541,10 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             game->air_over_void = true;
         }
         game->fall_time += dt;
+    }
+
+    if (game->mode != GAME_PLAYING) {
+        return;
     }
 
     update_bumpers(game);
@@ -2629,6 +2636,9 @@ void native_game_update_controls(NativeGame *game, float dt,
             }
             update_playing(game, dt, controls.move_x, controls.move_y);
         }
+    } else if (game->mode == GAME_FINISHED &&
+               game->level->finish_rollthrough_enabled) {
+        update_playing(game, dt, 0, 0);
     }
     game->marble_orientation = quaternion_integrate(
         game->marble_orientation, game->marble_angular_velocity, dt);
@@ -2707,6 +2717,8 @@ uint64_t native_game_state_hash(const NativeGame *game)
                       sizeof(game->level->arcade_physics_enabled));
     hash = hash_bytes(hash, &game->level->local_respawn_enabled,
                       sizeof(game->level->local_respawn_enabled));
+    hash = hash_bytes(hash, &game->level->finish_rollthrough_enabled,
+                      sizeof(game->level->finish_rollthrough_enabled));
     hash = hash_bytes(hash, &game->arcade_planar_body,
                       sizeof(game->arcade_planar_body));
     hash = hash_bytes(hash, &game->arcade_vertical_body,
