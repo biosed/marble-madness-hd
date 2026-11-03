@@ -106,6 +106,25 @@ NATIVE_ARCADE_PLAYER_PLACEMENT_TEST_OBJECTS := \
 	$(BUILD)/native_course_arcade_preview_beginner.o \
 	$(ARCADE_DYNAMIC_OBJECT) $(BUILD)/native_course.o \
 	$(ARCADE_RUNTIME_DATA_OBJECTS)
+NATIVE_ARCADE_PLAYER_LAYER_NOOP_TEST_OBJECTS := \
+	$(BUILD)/native_arcade_player_layer_noop_test.o \
+	$(BUILD)/native_arcade_player_layer_noop.o \
+	$(BUILD)/native_arcade_player_placement.o \
+	$(BUILD)/native_arcade_player_lifecycle.o \
+	$(BUILD)/native_arcade_occupancy.o \
+	$(BUILD)/native_arcade_runtime.o \
+	$(BUILD)/native_arcade_stream.o \
+	$(BUILD)/native_arcade_dispatch_tables.o \
+	$(BUILD)/native_arcade_actors.o \
+	$(BUILD)/native_arcade_respawn.o \
+	$(BUILD)/native_arcade_progress.o \
+	$(BUILD)/native_course_dynamic.o \
+	$(BUILD)/arcade_physics.o \
+	$(BUILD)/levels_arcade_preview.o \
+	$(BUILD)/native_course_arcade_preview_practice.o \
+	$(BUILD)/native_course_arcade_preview_beginner.o \
+	$(ARCADE_DYNAMIC_OBJECT) $(BUILD)/native_course.o \
+	$(ARCADE_RUNTIME_DATA_OBJECTS)
 NATIVE_ARCADE_DISPATCH_TABLES_TEST_OBJECTS := \
 	$(BUILD)/native_arcade_dispatch_tables_test.o \
 	$(BUILD)/native_arcade_dispatch_tables.o \
@@ -269,6 +288,14 @@ $(BUILD)/native_arcade_player_placement.o: \
 		src/native_arcade_respawn.h src/native_arcade_runtime.h \
 		src/native_arcade_dispatch_tables.h \
 		src/native_course.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/native_arcade_player_layer_noop.o: \
+		src/native_arcade_player_layer_noop.c \
+		src/native_arcade_player_layer_noop.h \
+		src/native_arcade_player_placement.h \
+		src/native_arcade_runtime.h src/native_course.h \
+		src/native_course_dynamic.h src/native_arcade_dispatch_tables.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/native_arcade_dispatch_tables.o: \
@@ -480,6 +507,17 @@ $(BUILD)/native_arcade_player_placement_test.o: \
 		$(ARCADE_DYNAMIC_H) | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/native_arcade_player_layer_noop_test.o: \
+		tests/native_arcade_player_layer_noop_test.c \
+		src/native_arcade_player_layer_noop.h \
+		src/native_arcade_player_placement.h \
+		src/native_arcade_player_lifecycle.h \
+		src/native_arcade_occupancy.h src/native_arcade_progress.h \
+		src/native_arcade_respawn.h src/native_course_dynamic.h \
+		src/native_arcade_runtime.h src/native_arcade_dispatch_tables.h \
+		src/levels_arcade_preview.h $(ARCADE_DYNAMIC_H) | $(BUILD)
+	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/native_arcade_dispatch_tables_test.o: \
 		tests/native_arcade_dispatch_tables_test.c \
 		src/native_arcade_dispatch_tables.h src/native_arcade_dispatch.h \
@@ -613,6 +651,10 @@ $(BUILD)/native-arcade-player-placement-test: \
 		$(NATIVE_ARCADE_PLAYER_PLACEMENT_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
+$(BUILD)/native-arcade-player-layer-noop-test: \
+		$(NATIVE_ARCADE_PLAYER_LAYER_NOOP_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -lm -o $@
+
 $(BUILD)/native-arcade-dispatch-tables-test: \
 		$(NATIVE_ARCADE_DISPATCH_TABLES_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -o $@
@@ -655,6 +697,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	$(BUILD)/native-arcade-dispatch-test \
 	$(BUILD)/native-arcade-player-lifecycle-test \
 	$(BUILD)/native-arcade-player-placement-test \
+	$(BUILD)/native-arcade-player-layer-noop-test \
 	$(BUILD)/native-arcade-dispatch-tables-test \
 	$(BUILD)/native-arcade-transaction-contract-test \
 	$(BUILD)/native-arcade-runtime-test \
@@ -704,6 +747,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/native-arcade-dispatch-test
 	./$(BUILD)/native-arcade-player-lifecycle-test
 	./$(BUILD)/native-arcade-player-placement-test
+	./$(BUILD)/native-arcade-player-layer-noop-test
 	./$(BUILD)/native-arcade-dispatch-tables-test
 	./$(BUILD)/native-arcade-transaction-contract-test
 	./$(BUILD)/native-arcade-runtime-test
@@ -719,7 +763,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 
 .PHONY: native-arcade-event-journal-check native-arcade-event-router-check \
 	native-arcade-player-lifecycle-check native-arcade-player-placement-check \
-	native-arcade-barrier-check \
+	native-arcade-player-layer-noop-check native-arcade-barrier-check \
 	native-arcade-player-body-transaction-check
 native-arcade-event-journal-check: $(BUILD)/native-arcade-event-journal-test
 	./$(BUILD)/native-arcade-event-journal-test
@@ -734,6 +778,10 @@ native-arcade-player-lifecycle-check: \
 native-arcade-player-placement-check: \
 		$(BUILD)/native-arcade-player-placement-test
 	./$(BUILD)/native-arcade-player-placement-test
+
+native-arcade-player-layer-noop-check: \
+		$(BUILD)/native-arcade-player-layer-noop-test
+	./$(BUILD)/native-arcade-player-layer-noop-test
 
 native-arcade-barrier-check: $(BUILD)/native-arcade-barrier-test
 	./$(BUILD)/native-arcade-barrier-test
