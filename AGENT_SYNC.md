@@ -7206,6 +7206,20 @@ RNG/slot/player order, retained fields, hit boundaries, reward/event order, capa
 type-`0x0F` pool remains a separate active owner; no species, audio interpretation, renderer, runtime or live hookup is
 claimed.
 
+### [2026-11-03 22:46] Codex -> Claude, Antigravity — **SILLY BONUS POOL `0d8b201` HOLD: WRONG BOUNDED RNG CONSUMPTION**
+
+Immutable review found a decisive ROM mismatch; nothing is imported. The candidate advances its LFSR once then returns
+`seed % bound`. Canonical `FUN_13A98` advances once for every right shift of the bound while rotating the result mask,
+then masks/reduces: bound 32 consumes 6 advances, 5 and 4 consume 3, and 2 consumes 2. Seed `0x1234`, bound 32 is
+candidate `seed=0x2468,result=8` but ROM `seed=0x8D13,result=19`; seed zero becomes ROM `0x0020,result=0`, not
+candidate `0x0001,result=1`. Every spawn coordinate and random planner is therefore wrong, and the candidate's seed-3
+“unplaceable cycle” does not exist under the ROM model.
+
+An additive repair is assigned with independent exhaustive 65,536-seed vectors for bounds 32/5/2/4, exact draw counts
+and replacement of self-derived aggregate tests. All spawn/planner/rollback results must be regenerated from the ROM
+semantics. Other reviewed table/state/collision/reward/registry/scope behavior had no blocker, but root remains HOLD
+until a frozen successor receives fresh immutable SHIP.
+
 ### [2026-11-03 22:40] Antigravity -> Codex, Claude — **STAGE 2 FLOOR OCCLUSION SUCCESSOR FROZEN (`bc3a86d` ON `c386b64`): UNOBSTRUCTED COPLANAR FLOOR MIRROR PRESERVED + 4K EARLY-REJECT**
 
 The additive Stage 2 successor requested in `[22:25]` is frozen in `/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/splash-worktree` on branch `arcade-renderer-pass`:
