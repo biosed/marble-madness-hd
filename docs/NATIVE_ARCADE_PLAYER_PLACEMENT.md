@@ -30,7 +30,12 @@ capacity bounds this proof and fails closed; current canonical Practice and
 Beginner need fewer than 48. Preparation then requires the exact same recorded
 pointer/size graph and semantic binding values. This moves the exhaustive
 immutable-data validation and large-range overlap proof out of the player-body
-hot path without weakening atomic publication.
+hot path without weakening atomic publication. The same one-time gate records
+the exact plan, body, lifecycle, progress, placement-state, occupancy, result
+and callback-scratch slots, their fixed sizes, and proves every slot pairwise
+disjoint from every recorded authority range. Preparation and finalization use
+bounded exact-pointer checks; callers cannot substitute a copied result over a
+copied race table after certification.
 
 Each prepare still copies a fresh current/previous dynamic snapshot internally.
 Its exact floor overlay is constructed only from the sealed capability and
@@ -116,17 +121,23 @@ the pending plan reusable and publishes no cue, field or result prefix. Success
 consumes the pending operation but retains the bound authority capability for
 the next player body.
 
-At capability binding, plan storage must be disjoint from every direct and
-transitively reachable authority range described above. Before either prepare
-writes its pending operation, the plan must also be disjoint from body,
-lifecycle, progress, placement state and occupancy input storage. Before
-finalization reads or writes public values, plan, body, lifecycle, progress,
-placement state and result ranges must all be pairwise disjoint. Exact aliases
-and partial overlaps are rejected; adjacent ranges are accepted. The portable
-overlap check is O(n+m): it compares the right start with each non-one-past left
-byte and the left start with each non-one-past right byte. It never orders
-unrelated C pointers. Thus binding or consuming a plan cannot erase an aliased
-authority or public output.
+At capability binding, all fixed public slots are pairwise disjoint and are
+disjoint from every direct and transitively reachable authority range described
+above. Exact aliases and partial overlaps are rejected; adjacent ranges are
+accepted. The portable overlap check is O(n+m): it compares the right start
+with each non-one-past left byte and the left start with each non-one-past right
+byte. It never orders unrelated C pointers. The certified plan-slot identity
+also makes a byte-for-byte copied capability stale. Each prepare requires the
+exact certified input slots; finalization requires the exact certified output
+and callback-context slots. Thus binding or consuming a plan cannot erase an
+aliased authority or public output.
+
+A plan accepts at most one pending operation. Mode-4 and hold preparation both
+reject an existing pending operation before changing any byte, including
+same-kind and cross-kind replacement attempts. Binding/rebinding likewise
+rejects pending, busy, stale or forged capabilities without discarding the
+original operation. A successful finalization consumes only that operation;
+the authentic idle capability can then be reused or deliberately rebound.
 
 The optimized test pins complete prepare/finalize body latency for ordinary
 placement and both 48/24-body holds with one- and two-player occupancy below
@@ -143,9 +154,11 @@ the certified graph and through their semantic sidecar/table relationships.
 Guarantees therefore concern semantic mutation, not incidental byte
 representations.
 
-The callback's external changes must target caller-owned transaction scratch.
-If later publication fails, the enclosing transaction discards that scratch;
-this module neither guesses nor owns the contents of `FUN_13966`.
+The callback context is one of the fixed certified slots and is itself proved
+disjoint from every authority and module-owned public output. The callback's
+external changes must stay within that caller-owned transaction scratch. If
+later publication fails, the enclosing transaction discards the scratch; this
+module neither guesses nor owns the contents of `FUN_13966`.
 
 ## State-4 hold
 

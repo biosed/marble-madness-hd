@@ -104,6 +104,23 @@ typedef struct NativeArcadePlayerPlacementPlan {
     const NativeArcadeRuntime *_runtime;
     const NativeCourseDynamicRuntime *_dynamic_runtime;
     const NativeArcadeRespawnTable *_respawn_table;
+    NativeArcadeBody *_body_slot;
+    NativeArcadePlayerLifecycle *_lifecycle_slot;
+    NativeArcadeProgress *_progress_slot;
+    NativeArcadePlayerPlacementState *_placement_state_slot;
+    const NativeArcadeOccupancySnapshot *_occupancy_slot;
+    NativeArcadePlayerPlacementResult *_result_slot;
+    void *_layer_context_slot;
+    size_t _layer_context_size;
+    const struct NativeArcadePlayerPlacementPlan *_certified_plan_slot;
+    const NativeArcadeBody *_certified_body_slot;
+    const NativeArcadePlayerLifecycle *_certified_lifecycle_slot;
+    const NativeArcadeProgress *_certified_progress_slot;
+    const NativeArcadePlayerPlacementState *_certified_placement_state_slot;
+    const NativeArcadeOccupancySnapshot *_certified_occupancy_slot;
+    const NativeArcadePlayerPlacementResult *_certified_result_slot;
+    const void *_certified_layer_context_slot;
+    size_t _certified_layer_context_size;
     uint32_t _course_id;
     uint16_t _course_version_major;
     uint16_t _course_version_minor;
@@ -137,16 +154,27 @@ void native_arcade_player_placement_plan_init(
 /*
  * One-time immutable-authority certification for a player-owned plan slot.
  * Validation covers the complete course/runtime/table/dynamic pointer graph
- * and proves every retained descriptor/backing range disjoint from plan.
- * Failure leaves plan and all authorities unchanged. The bound plan is reused
- * across prepare/finalize bodies; successful finalization consumes only the
- * pending operation, not this authority capability.
+ * and proves every retained descriptor/backing range disjoint from plan and
+ * every fixed public player/result/occupancy/callback-scratch slot. All fixed
+ * slots are mutually disjoint as well. Failure leaves plan, slots and all
+ * authorities unchanged. A valid idle capability may be rebound; a pending,
+ * busy, stale or forged capability may not. The bound plan is reused across
+ * prepare/finalize bodies; successful finalization consumes only the pending
+ * operation, not this authority capability.
  */
 bool native_arcade_player_placement_plan_bind(
     NativeArcadePlayerPlacementPlan *plan,
     const NativeCourseAsset *course,
     const NativeArcadeRuntime *runtime,
-    const NativeCourseDynamicRuntime *dynamic_runtime);
+    const NativeCourseDynamicRuntime *dynamic_runtime,
+    NativeArcadeBody *body_slot,
+    NativeArcadePlayerLifecycle *lifecycle_slot,
+    NativeArcadeProgress *progress_slot,
+    NativeArcadePlayerPlacementState *placement_state_slot,
+    const NativeArcadeOccupancySnapshot *occupancy_slot,
+    NativeArcadePlayerPlacementResult *result_slot,
+    void *layer_context_slot,
+    size_t layer_context_size);
 
 /* Placement/retry targets are rechecked against this bound table. */
 bool native_arcade_player_placement_result_valid(

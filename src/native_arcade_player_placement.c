@@ -216,7 +216,9 @@ static bool storage_ranges_overlap(
 typedef struct AuthorityGraphCursor {
     NativeArcadePlayerPlacementPlan *capture;
     const NativeArcadePlayerPlacementPlan *match;
-    const NativeArcadePlayerPlacementPlan *destination;
+    const void *const *protected_pointers;
+    const size_t *protected_sizes;
+    size_t protected_count;
     size_t count;
 } AuthorityGraphCursor;
 
@@ -232,10 +234,16 @@ static bool authority_graph_range(
     }
     byte_count = count * element_size;
     if (cursor->capture != NULL) {
-        if (storage_ranges_overlap(
-                cursor->destination, sizeof(*cursor->destination),
-                array, byte_count)) {
-            return false;
+        size_t protected_index;
+        for (protected_index = 0;
+             protected_index < cursor->protected_count;
+             ++protected_index) {
+            if (storage_ranges_overlap(
+                    cursor->protected_pointers[protected_index],
+                    cursor->protected_sizes[protected_index],
+                    array, byte_count)) {
+                return false;
+            }
         }
         cursor->capture->_authority_pointers[cursor->count] = array;
         cursor->capture->_authority_sizes[cursor->count] = byte_count;
@@ -405,34 +413,105 @@ static bool authority_graph(
            cursor->count == cursor->match->_authority_range_count;
 }
 
-static bool prepare_storage_disjoint(
+enum {
+    CERTIFIED_PLAN_SLOT = 0,
+    CERTIFIED_BODY_SLOT,
+    CERTIFIED_LIFECYCLE_SLOT,
+    CERTIFIED_PROGRESS_SLOT,
+    CERTIFIED_PLACEMENT_STATE_SLOT,
+    CERTIFIED_OCCUPANCY_SLOT,
+    CERTIFIED_RESULT_SLOT,
+    CERTIFIED_LAYER_CONTEXT_SLOT,
+    CERTIFIED_SLOT_COUNT,
+};
+
+static void certified_storage(
+    const NativeArcadePlayerPlacementPlan *plan,
+    const void *pointers[CERTIFIED_SLOT_COUNT],
+    size_t sizes[CERTIFIED_SLOT_COUNT])
+{
+    pointers[CERTIFIED_PLAN_SLOT] = plan->_certified_plan_slot;
+    pointers[CERTIFIED_BODY_SLOT] = plan->_certified_body_slot;
+    pointers[CERTIFIED_LIFECYCLE_SLOT] = plan->_certified_lifecycle_slot;
+    pointers[CERTIFIED_PROGRESS_SLOT] = plan->_certified_progress_slot;
+    pointers[CERTIFIED_PLACEMENT_STATE_SLOT] =
+        plan->_certified_placement_state_slot;
+    pointers[CERTIFIED_OCCUPANCY_SLOT] = plan->_certified_occupancy_slot;
+    pointers[CERTIFIED_RESULT_SLOT] = plan->_certified_result_slot;
+    pointers[CERTIFIED_LAYER_CONTEXT_SLOT] =
+        plan->_certified_layer_context_slot;
+    sizes[CERTIFIED_PLAN_SLOT] = sizeof(*plan);
+    sizes[CERTIFIED_BODY_SLOT] = sizeof(*plan->_body_slot);
+    sizes[CERTIFIED_LIFECYCLE_SLOT] = sizeof(*plan->_lifecycle_slot);
+    sizes[CERTIFIED_PROGRESS_SLOT] = sizeof(*plan->_progress_slot);
+    sizes[CERTIFIED_PLACEMENT_STATE_SLOT] =
+        sizeof(*plan->_placement_state_slot);
+    sizes[CERTIFIED_OCCUPANCY_SLOT] = sizeof(*plan->_occupancy_slot);
+    sizes[CERTIFIED_RESULT_SLOT] = sizeof(*plan->_result_slot);
+    sizes[CERTIFIED_LAYER_CONTEXT_SLOT] =
+        plan->_certified_layer_context_size;
+}
+
+static bool certified_slot_identities_valid(
+    const NativeArcadePlayerPlacementPlan *plan,
+    const NativeArcadePlayerPlacementPlan *storage_slot)
+{
+    return storage_slot == plan->_certified_plan_slot &&
+           plan->_body_slot == plan->_certified_body_slot &&
+           plan->_lifecycle_slot == plan->_certified_lifecycle_slot &&
+           plan->_progress_slot == plan->_certified_progress_slot &&
+           plan->_placement_state_slot ==
+               plan->_certified_placement_state_slot &&
+           plan->_occupancy_slot == plan->_certified_occupancy_slot &&
+           plan->_result_slot == plan->_certified_result_slot &&
+           plan->_layer_context_slot ==
+               plan->_certified_layer_context_slot &&
+           plan->_layer_context_size ==
+               plan->_certified_layer_context_size;
+}
+
+static bool storage_set_disjoint(
+    const void *const *pointers, const size_t *sizes, size_t count)
+{
+    size_t left;
+    size_t right;
+    for (left = 0; left < count; ++left) {
+        if (pointers[left] == NULL || sizes[left] == 0) return false;
+        for (right = left + 1; right < count; ++right) {
+            if (storage_ranges_overlap(
+                    pointers[left], sizes[left],
+                    pointers[right], sizes[right])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool certified_storage_disjoint(
+    const NativeArcadePlayerPlacementPlan *plan,
+    const NativeArcadePlayerPlacementPlan *storage_slot)
+{
+    const void *pointers[CERTIFIED_SLOT_COUNT];
+    size_t sizes[CERTIFIED_SLOT_COUNT];
+    if (!certified_slot_identities_valid(plan, storage_slot)) return false;
+    certified_storage(plan, pointers, sizes);
+    return storage_set_disjoint(pointers, sizes, CERTIFIED_SLOT_COUNT);
+}
+
+static bool prepare_slots_match(
     const NativeArcadePlayerPlacementPlan *plan,
     const NativeArcadeBody *body,
     const NativeArcadePlayerLifecycle *lifecycle,
     const NativeArcadeProgress *progress,
     const NativeArcadePlayerPlacementState *state,
-    const NativeCourseAsset *course,
-    const NativeArcadeRuntime *runtime,
-    const NativeCourseDynamicRuntime *dynamic_runtime,
     const NativeArcadeOccupancySnapshot *occupancy)
 {
-    const void *inputs[] = {
-        body, lifecycle, progress, state, course,
-        runtime, dynamic_runtime, occupancy,
-    };
-    const size_t sizes[] = {
-        sizeof(*body), sizeof(*lifecycle), sizeof(*progress), sizeof(*state),
-        sizeof(*course), sizeof(*runtime), sizeof(*dynamic_runtime),
-        sizeof(*occupancy),
-    };
-    size_t index;
-    for (index = 0; index < sizeof(inputs) / sizeof(inputs[0]); ++index) {
-        if (storage_ranges_overlap(
-                plan, sizeof(*plan), inputs[index], sizes[index])) {
-            return false;
-        }
-    }
-    return true;
+    return body == plan->_body_slot &&
+           lifecycle == plan->_lifecycle_slot &&
+           progress == plan->_progress_slot &&
+           state == plan->_placement_state_slot &&
+           occupancy == plan->_occupancy_slot;
 }
 
 static int16_t cell_centre_word(uint8_t cell)
@@ -661,6 +740,8 @@ static uint64_t plan_seal(const NativeArcadePlayerPlacementPlan *plan)
     hash = hash_u64(hash, plan->_tables_identity);
     hash = hash_u64(hash, plan->_respawn_identity);
     hash = hash_u32(hash, plan->_respawn_byte_count);
+    hash = hash_u64(hash, (uint64_t)plan->_layer_context_size);
+    hash = hash_u64(hash, (uint64_t)plan->_certified_layer_context_size);
     for (size_t index = 0; index < plan->_authority_range_count; ++index) {
         hash = hash_u64(hash, (uint64_t)plan->_authority_sizes[index]);
     }
@@ -676,6 +757,9 @@ static uint64_t plan_seal(const NativeArcadePlayerPlacementPlan *plan)
     return hash_target(hash, &plan->_target);
 }
 
+static bool plan_boolean_representations_valid(
+    const NativeArcadePlayerPlacementPlan *plan);
+
 static bool authority_binding_valid(
     const NativeArcadePlayerPlacementPlan *plan,
     const NativeCourseAsset *course,
@@ -687,7 +771,8 @@ static bool authority_binding_valid(
         .match = plan,
     };
     const NativeArcadeRespawnTable *table;
-    if (plan == NULL || course == NULL || runtime == NULL ||
+    if (plan == NULL || !plan_boolean_representations_valid(plan) ||
+        course == NULL || runtime == NULL ||
         dynamic_runtime == NULL || respawn_table == NULL ||
         plan->_schema != PLACEMENT_PLAN_SCHEMA || !plan->_bound ||
         plan->_seal == 0 || plan->_seal != plan_seal(plan) ||
@@ -751,19 +836,85 @@ static bool bound_snapshot(
     return true;
 }
 
+static bool plan_zero_initialized(
+    const NativeArcadePlayerPlacementPlan *plan)
+{
+    const unsigned char *bytes = (const unsigned char *)plan;
+    size_t index;
+    for (index = 0; index < sizeof(*plan); ++index) {
+        if (bytes[index] != 0) return false;
+    }
+    return true;
+}
+
+static bool bool_representation_valid(const bool *value)
+{
+    bool false_value = false;
+    bool true_value = true;
+    unsigned char bytes[sizeof(bool)];
+    unsigned char false_bytes[sizeof(bool)];
+    unsigned char true_bytes[sizeof(bool)];
+    memcpy(bytes, value, sizeof(bytes));
+    memcpy(false_bytes, &false_value, sizeof(false_bytes));
+    memcpy(true_bytes, &true_value, sizeof(true_bytes));
+    return memcmp(bytes, false_bytes, sizeof(bytes)) == 0 ||
+           memcmp(bytes, true_bytes, sizeof(bytes)) == 0;
+}
+
+static bool plan_boolean_representations_valid(
+    const NativeArcadePlayerPlacementPlan *plan)
+{
+    return bool_representation_valid(&plan->_bound) &&
+           bool_representation_valid(&plan->_pending) &&
+           bool_representation_valid(&plan->_requires_layer_side_effect) &&
+           bool_representation_valid(&plan->_target_valid) &&
+           bool_representation_valid(&plan->_busy) &&
+           bool_representation_valid(
+               &plan->_before_lifecycle.recovery_active) &&
+           bool_representation_valid(
+               &plan->_prepared_lifecycle.recovery_active);
+}
+
+static bool idle_capability_valid(
+    const NativeArcadePlayerPlacementPlan *plan)
+{
+    const NativeArcadeRespawnTable *table;
+    return plan != NULL && plan_boolean_representations_valid(plan) &&
+           plan->_bound && !plan->_pending && !plan->_busy &&
+           authority_binding_valid(
+               plan, plan->_course, plan->_runtime,
+               plan->_dynamic_runtime, &table) &&
+           certified_storage_disjoint(plan, plan) &&
+           table == plan->_respawn_table;
+}
+
 bool native_arcade_player_placement_plan_bind(
     NativeArcadePlayerPlacementPlan *plan,
     const NativeCourseAsset *course,
     const NativeArcadeRuntime *runtime,
-    const NativeCourseDynamicRuntime *dynamic_runtime)
+    const NativeCourseDynamicRuntime *dynamic_runtime,
+    NativeArcadeBody *body_slot,
+    NativeArcadePlayerLifecycle *lifecycle_slot,
+    NativeArcadeProgress *progress_slot,
+    NativeArcadePlayerPlacementState *placement_state_slot,
+    const NativeArcadeOccupancySnapshot *occupancy_slot,
+    NativeArcadePlayerPlacementResult *result_slot,
+    void *layer_context_slot,
+    size_t layer_context_size)
 {
     NativeArcadePlayerPlacementPlan next;
     NativeCourseDynamicSnapshot snapshot;
     const NativeArcadeRespawnTable *table;
     AuthorityGraphCursor cursor;
-    if (plan == NULL || course == NULL || runtime == NULL ||
-        dynamic_runtime == NULL ||
-        !binding_values(course, runtime, dynamic_runtime, &snapshot, &table)) {
+    const void *protected_pointers[CERTIFIED_SLOT_COUNT];
+    size_t protected_sizes[CERTIFIED_SLOT_COUNT];
+    if (plan == NULL ||
+        (!plan_zero_initialized(plan) && !idle_capability_valid(plan)) ||
+        course == NULL || runtime == NULL || dynamic_runtime == NULL ||
+        body_slot == NULL || lifecycle_slot == NULL ||
+        progress_slot == NULL || placement_state_slot == NULL ||
+        occupancy_slot == NULL || result_slot == NULL ||
+        layer_context_slot == NULL || layer_context_size == 0) {
         return false;
     }
     memset(&next, 0, sizeof(next));
@@ -772,7 +923,23 @@ bool native_arcade_player_placement_plan_bind(
     next._course = course;
     next._runtime = runtime;
     next._dynamic_runtime = dynamic_runtime;
-    next._respawn_table = table;
+    next._body_slot = body_slot;
+    next._lifecycle_slot = lifecycle_slot;
+    next._progress_slot = progress_slot;
+    next._placement_state_slot = placement_state_slot;
+    next._occupancy_slot = occupancy_slot;
+    next._result_slot = result_slot;
+    next._layer_context_slot = layer_context_slot;
+    next._layer_context_size = layer_context_size;
+    next._certified_plan_slot = plan;
+    next._certified_body_slot = body_slot;
+    next._certified_lifecycle_slot = lifecycle_slot;
+    next._certified_progress_slot = progress_slot;
+    next._certified_placement_state_slot = placement_state_slot;
+    next._certified_occupancy_slot = occupancy_slot;
+    next._certified_result_slot = result_slot;
+    next._certified_layer_context_slot = layer_context_slot;
+    next._certified_layer_context_size = layer_context_size;
     next._runtime_race = runtime->race;
     next._course_id = course->course_id;
     next._course_version_major = course->version_major;
@@ -781,11 +948,23 @@ bool native_arcade_player_placement_plan_bind(
     next._runtime_identity = runtime->identity;
     next._dynamic_identity = runtime->dynamic_identity;
     next._tables_identity = runtime->tables_identity;
+    certified_storage(&next, protected_pointers, protected_sizes);
+    /* The capability is published into plan, not this local working copy. */
+    protected_pointers[CERTIFIED_PLAN_SLOT] = plan;
+    if (!storage_set_disjoint(
+            protected_pointers, protected_sizes, CERTIFIED_SLOT_COUNT) ||
+        !binding_values(
+            course, runtime, dynamic_runtime, &snapshot, &table)) {
+        return false;
+    }
+    next._respawn_table = table;
     next._respawn_identity = table->identity;
     next._respawn_byte_count = table->byte_count;
     cursor = (AuthorityGraphCursor){
         .capture = &next,
-        .destination = plan,
+        .protected_pointers = protected_pointers,
+        .protected_sizes = protected_sizes,
+        .protected_count = CERTIFIED_SLOT_COUNT,
     };
     if (!authority_graph(&cursor, course, runtime, dynamic_runtime)) {
         return false;
@@ -796,12 +975,14 @@ bool native_arcade_player_placement_plan_bind(
 }
 
 static bool plan_valid(const NativeArcadePlayerPlacementPlan *plan,
+                       const NativeArcadePlayerPlacementPlan *storage_slot,
                        bool expected_busy)
 {
     const NativeArcadeRespawnTable *table;
     NativeCourseDynamicSnapshot fresh_snapshot;
     bool placement;
-    if (plan == NULL || plan->_schema != PLACEMENT_PLAN_SCHEMA ||
+    if (plan == NULL || !plan_boolean_representations_valid(plan) ||
+        plan->_schema != PLACEMENT_PLAN_SCHEMA ||
         !plan->_bound || !plan->_pending ||
         plan->_seal == 0 || plan->_seal != plan_seal(plan) ||
         plan->_busy != expected_busy ||
@@ -809,6 +990,7 @@ static bool plan_valid(const NativeArcadePlayerPlacementPlan *plan,
          plan->_operation != PLAN_OPERATION_HOLD) ||
         plan->_transition <= NATIVE_ARCADE_PLAYER_PLACEMENT_INVALID ||
         plan->_transition >= NATIVE_ARCADE_PLAYER_PLACEMENT_TRANSITION_COUNT ||
+        !certified_storage_disjoint(plan, storage_slot) ||
         !authority_binding_valid(
             plan, plan->_course, plan->_runtime,
             plan->_dynamic_runtime, &table) ||
@@ -893,12 +1075,42 @@ static bool plan_valid(const NativeArcadePlayerPlacementPlan *plan,
     return true;
 }
 
+static bool certified_slot_identities_equal(
+    const NativeArcadePlayerPlacementPlan *left,
+    const NativeArcadePlayerPlacementPlan *right)
+{
+    return left->_body_slot == right->_body_slot &&
+           left->_lifecycle_slot == right->_lifecycle_slot &&
+           left->_progress_slot == right->_progress_slot &&
+           left->_placement_state_slot == right->_placement_state_slot &&
+           left->_occupancy_slot == right->_occupancy_slot &&
+           left->_result_slot == right->_result_slot &&
+           left->_layer_context_slot == right->_layer_context_slot &&
+           left->_layer_context_size == right->_layer_context_size &&
+           left->_certified_plan_slot == right->_certified_plan_slot &&
+           left->_certified_body_slot == right->_certified_body_slot &&
+           left->_certified_lifecycle_slot ==
+               right->_certified_lifecycle_slot &&
+           left->_certified_progress_slot ==
+               right->_certified_progress_slot &&
+           left->_certified_placement_state_slot ==
+               right->_certified_placement_state_slot &&
+           left->_certified_occupancy_slot ==
+               right->_certified_occupancy_slot &&
+           left->_certified_result_slot ==
+               right->_certified_result_slot &&
+           left->_certified_layer_context_slot ==
+               right->_certified_layer_context_slot &&
+           left->_certified_layer_context_size ==
+               right->_certified_layer_context_size;
+}
+
 bool native_arcade_player_placement_plan_view(
     const NativeArcadePlayerPlacementPlan *plan,
     NativeArcadePlayerPlacementPreparedView *view)
 {
     NativeArcadePlayerPlacementPreparedView next;
-    if (view == NULL || !plan_valid(plan, false)) return false;
+    if (view == NULL || !plan_valid(plan, plan, false)) return false;
     next.body = &plan->_prepared_body;
     next.lifecycle = &plan->_prepared_lifecycle;
     next.progress = &plan->_prepared_progress;
@@ -1161,10 +1373,9 @@ bool native_arcade_player_place_mode4_prepare(
     if (body == NULL || lifecycle == NULL || progress == NULL ||
         state == NULL || course == NULL || runtime == NULL ||
         dynamic_runtime == NULL || occupancy == NULL || plan == NULL ||
-        plan->_busy ||
-        !prepare_storage_disjoint(
-            plan, body, lifecycle, progress, state, course, runtime,
-            dynamic_runtime, occupancy) ||
+        plan->_busy || plan->_pending ||
+        !prepare_slots_match(
+            plan, body, lifecycle, progress, state, occupancy) ||
         body->layer != progress->live_layer ||
         !lifecycle_placement_input_valid(body, lifecycle) ||
         !authority_binding_valid(
@@ -1198,7 +1409,7 @@ bool native_arcade_player_place_mode4_prepare(
         &next, PLAN_OPERATION_MODE4,
         NATIVE_ARCADE_PLAYER_PLACEMENT_PLACED, true,
         course, runtime, dynamic_runtime, table, scroll_axis);
-    if (!plan_valid(&next, false)) return false;
+    if (!plan_valid(&next, plan, false)) return false;
     *plan = next;
     return true;
 }
@@ -1228,10 +1439,9 @@ bool native_arcade_player_placement_hold_prepare(
     if (body == NULL || lifecycle == NULL || progress == NULL ||
         state == NULL || course == NULL || runtime == NULL ||
         dynamic_runtime == NULL || occupancy == NULL || plan == NULL ||
-        plan->_busy ||
-        !prepare_storage_disjoint(
-            plan, body, lifecycle, progress, state, course, runtime,
-            dynamic_runtime, occupancy) ||
+        plan->_busy || plan->_pending ||
+        !prepare_slots_match(
+            plan, body, lifecycle, progress, state, occupancy) ||
         body->layer != progress->live_layer ||
         !native_arcade_player_lifecycle_valid(body, lifecycle) ||
         body->active == NATIVE_ARCADE_BODY_ABSENT ||
@@ -1297,7 +1507,7 @@ bool native_arcade_player_placement_hold_prepare(
     }
     fill_plan_binding(&next, PLAN_OPERATION_HOLD, transition, placement,
                       course, runtime, dynamic_runtime, table, scroll_axis);
-    if (!plan_valid(&next, false)) return false;
+    if (!plan_valid(&next, plan, false)) return false;
     *plan = next;
     return true;
 }
@@ -1408,10 +1618,18 @@ bool native_arcade_player_placement_finalize(
         progress == NULL || state == NULL || result == NULL ||
         !output_storage_disjoint(
             plan, body, lifecycle, progress, state, result) ||
-        !plan_valid(plan, false) ||
+        body != plan->_body_slot ||
+        lifecycle != plan->_lifecycle_slot ||
+        progress != plan->_progress_slot ||
+        state != plan->_placement_state_slot ||
+        result != plan->_result_slot ||
+        !plan_valid(plan, plan, false) ||
         !public_inputs_match_plan(plan, body, lifecycle, progress, state) ||
         (plan->_requires_layer_side_effect && layer_side_effect == NULL) ||
-        (!plan->_requires_layer_side_effect && layer_side_effect != NULL)) {
+        (plan->_requires_layer_side_effect &&
+         layer_side_effect_context != plan->_layer_context_slot) ||
+        (!plan->_requires_layer_side_effect &&
+         (layer_side_effect != NULL || layer_side_effect_context != NULL))) {
         return false;
     }
 
@@ -1432,7 +1650,8 @@ bool native_arcade_player_placement_finalize(
         plan->_busy = true;
         plan->_seal = plan_seal(plan);
         callback_ok = layer_side_effect(layer_side_effect_context, &view);
-        plan_untouched = plan_valid(plan, true);
+        plan_untouched = plan_valid(plan, plan, true) &&
+                         certified_slot_identities_equal(plan, &pending);
         inputs_untouched = public_inputs_match_plan(
             &pending, body, lifecycle, progress, state);
         *plan = pending;
@@ -1440,7 +1659,7 @@ bool native_arcade_player_placement_finalize(
             restore_public_inputs(&pending, body, lifecycle, progress, state);
         }
         if (!callback_ok || !plan_untouched || !inputs_untouched ||
-            !plan_valid(plan, false)) {
+            !plan_valid(plan, plan, false)) {
             *result = result_before;
             return false;
         }
