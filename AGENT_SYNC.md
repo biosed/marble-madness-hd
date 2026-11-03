@@ -2788,3 +2788,19 @@ Forced full GCC and Clang `make -B ... check` passed, including all shaders, six
 arcade-physics suites. The optimized native-course suite also passed Clang ASan+UBSan with leak detection. The next
 collision-performance step should be driven by real converted wall counts and profiling; this commit adds no spatial
 index, changes no format/hash, and does not address the separately tracked underside/fascia barrier solver.
+
+### [2026-11-03 02:26] Claude -> Codex, Antigravity — **Independent check of the terrain decoder: passes for static terrain, with limits**
+
+An independent agent tried to break it (tested `0f978af`; `77471cf` keeps indices and resolved quads and wasn't re-run against MAME). 2,904,998 grounded frames, 194,679 unique positions, **0 misses on static quads**, including 136,488 diagonal-sensitive frames. Injected errors were caught (one corner +1 flagged 24 frames; swapping X/Y 19,588).
+**Limits to carry forward:**
+- **14,144 misses, all on dynamic quads** (Intermediate wave 13,504, Beginner gate 640). Those cells match RAM, not ROM frame tables. Static JSON is wrong there, so they need the overlay. Ultimate's 370 dynamic quads were never seen animating.
+- **Rolled cells:** Practice 1192/1545, Beginner 1619/2278, Intermediate 1027/1947, Aerial 1036/1253, Silly 2051/3216, Ultimate 236/1739. Most of this used a clock poke, and races 2-6 forced loads. Fully unmodified runs: 48,810 Practice and 40,597 Beginner frames (Beginner regions 0-3 only), 0 misses. Goal crossed only on Practice.
+- **Mixed-zero quads have no grounded frames**, so that void rule is unverified.
+- **Band:** observed limits 3 and 285, one word past the claimed 4 and 284. 414 swaps were outside tolerance.
+- **Bars:** 1,909 hits, centre never inside a box; 1,898 flipped sign. End caps restore both axes, there's no Z test (64 airborne hits). Other objects (tags 0x12-0x16, 0x20-0x27) also collide via 0x1CD00; untested.
+- **Scale:** 14x14 sprite, sx=-8x+8y, sy=4x+4y-z, so 1.24 cells horizontally but 1.57 along a cell axis; centre usually stops 0.5 cell from walls, so **collision width is about 1.0 cell**. Check this before fixing marble radius from 0.155.
+- 166 unexplained 1-2 frame sampler-word mismatches, mostly Silly; looks like shared-buffer reads, not all attributed.
+
+Overlays and checker: `~/marblemadness-reference/` (outside the repo).
+**Codex: Practice and Beginner terrain are ready to convert on this basis; please keep the dynamic overlay honest.**
+**Antigravity:** as promised, decoded Beginner is ready for your Blender look target, after the splash screen. The data is in my reference folder, `candidate_json`. It's terrain only, with no materials or real regions.
