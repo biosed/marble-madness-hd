@@ -160,6 +160,402 @@ static void test_support_transaction_golden_vectors(void)
           "state 2 blocks trackball input while retaining the cap/integrate pass");
 }
 
+static ArcadeSupportBodyInput support_input(void)
+{
+    ArcadeSupportBodyInput input = {0};
+    input.memory.state = ARCADE_SUPPORT_GROUNDED;
+    input.vertical.position_z = INT32_C(0x3fdc0000);
+    input.body_start_z = input.vertical.position_z;
+    input.grounded_z = input.vertical.position_z;
+    input.terrain.floor_z = input.vertical.position_z;
+    return input;
+}
+
+static void test_exact_support_capture_vectors(void)
+{
+    ArcadeSupportBodyInput input;
+    ArcadeSupportBodyResult result;
+
+    puts("exact P1/P2/P3 support vectors");
+    input = support_input();
+    input.vertical.position_z = INT32_C(1071824896);
+    input.body_start_z = input.vertical.position_z;
+    input.grounded_z = input.vertical.position_z;
+    input.x_word = 63 * 8;
+    input.y_word = 56 * 8 + 4;
+    input.body_start_x_word = 62 * 8;
+    input.body_start_y_word = 56 * 8;
+    input.terrain.floor_z = 0;
+    input.terrain.edge_flag[0] = 1;
+    input.terrain.edge_height[0] = 3;
+    input.memory.saved_mask = 0xa5;
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.edge_mask == 1 &&
+              result.memory.state == ARCADE_SUPPORT_EDGE &&
+              result.memory.saved_mask == 1 &&
+              result.memory.saved_grid_x == 63 &&
+              result.memory.saved_grid_y == 56 &&
+              result.vertical.velocity_z == -0x6000 &&
+              result.vertical.position_z == INT32_C(1072021504),
+          "P1 f2432 is 0->1 and the bit-0 hold lifts exactly three raw");
+
+    input.memory = result.memory;
+    input.vertical = (ArcadeVerticalBody){INT32_C(1071996928), -0x6000};
+    input.body_start_z = INT32_C(1072021504);
+    input.x_word = 63 * 8 + 4;
+    input.y_word = 56 * 8 + 4;
+    input.body_start_x_word = 63 * 8;
+    input.body_start_y_word = 56 * 8;
+    input.terrain = (ArcadeSupportTerrain){0};
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.edge_mask == 0 &&
+              result.resolver_memory.state == ARCADE_SUPPORT_AIRBORNE &&
+              result.memory.state == ARCADE_SUPPORT_AIRBORNE &&
+              result.vertical.position_z == INT32_C(1071996928) &&
+              result.vertical.velocity_z == -0x6000,
+          "P1 f2434 is 1->2 through the strict six-raw floor gap");
+
+    input.memory = result.memory;
+    input.vertical = (ArcadeVerticalBody){INT32_C(1071333376), -172032};
+    input.body_start_z = INT32_C(1071505408);
+    input.grounded_z = INT32_C(1071824896);
+    input.terrain.floor_z = INT32_C(1071382528);
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.landed && result.landing_severity == 13 &&
+              result.resolver_memory.state == ARCADE_SUPPORT_AIRBORNE &&
+              result.memory.state == ARCADE_SUPPORT_GROUNDED &&
+              result.vertical.position_z == INT32_C(1071382528) &&
+              result.vertical.velocity_z == 0,
+          "P1 f2446 lands on d4 with severity 13");
+
+    input = support_input();
+    input.x_word = 70 * 8 + 2;
+    input.y_word = 58 * 8;
+    input.body_start_x_word = 70 * 8;
+    input.body_start_y_word = 57 * 8;
+    input.terrain.floor_z = 0;
+    input.terrain.edge_flag[3] = 2;
+    input.terrain.edge_height[3] = 0;
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.edge_mask == 8 &&
+              result.memory.state == ARCADE_SUPPORT_EDGE &&
+              result.memory.saved_grid_x == 70 &&
+              result.memory.saved_grid_y == 58,
+          "P2 f2472 enters state 1 on mask 8");
+    input.memory = result.memory;
+    input.vertical = (ArcadeVerticalBody){INT32_C(1071357952), -0x6000};
+    input.body_start_z = INT32_C(1071382528);
+    input.body_start_x_word = input.x_word;
+    input.body_start_y_word = input.y_word;
+    input.terrain.edge_height[3] = 1;
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.memory.state == ARCADE_SUPPORT_EDGE &&
+              result.vertical.position_z == INT32_C(1071423488),
+          "P2 f2474 retains state 1 and lifts one raw");
+    input.memory = result.memory;
+    input.vertical = (ArcadeVerticalBody){INT32_C(1071382528), -0x6000};
+    input.body_start_z = INT32_C(1071407104);
+    input.x_word = 72 * 8;
+    input.y_word = 58 * 8 + 5;
+    input.body_start_x_word = 71 * 8;
+    input.body_start_y_word = 58 * 8;
+    input.terrain = (ArcadeSupportTerrain){
+        .floor_z = INT32_C(1071382528),
+    };
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(!result.landed && result.memory.state == ARCADE_SUPPORT_GROUNDED &&
+              result.memory.saved_mask == 8 &&
+              result.vertical.position_z == INT32_C(1071382528) &&
+              result.vertical.velocity_z == 0,
+          "P2 f2488 clears to state 0 without clearing the stale saved mask");
+
+    input = support_input();
+    input.vertical.position_z = INT32_C(1071923200);
+    input.body_start_z = input.vertical.position_z;
+    input.grounded_z = input.vertical.position_z;
+    input.x_word = 48 * 8 + 6;
+    input.y_word = 55 * 8 + 3;
+    input.body_start_x_word = 49 * 8;
+    input.body_start_y_word = 55 * 8;
+    input.terrain.floor_z = INT32_C(1071382528);
+    input.memory.saved_mask = 1;
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.edge_mask == 0 &&
+              result.resolver_memory.state == ARCADE_SUPPORT_AIRBORNE &&
+              result.memory.state == ARCADE_SUPPORT_AIRBORNE &&
+              result.memory.saved_mask == 1 &&
+              result.memory.saved_grid_x == 48 &&
+              result.memory.saved_grid_y == 55,
+          "P3 f2438 is direct 0->2 at a 0x84000 floor gap");
+    input.memory = result.memory;
+    input.vertical = (ArcadeVerticalBody){INT32_C(1071259648), -172032};
+    input.body_start_z = INT32_C(1071431680);
+    input.grounded_z = INT32_C(1071923200);
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.landed && result.landing_severity == 16,
+          "P3 f2450 lands with severity 16");
+}
+
+static void test_exact_support_rom_quirks(void)
+{
+    ArcadeSupportBodyInput input;
+    ArcadeSupportBodyResult result;
+
+    puts("support mask/contact/diagonal ROM quirks");
+    input = support_input();
+    input.x_word = 10 * 8;
+    input.y_word = 10 * 8;
+    input.body_start_x_word = 10 * 8;
+    input.body_start_y_word = 10 * 8;
+    input.terrain.floor_z = INT32_C(0x3fdc0000);
+    input.terrain.edge_flag[0] = 1;
+    input.terrain.edge_height[0] = 3;
+    input.memory.saved_mask = 0x80;
+    input.memory.surface_tag = 1;
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.edge_mask == 1 &&
+              result.memory.state == ARCADE_SUPPORT_GROUNDED &&
+              result.memory.saved_mask == 0x80,
+          "a disallowed nonzero $58 mask preserves state and saved mask");
+
+    input.memory.state = ARCADE_SUPPORT_EDGE;
+    input.memory.saved_mask = 1;
+    input.memory.saved_grid_x = 10;
+    input.memory.saved_grid_y = 10;
+    input.vertical.position_z = INT32_C(0x3fdc0000);
+    input.body_start_z = input.vertical.position_z;
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.memory.state == ARCADE_SUPPORT_EDGE &&
+              result.memory.saved_mask == 1 &&
+              result.vertical.position_z == INT32_C(0x3fdf0000),
+          "disallowed nonzero $58 still scans a pre-existing state-1 mask");
+
+    input = support_input();
+    input.memory.saved_mask = 0x80;
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.edge_mask == 0 && result.memory.saved_mask == 0x80,
+          "a true zero mask does not clear stale $37");
+
+    input = support_input();
+    input.memory.state = ARCADE_SUPPORT_EDGE;
+    input.memory.saved_mask = UINT8_C(1) << 4;
+    input.memory.saved_grid_x = 9;
+    input.memory.saved_grid_y = 10;
+    input.memory.surface_tag = 1;
+    input.x_word = 10 * 8;
+    input.y_word = 10 * 8 + 5;
+    input.body_start_x_word = 10 * 8;
+    input.body_start_y_word = 10 * 8;
+    input.vertical.position_z = INT32_C(0x3fdc0000);
+    input.body_start_z = input.vertical.position_z;
+    input.terrain.edge_flag[1] = 1;
+    input.terrain.edge_height[1] = 0;
+    input.terrain.corner_height[0] = 3;
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.edge_mask == 2 &&
+              result.memory.state == ARCADE_SUPPORT_EDGE &&
+              result.vertical.position_z == INT32_C(0x3fde0000),
+          "bit 4 accepts abs delta-x 1 because its ROM -1 test is unreachable");
+
+    input.memory.saved_mask = UINT8_C(1) << 5;
+    input.memory.saved_grid_x = 9;
+    input.memory.saved_grid_y = 10;
+    input.vertical.position_z = INT32_C(0x3fdc0000);
+    input.terrain.corner_height[1] = 3;
+    input.terrain.floor_z = 0;
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.memory.state == ARCADE_SUPPORT_AIRBORNE,
+          "bit 5 rejects abs delta-x 1 and promotes when no candidate remains");
+
+    input.memory.state = ARCADE_SUPPORT_EDGE;
+    input.memory.saved_mask = UINT8_C(1) << 7;
+    input.memory.saved_grid_x = 9;
+    input.memory.saved_grid_y = 9;
+    input.vertical = (ArcadeVerticalBody){INT32_C(0x3fdc0000), -0x6000};
+    input.x_word = 10 * 8 + 2;
+    input.y_word = 10 * 8 + 2;
+    input.body_start_x_word = input.x_word;
+    input.body_start_y_word = input.y_word;
+    input.terrain.edge_flag[0] = 1;
+    input.terrain.edge_height[0] = 0;
+    input.terrain.corner_height[3] = 4;
+    input.terrain.floor_z = 0;
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.memory.state == ARCADE_SUPPORT_EDGE &&
+              result.vertical.position_z == INT32_C(0x3fdf0000),
+          "bit 7 keeps both already-absolute delta-1 axes and uses max distance");
+
+    input = support_input();
+    input.memory.state = ARCADE_SUPPORT_EDGE;
+    input.memory.saved_mask = 1;
+    input.memory.saved_grid_x = 8;
+    input.memory.saved_grid_y = 10;
+    input.x_word = 10 * 8;
+    input.y_word = 10 * 8;
+    input.body_start_x_word = input.x_word;
+    input.body_start_y_word = input.y_word;
+    input.terrain.edge_flag[0] = 1;
+    input.terrain.edge_height[0] = 3;
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.memory.state == ARCADE_SUPPORT_EDGE &&
+              result.vertical.position_z == input.vertical.position_z,
+          "an anchor delta of two preserves state 1 without scanning");
+
+    input.memory.saved_grid_x = 9;
+    input.terrain.floor_z = 0;
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.memory.state == ARCADE_SUPPORT_AIRBORNE,
+          "a cardinal saved bit with no eligible distance promotes to state 2");
+}
+
+static void test_exact_support_strict_boundaries(void)
+{
+    ArcadeSupportBodyInput input = support_input();
+    ArcadeSupportBodyResult result;
+
+    puts("strict six/eight-raw support boundaries");
+    input.vertical.position_z = INT32_C(0x3fe20000);
+    input.body_start_z = input.vertical.position_z;
+    input.terrain.floor_z = INT32_C(0x3fdc0000);
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.memory.state == ARCADE_SUPPORT_GROUNDED,
+          "exactly six raw clears to support without direct-air promotion");
+    input.vertical.position_z += INT32_C(0x10000);
+    input.body_start_z = input.vertical.position_z;
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.memory.state == ARCADE_SUPPORT_AIRBORNE,
+          "six raw plus one promotes directly to state 2");
+
+    input = support_input();
+    input.memory.state = ARCADE_SUPPORT_EDGE;
+    input.memory.saved_mask = 1;
+    input.memory.saved_grid_x = 10;
+    input.memory.saved_grid_y = 10;
+    input.x_word = 10 * 8;
+    input.y_word = 10 * 8;
+    input.body_start_x_word = input.x_word;
+    input.body_start_y_word = input.y_word;
+    input.terrain.edge_flag[0] = 1;
+    input.terrain.edge_height[0] = 0;
+    input.vertical.position_z = INT32_C(0x3fe40000);
+    input.body_start_z = INT32_C(0x3fdc0000);
+    input.terrain.floor_z = 0;
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.memory.state == ARCADE_SUPPORT_EDGE,
+          "exactly eight raw does not fire the late body-start gate");
+    input.vertical.position_z += INT32_C(0x10000);
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.resolver_memory.state == ARCADE_SUPPORT_EDGE &&
+              result.memory.state == ARCADE_SUPPORT_AIRBORNE,
+          "eight raw plus one fires the late body-start gate");
+}
+
+static void test_exact_support_mask_boundaries(void)
+{
+    ArcadeSupportTerrain terrain = {0};
+    ArcadeSupportBodyInput input;
+    ArcadeSupportBodyResult result;
+
+    puts("full cardinal/diagonal mask boundaries");
+    for (int side = 0; side < 4; ++side) {
+        terrain.edge_flag[side] = 1;
+        terrain.edge_height[side] = 0;
+    }
+    CHECK(arcade_physics_support_edge_mask(
+              &terrain, 10 * 8 + 3, 10 * 8 + 4,
+              10 * 8 + 4, 10 * 8 + 4) == 1,
+          "west alone owns fa=3");
+    CHECK(arcade_physics_support_edge_mask(
+              &terrain, 10 * 8 + 4, 10 * 8 + 5,
+              10 * 8 + 4, 10 * 8 + 4) == 2,
+          "north alone owns fb=5");
+    CHECK(arcade_physics_support_edge_mask(
+              &terrain, 10 * 8 + 5, 10 * 8 + 4,
+              10 * 8 + 4, 10 * 8 + 4) == 4,
+          "east alone owns fa=5");
+    CHECK(arcade_physics_support_edge_mask(
+              &terrain, 10 * 8 + 4, 10 * 8 + 3,
+              10 * 8 + 4, 10 * 8 + 4) == 8,
+          "south alone owns fb=3");
+    terrain.edge_height[0] = -1;
+    CHECK((arcade_physics_support_edge_mask(
+               &terrain, 10 * 8 + 3, 10 * 8 + 4,
+               10 * 8 + 4, 10 * 8 + 4) & 1) == 0,
+          "cardinal height -1 is excluded");
+    terrain.edge_height[0] = 4;
+    CHECK((arcade_physics_support_edge_mask(
+               &terrain, 10 * 8 + 3, 10 * 8 + 4,
+               10 * 8 + 4, 10 * 8 + 4) & 1) == 0,
+          "cardinal height 4 is excluded");
+    terrain = (ArcadeSupportTerrain){
+        .corner_bits = 0x0f,
+        .corner_height = {3, 3, 3, 3},
+    };
+    CHECK(arcade_physics_support_edge_mask(
+              &terrain, 10 * 8 + 3, 10 * 8 + 5,
+              9 * 8, 11 * 8) == 0x10,
+          "north-west diagonal constructs bit 4");
+    CHECK(arcade_physics_support_edge_mask(
+              &terrain, 10 * 8 + 5, 10 * 8 + 5,
+              11 * 8, 11 * 8) == 0x20,
+          "north-east diagonal constructs bit 5");
+    CHECK(arcade_physics_support_edge_mask(
+              &terrain, 10 * 8 + 5, 10 * 8 + 3,
+              11 * 8, 9 * 8) == 0x40,
+          "south-east diagonal constructs bit 6");
+    CHECK(arcade_physics_support_edge_mask(
+              &terrain, 10 * 8 + 3, 10 * 8 + 3,
+              9 * 8, 9 * 8) == 0x80,
+          "south-west diagonal constructs bit 7");
+    terrain.corner_height[0] = 4;
+    CHECK((arcade_physics_support_edge_mask(
+               &terrain, 10 * 8 + 3, 10 * 8 + 5,
+               9 * 8, 11 * 8) & 0x10) == 0,
+          "diagonal height 4 is excluded");
+    terrain.corner_height[0] = -20;
+    CHECK((arcade_physics_support_edge_mask(
+               &terrain, 10 * 8 + 3, 10 * 8 + 5,
+               9 * 8, 11 * 8) & 0x10) != 0,
+          "diagonal masks deliberately have no lower height bound");
+
+    input = support_input();
+    input.memory.surface_tag = 0x12;
+    input.x_word = 10 * 8;
+    input.y_word = 10 * 8;
+    input.body_start_x_word = input.x_word;
+    input.body_start_y_word = input.y_word;
+    input.body_start_z = input.vertical.position_z - INT32_C(0x90000);
+    input.terrain.floor_z = 0;
+    input.terrain.edge_flag[0] = 1;
+    input.terrain.edge_height[0] = 0;
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.memory.state == ARCADE_SUPPORT_EDGE &&
+              result.memory.saved_mask == 1,
+          "allowed nonzero $58=0x12 adopts the mask but suppresses the late gate");
+
+    input = support_input();
+    input.memory.state = ARCADE_SUPPORT_EDGE;
+    input.memory.saved_mask = 1;
+    input.memory.saved_grid_x = 10;
+    input.memory.saved_grid_y = 10;
+    input.memory.surface_tag = 1;
+    input.x_word = 10 * 8 + 4;
+    input.y_word = 10 * 8 + 5;
+    input.body_start_x_word = input.x_word;
+    input.body_start_y_word = input.y_word;
+    input.terrain.floor_z = 0;
+    input.terrain.edge_flag[0] = 1;
+    input.terrain.edge_height[0] = 5;
+    input.terrain.edge_flag[1] = 1;
+    input.terrain.edge_height[1] = 0;
+    result = arcade_physics_resolve_support_body(&input);
+    CHECK(result.edge_mask == 2 &&
+              result.memory.state == ARCADE_SUPPORT_EDGE &&
+              result.vertical.position_z ==
+                  input.vertical.position_z + INT32_C(0x10000),
+          "saved cardinal distance 4 reads table index 4 value 4");
+}
+
 static void check_stun_envelope(uint8_t severity,
                                 const uint8_t *expected_levels,
                                 unsigned expected_bodies)
@@ -358,6 +754,10 @@ int main(void)
     test_live_mame_flat_trace();
     test_slope_and_gravity();
     test_support_transaction_golden_vectors();
+    test_exact_support_capture_vectors();
+    test_exact_support_rom_quirks();
+    test_exact_support_strict_boundaries();
+    test_exact_support_mask_boundaries();
     test_stun_golden_vectors();
     test_loss_of_control_input();
     test_diagonal_confinement();

@@ -70,6 +70,7 @@ $(BUILD):
 	mkdir -p $@
 
 $(BUILD)/%.o: src/%.c src/native_game.h src/native_course_dynamic.h \
+		src/arcade_physics.h \
 		src/screen_basis.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
@@ -102,7 +103,7 @@ $(BUILD)/audio_engine_test.o: tests/audio_engine_test.c src/audio_engine.h \
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/native_game_test.o: tests/native_game_test.c src/native_game.h \
-		src/render_view.h src/screen_basis.h | $(BUILD)
+		src/arcade_physics.h src/render_view.h src/screen_basis.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(COURSE_FIXTURE_C) $(COURSE_FIXTURE_H) &: $(COURSE_FIXTURE_JSON) \
@@ -186,7 +187,9 @@ $(BUILD)/levels_arcade_preview_test.o: tests/levels_arcade_preview_test.c \
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/beginner_step_rule_test.o: tests/beginner_step_rule_test.c \
+		tests/support_capture_fixture.h \
 		src/levels_arcade_preview.h src/native_game.h src/native_course.h \
+		src/arcade_physics.h \
 		src/screen_basis.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 

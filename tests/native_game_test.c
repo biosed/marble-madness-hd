@@ -409,8 +409,9 @@ static void test_arcade_raw_zero_body_restore(void)
     game.arcade_planar_body.velocity_x =
         (int32_t)llround(0.06 * xy_units);
     game.arcade_planar_body.velocity_y = 0;
-    game.arcade_vertical_body.position_z = (int32_t)llround(
-        (double)game.marble_position.z * z_units);
+    game.arcade_vertical_body.position_z = INT32_C(0x40000000) +
+        (int32_t)llround(((double)game.marble_position.z -
+                         game.marble_radius) * z_units);
     game.arcade_vertical_body.velocity_z = 0;
     game.arcade_vertical_airborne = true;
     game.arcade_support_state = ARCADE_SUPPORT_AIRBORNE;
@@ -430,7 +431,10 @@ static void test_arcade_raw_zero_body_restore(void)
               game.marble_position.x < first_substep_x &&
               game.marble_velocity.x < 0.0f &&
               game.arcade_planar_body.velocity_x < 0,
-          "the authoritative 30 Hz hit restores the body start and reflects");
+          "the authoritative 30 Hz hit restores the body start and reflects "
+          "(x %.6f first %.6f vx %.6f body %d)",
+          game.marble_position.x, first_substep_x, game.marble_velocity.x,
+          game.arcade_planar_body.velocity_x);
     CHECK(game.arcade_body_start_x_q19 ==
               (int32_t)llround(0.10 * xy_units),
           "barrier synchronization preserves the source body-start coordinate");
@@ -1211,6 +1215,31 @@ static void test_arcade_vertical_adapter(void)
     CHECK(native_game_state_hash(&game) != state_hash,
           "deterministic state identity includes the support-state enum");
     game.arcade_support_state = ARCADE_SUPPORT_AIRBORNE;
+    state_hash = native_game_state_hash(&game);
+    ++game.arcade_body_start_z_q16;
+    CHECK(native_game_state_hash(&game) != state_hash,
+          "deterministic state identity includes body-start contact Z");
+    --game.arcade_body_start_z_q16;
+    state_hash = native_game_state_hash(&game);
+    ++game.arcade_support_saved_mask;
+    CHECK(native_game_state_hash(&game) != state_hash,
+          "deterministic state identity includes saved support mask");
+    --game.arcade_support_saved_mask;
+    state_hash = native_game_state_hash(&game);
+    ++game.arcade_support_saved_grid_x;
+    CHECK(native_game_state_hash(&game) != state_hash,
+          "deterministic state identity includes saved support grid X");
+    --game.arcade_support_saved_grid_x;
+    state_hash = native_game_state_hash(&game);
+    ++game.arcade_support_saved_grid_y;
+    CHECK(native_game_state_hash(&game) != state_hash,
+          "deterministic state identity includes saved support grid Y");
+    --game.arcade_support_saved_grid_y;
+    state_hash = native_game_state_hash(&game);
+    ++game.arcade_support_surface_tag;
+    CHECK(native_game_state_hash(&game) != state_hash,
+          "deterministic state identity includes the support surface tag");
+    --game.arcade_support_surface_tag;
     state_hash = native_game_state_hash(&game);
     ++game.arcade_vertical_body.velocity_z;
     CHECK(native_game_state_hash(&game) != state_hash,

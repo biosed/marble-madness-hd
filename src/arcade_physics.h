@@ -69,6 +69,54 @@ typedef struct ArcadeStunState {
     bool active;
 } ArcadeStunState;
 
+/*
+ * Exact inputs to ROM FUN_160F6.  The four cardinal entries are ordered west,
+ * north, east, south; corner entries are north-west, north-east, south-east,
+ * south-west.  floor_z is the signed 16.16 result of FUN_1CC62 and is a
+ * contact-plane coordinate, not a rendered sphere-centre coordinate.
+ */
+typedef struct ArcadeSupportTerrain {
+    uint8_t edge_flag[4];
+    int16_t edge_height[4];
+    uint8_t corner_bits;
+    int16_t corner_height[4];
+    int32_t floor_z;
+    int16_t gradient_x;
+    int16_t gradient_y;
+} ArcadeSupportTerrain;
+
+/* Persistent object fields $36/$37/$2E/$30/$58. */
+typedef struct ArcadeSupportMemory {
+    ArcadeSupportState state;
+    uint8_t saved_mask;
+    int16_t saved_grid_x;
+    int16_t saved_grid_y;
+    uint8_t surface_tag;
+} ArcadeSupportMemory;
+
+typedef struct ArcadeSupportBodyInput {
+    ArcadeSupportMemory memory;
+    ArcadeVerticalBody vertical;
+    ArcadeSupportTerrain terrain;
+    int32_t body_start_z;
+    int32_t grounded_z;
+    int16_t x_word;
+    int16_t y_word;
+    int16_t body_start_x_word;
+    int16_t body_start_y_word;
+} ArcadeSupportBodyInput;
+
+typedef struct ArcadeSupportBodyResult {
+    ArcadeSupportMemory memory;
+    ArcadeVerticalBody vertical;
+    /* Snapshot immediately after FUN_160F6, before caller late/landing gates. */
+    ArcadeSupportMemory resolver_memory;
+    ArcadeVerticalBody resolver_vertical;
+    uint8_t edge_mask;
+    uint8_t landing_severity;
+    bool landed;
+} ArcadeSupportBodyResult;
+
 uint32_t arcade_physics_approx_norm(int32_t x, int32_t y);
 
 void arcade_physics_apply_input(ArcadePlanarBody *body,
@@ -126,5 +174,18 @@ void arcade_physics_finish_stun_body(ArcadeStunState *stun,
                                      bool landing_added,
                                      bool was_active);
 unsigned arcade_physics_stun_visible_bodies(const ArcadeStunState *stun);
+
+/* Pure ROM 0x1612E..0x162E8 mask construction. */
+uint8_t arcade_physics_support_edge_mask(
+    const ArcadeSupportTerrain *terrain,
+    int16_t x_word, int16_t y_word,
+    int16_t body_start_x_word, int16_t body_start_y_word);
+
+/*
+ * One atomic player-body support transaction in ROM order: FUN_160F6, the
+ * strict eight-raw body-start gate, then the state-2 plane landing gate.
+ */
+ArcadeSupportBodyResult arcade_physics_resolve_support_body(
+    const ArcadeSupportBodyInput *input);
 
 #endif

@@ -19,6 +19,7 @@
 #include "levels_arcade_preview.h"
 #include "native_game.h"
 #include "screen_basis.h"
+#include "support_capture_fixture.h"
 
 static unsigned failures;
 
@@ -1489,11 +1490,204 @@ static void test_route_is_rideable(const NativeLevel *level)
           step, game.mode, game.falls, index, level->course->route_count);
 }
 
+static NativeCourseCornerOverlayResult unresolved_corner(
+    const void *context, uint32_t patch_id, uint32_t cell_index,
+    uint8_t corner_index, int32_t *delta_q)
+{
+    (void)context;
+    (void)patch_id;
+    (void)cell_index;
+    (void)corner_index;
+    (void)delta_q;
+    return NATIVE_COURSE_CORNER_UNRESOLVED;
+}
+
+static void test_exact_support_evidence(const NativeCourseAsset *practice)
+{
+    NativeCourseArcadeSupportEvidence evidence;
+    NativeCourseCornerOverlay unresolved = {
+        .lookup = unresolved_corner,
+    };
+
+    puts("Exact integer support evidence");
+    CHECK(native_course_arcade_support_evidence(
+              practice, NULL, 63 * 8, 56 * 8 + 4,
+              62 * 8, 56 * 8, 0x3fe2, &evidence) &&
+              evidence.floor_z == 0 &&
+              evidence.terrain.edge_flag[WEST] == 1 &&
+              evidence.terrain.edge_height[WEST] == 3,
+          "P1 f2432 exposes literal-zero d4 and the exact west lip");
+    CHECK(native_course_arcade_support_evidence(
+              practice, NULL, 70 * 8 + 2, 58 * 8,
+              70 * 8, 57 * 8, 0x3fdc, &evidence) &&
+              evidence.floor_z == 0 &&
+              evidence.terrain.edge_flag[SOUTH] == 2 &&
+              evidence.terrain.edge_height[SOUTH] == 0,
+          "P2 f2472 exposes the exact south lip");
+    CHECK(native_course_arcade_support_evidence(
+              practice, NULL, 48 * 8 + 6, 55 * 8 + 3,
+              49 * 8, 55 * 8, 0x3fe4, &evidence) &&
+              evidence.floor_z == INT32_C(1071382528),
+          "P3 f2438 reconstructs d4 bit-exactly");
+    memset(&evidence, 0x5a, sizeof(evidence));
+    CHECK(!native_course_arcade_support_evidence(
+              practice, &unresolved, 63 * 8, 56 * 8 + 4,
+              62 * 8, 56 * 8, 0x3fe2, &evidence) &&
+              evidence.floor_z == 0 && evidence.terrain.corner_bits == 0,
+          "an unresolved bound dynamic corner fails closed, never as void");
+}
+
+static int16_t capture_high_word(int32_t value)
+{
+    uint16_t bits = (uint16_t)((uint32_t)value >> 16);
+    return bits < UINT16_C(0x8000)
+               ? (int16_t)bits
+               : (int16_t)((int32_t)bits - INT32_C(0x10000));
+}
+
+static void test_support_capture_fixture(const NativeCourseAsset *practice)
+{
+    static const char *const case_name[] = {
+        "P1/P2", "P3", "crest24", "crest48", "st48",
+        "shortcut-sA48", "shortcut-sA60", "shortcut-sA48f",
+    };
+    size_t mismatches = 0;
+
+    puts("Ninety captured support body transactions");
+    for (size_t i = 0;
+         i < sizeof(support_capture_fixture) /
+                 sizeof(support_capture_fixture[0]);
+         ++i) {
+        const SupportCaptureFixture *fixture = &support_capture_fixture[i];
+        NativeCourseArcadeSupportEvidence evidence;
+        ArcadeSupportBodyInput input = {0};
+        ArcadeSupportBodyResult result;
+        bool ok = native_course_arcade_support_evidence(
+            practice, NULL,
+            capture_high_word(fixture->x),
+            capture_high_word(fixture->y),
+            capture_high_word(fixture->start_x),
+            capture_high_word(fixture->start_y),
+            capture_high_word(fixture->z), &evidence);
+        if (!ok) {
+            ++mismatches;
+            printf("    %s f%u: no exact evidence\n",
+                   case_name[fixture->case_id], fixture->frame);
+            continue;
+        }
+        input.memory = (ArcadeSupportMemory){
+            (ArcadeSupportState)fixture->state,
+            fixture->saved_mask,
+            fixture->saved_x,
+            fixture->saved_y,
+            fixture->surface_tag,
+        };
+        input.vertical = (ArcadeVerticalBody){fixture->z, fixture->vz};
+        input.body_start_z = fixture->body_start_z;
+        input.grounded_z = fixture->grounded_z;
+        input.x_word = capture_high_word(fixture->x);
+        input.y_word = capture_high_word(fixture->y);
+        input.body_start_x_word = capture_high_word(fixture->start_x);
+        input.body_start_y_word = capture_high_word(fixture->start_y);
+        memcpy(input.terrain.edge_flag, evidence.terrain.edge_flag,
+               sizeof(input.terrain.edge_flag));
+        memcpy(input.terrain.edge_height, evidence.terrain.edge_height,
+               sizeof(input.terrain.edge_height));
+        input.terrain.corner_bits = evidence.terrain.corner_bits;
+        memcpy(input.terrain.corner_height, evidence.terrain.corner_height,
+               sizeof(input.terrain.corner_height));
+        input.terrain.floor_z = evidence.floor_z;
+        input.terrain.gradient_x = evidence.gradient_x;
+        input.terrain.gradient_y = evidence.gradient_y;
+        result = arcade_physics_resolve_support_body(&input);
+        if (evidence.floor_z != fixture->expected_floor_z ||
+            result.vertical.position_z != fixture->expected_z ||
+            result.vertical.velocity_z != fixture->expected_vz ||
+            result.memory.state !=
+                (ArcadeSupportState)fixture->expected_state ||
+            result.memory.saved_mask != fixture->expected_mask ||
+            result.memory.saved_grid_x != fixture->expected_saved_x ||
+            result.memory.saved_grid_y != fixture->expected_saved_y ||
+            result.landed != fixture->landed ||
+            result.landing_severity != fixture->severity) {
+            ++mismatches;
+            printf("    %s f%u: d4 %d/%d z %d/%d vz %d/%d "
+                   "state %u/%u mask %u/%u grid %d,%d/%d,%d land %d/%d "
+                   "sev %u/%u\n",
+                   case_name[fixture->case_id], fixture->frame,
+                   evidence.floor_z, fixture->expected_floor_z,
+                   result.vertical.position_z, fixture->expected_z,
+                   result.vertical.velocity_z, fixture->expected_vz,
+                   (unsigned)result.memory.state,
+                   (unsigned)fixture->expected_state,
+                   (unsigned)result.memory.saved_mask,
+                   (unsigned)fixture->expected_mask,
+                   result.memory.saved_grid_x, result.memory.saved_grid_y,
+                   fixture->expected_saved_x, fixture->expected_saved_y,
+                   result.landed, fixture->landed,
+                   (unsigned)result.landing_severity,
+                   (unsigned)fixture->severity);
+        }
+    }
+    CHECK(mismatches == 0,
+          "%zu capture mismatches across P1/P2/P3, crests, st48 and shortcuts",
+          mismatches);
+    CHECK(support_shortcut_finish_fixture[0].frame == 2304 &&
+              support_shortcut_finish_fixture[0].x_q19 == 39554021 &&
+              support_shortcut_finish_fixture[0].y_q19 == 33559854 &&
+              support_shortcut_finish_fixture[1].frame == 2304 &&
+              support_shortcut_finish_fixture[1].x_q19 == 39556909 &&
+              support_shortcut_finish_fixture[1].y_q19 == 33564257 &&
+              support_shortcut_finish_fixture[2].frame == 2222 &&
+              support_shortcut_finish_fixture[2].x_q19 == 39630456 &&
+              support_shortcut_finish_fixture[2].y_q19 == 33589427,
+          "all three full-shortcut finish frame/Q19 goldens are pinned");
+}
+
+static void test_practice_support_integration(const NativeLevel *practice)
+{
+    NativeGame game;
+    NativeCourseArcadeSupportEvidence evidence;
+
+    puts("Practice-only exact support integration");
+    native_game_init(&game, practice);
+    native_game_start(&game);
+    CHECK(game.arcade_support_saved_mask == 0 &&
+              game.arcade_support_saved_grid_x == 0 &&
+              game.arcade_support_saved_grid_y == 0 &&
+              game.arcade_support_surface_tag == 0 &&
+              game.arcade_body_start_z_q16 ==
+                  game.arcade_vertical_body.position_z,
+          "race reset clears saved support fields and captures contact Z");
+    game.countdown_time = 0;
+    for (int tick = 0; tick < 4; ++tick) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0});
+    }
+    CHECK(game.arcade_support_state == ARCADE_SUPPORT_GROUNDED &&
+              game.grounded && !game.arcade_stun.active &&
+              game.shatter_time == 0,
+          "the first exact Practice body remains supported without a false landing");
+    CHECK(native_course_arcade_support_evidence(
+              practice->course, NULL,
+              capture_high_word(game.arcade_planar_body.position_x),
+              capture_high_word(game.arcade_planar_body.position_y),
+              capture_high_word(game.arcade_body_start_x_q19),
+              capture_high_word(game.arcade_body_start_y_q19),
+              capture_high_word(game.arcade_vertical_body.position_z),
+              &evidence) &&
+              evidence.floor_z == game.arcade_vertical_body.position_z,
+          "the authoritative vertical body is the exact integer contact plane");
+}
+
 int main(void)
 {
     const NativeLevel *beginner = native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_BEGINNER);
     const NativeLevel *practice = native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_PRACTICE);
     test_contract(beginner, practice);
+    test_exact_support_evidence(practice->course);
+    test_support_capture_fixture(practice->course);
+    test_practice_support_integration(practice);
     test_eighth_tables(beginner->course);
     test_threshold_and_midpoint(beginner->course);
     test_below_wall(beginner->course);

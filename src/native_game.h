@@ -287,10 +287,15 @@ typedef struct NativeGame {
     ArcadePlanarBody arcade_planar_body;
     int32_t arcade_body_start_x_q19;
     int32_t arcade_body_start_y_q19;
+    int32_t arcade_body_start_z_q16;
     ArcadeVerticalBody arcade_vertical_body;
     int32_t arcade_grounded_z_q16;
     ArcadeStunState arcade_stun;
     ArcadeSupportState arcade_support_state;
+    uint8_t arcade_support_saved_mask;
+    int16_t arcade_support_saved_grid_x;
+    int16_t arcade_support_saved_grid_y;
+    uint8_t arcade_support_surface_tag;
     float arcade_body_time;
     int32_t arcade_trackball_x;
     int32_t arcade_trackball_y;

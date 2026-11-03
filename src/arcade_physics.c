@@ -450,3 +450,308 @@ unsigned arcade_physics_stun_visible_bodies(const ArcadeStunState *stun)
     }
     return bodies;
 }
+
+static int16_t wrap_sub_i16(int16_t left, int16_t right)
+{
+    uint16_t bits = (uint16_t)((uint16_t)left - (uint16_t)right);
+    return bits < UINT16_C(0x8000)
+               ? (int16_t)bits
+               : (int16_t)((int32_t)bits - INT32_C(0x10000));
+}
+
+static int16_t arithmetic_shift_right_word(int16_t value, unsigned shift)
+{
+    uint16_t bits = (uint16_t)value >> shift;
+    if (value < 0) {
+        bits |= (uint16_t)(UINT16_MAX << (16 - shift));
+    }
+    return sign_extend_word(bits);
+}
+
+static int16_t absolute_word(int16_t value)
+{
+    uint16_t bits = (uint16_t)value;
+    if (value < 0) bits = (uint16_t)(UINT16_C(0) - bits);
+    return sign_extend_word(bits);
+}
+
+static int32_t absolute_long_wrapped(int32_t value)
+{
+    return value < 0 ? u32_as_i32(UINT32_C(0) - (uint32_t)value) : value;
+}
+
+uint8_t arcade_physics_support_edge_mask(
+    const ArcadeSupportTerrain *terrain,
+    int16_t x_word, int16_t y_word,
+    int16_t body_start_x_word, int16_t body_start_y_word)
+{
+    int16_t a;
+    int16_t b;
+    int16_t previous_a;
+    int16_t previous_b;
+    int16_t delta_a;
+    int16_t delta_b;
+    int fa;
+    int fb;
+    uint8_t mask = 0;
+
+    if (terrain == NULL) return 0;
+    a = arithmetic_shift_right_word(x_word, 3);
+    b = arithmetic_shift_right_word(y_word, 3);
+    previous_a = arithmetic_shift_right_word(body_start_x_word, 3);
+    previous_b = arithmetic_shift_right_word(body_start_y_word, 3);
+    delta_a = wrap_sub_i16(previous_a, a);
+    delta_b = wrap_sub_i16(previous_b, b);
+    fa = (int)((uint16_t)x_word & UINT16_C(7));
+    fb = (int)((uint16_t)y_word & UINT16_C(7));
+
+    if (terrain->edge_flag[0] >= 1 && terrain->edge_flag[0] < 3 &&
+        fa < 4 && delta_a != 1 &&
+        terrain->edge_height[0] > -1 && terrain->edge_height[0] < 4) {
+        mask |= UINT8_C(1) << 0;
+    }
+    if (terrain->edge_flag[1] >= 1 && terrain->edge_flag[1] < 3 &&
+        fb > 4 && delta_b != -1 &&
+        terrain->edge_height[1] > -1 && terrain->edge_height[1] < 4) {
+        mask |= UINT8_C(1) << 1;
+    }
+    if (terrain->edge_flag[2] >= 1 && terrain->edge_flag[2] < 3 &&
+        fa > 4 && delta_a != -1 &&
+        terrain->edge_height[2] > -1 && terrain->edge_height[2] < 4) {
+        mask |= UINT8_C(1) << 2;
+    }
+    if (terrain->edge_flag[3] >= 1 && terrain->edge_flag[3] < 3 &&
+        fb < 4 && delta_b != 1 &&
+        terrain->edge_height[3] > -1 && terrain->edge_height[3] < 4) {
+        mask |= UINT8_C(1) << 3;
+    }
+    if ((terrain->corner_bits & (UINT8_C(1) << 0)) != 0 &&
+        fa < 4 && fb > 4 && delta_a == -1 && delta_b == 1 &&
+        terrain->corner_height[0] < 4) {
+        mask |= UINT8_C(1) << 4;
+    }
+    if ((terrain->corner_bits & (UINT8_C(1) << 1)) != 0 &&
+        fa > 4 && fb > 4 && delta_a == 1 && delta_b == 1 &&
+        terrain->corner_height[1] < 4) {
+        mask |= UINT8_C(1) << 5;
+    }
+    if ((terrain->corner_bits & (UINT8_C(1) << 2)) != 0 &&
+        fa > 4 && fb < 4 && delta_a == 1 && delta_b == -1 &&
+        terrain->corner_height[2] < 4) {
+        mask |= UINT8_C(1) << 6;
+    }
+    if ((terrain->corner_bits & (UINT8_C(1) << 3)) != 0 &&
+        fa < 4 && fb < 4 && delta_a == -1 && delta_b == -1 &&
+        terrain->corner_height[3] < 4) {
+        mask |= UINT8_C(1) << 7;
+    }
+    return mask;
+}
+
+static bool support_tag_allows_mask(uint8_t tag)
+{
+    switch (tag) {
+    case 0x00:
+    case 0x10:
+    case 0x12:
+    case 0x17:
+    case 0x18:
+    case 0x20:
+    case 0x2d:
+    case 0x2e:
+    case 0x2f:
+    case 0x30:
+    case 0x31:
+    case 0x32:
+    case 0x33:
+    case 0x34:
+    case 0x35:
+    case 0x36:
+    case 0x37:
+    case 0x38:
+    case 0x39:
+    case 0x3a:
+    case 0x3b:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static int support_table_value(int distance)
+{
+    static const int8_t table[5] = {0, 0, 1, 2, 4};
+    return table[distance];
+}
+
+static void scan_saved_support(ArcadeSupportBodyResult *result,
+                               const ArcadeSupportBodyInput *input,
+                               int16_t grid_x, int16_t grid_y,
+                               int fa, int fb)
+{
+    int16_t delta_x = absolute_word(
+        wrap_sub_i16(grid_x, result->memory.saved_grid_x));
+    int16_t delta_y = absolute_word(
+        wrap_sub_i16(grid_y, result->memory.saved_grid_y));
+    int best_value = -1;
+    int16_t best_height = 0;
+
+    if (delta_x >= 2 || delta_y >= 2) return;
+    for (unsigned bit = 0; bit < 8; ++bit) {
+        int distance1 = 5;
+        int distance2 = 5;
+        int distance;
+        int value;
+        int16_t height;
+
+        if ((result->memory.saved_mask & (UINT8_C(1) << bit)) == 0) {
+            continue;
+        }
+        height = bit < 4 ? input->terrain.edge_height[bit]
+                         : input->terrain.corner_height[bit - 4];
+        switch (bit) {
+        case 0:
+            if (delta_x == 0) distance1 = fa;
+            break;
+        case 1:
+            if (delta_y == 0) distance1 = 7 - fb;
+            break;
+        case 2:
+            if (delta_x == 0) distance1 = 7 - fa;
+            break;
+        case 3:
+            if (delta_y == 0) distance1 = fb;
+            break;
+        case 4:
+            /* d5 was made absolute by 0x16454; its -1 test cannot fire. */
+            if (delta_y != 1) {
+                distance1 = fa;
+                distance2 = 7 - fb;
+            }
+            break;
+        case 5:
+            if (delta_x != 1 && delta_y != 1) {
+                distance1 = 7 - fa;
+                distance2 = 7 - fb;
+            }
+            break;
+        case 6:
+            /* d6 was made absolute by 0x16472; its -1 test cannot fire. */
+            if (delta_x != 1) {
+                distance1 = 7 - fa;
+                distance2 = fb;
+            }
+            break;
+        case 7:
+            /* Both ROM exclusions compare the already-absolute deltas to -1. */
+            distance1 = fa;
+            distance2 = fb;
+            break;
+        }
+        if (distance1 >= 5 && distance2 >= 5) continue;
+        if (distance1 < 5 && distance2 < 5) {
+            distance = distance1 > distance2 ? distance1 : distance2;
+        } else {
+            distance = distance1 < 5 ? distance1 : distance2;
+        }
+        value = support_table_value(distance);
+        if (best_value < 0 || value < best_value) {
+            best_value = value;
+            best_height = height;
+        }
+    }
+    if (best_value < 0) {
+        result->memory.state = ARCADE_SUPPORT_AIRBORNE;
+        result->vertical.velocity_z = -ARCADE_PHYSICS_GRAVITY_STEP;
+        return;
+    }
+    if ((int32_t)best_height > best_value) {
+        uint32_t lift = (uint32_t)((int32_t)best_height - best_value) << 16;
+        result->vertical.position_z = u32_as_i32(
+            (uint32_t)result->vertical.position_z + lift);
+    }
+}
+
+ArcadeSupportBodyResult arcade_physics_resolve_support_body(
+    const ArcadeSupportBodyInput *input)
+{
+    ArcadeSupportBodyResult result = {0};
+    uint8_t mask;
+    int16_t grid_x;
+    int16_t grid_y;
+    int fa;
+    int fb;
+
+    if (input == NULL) return result;
+    result.memory = input->memory;
+    result.vertical = input->vertical;
+    mask = arcade_physics_support_edge_mask(
+        &input->terrain, input->x_word, input->y_word,
+        input->body_start_x_word, input->body_start_y_word);
+    result.edge_mask = mask;
+    grid_x = arithmetic_shift_right_word(input->x_word, 3);
+    grid_y = arithmetic_shift_right_word(input->y_word, 3);
+    fa = (int)((uint16_t)input->x_word & UINT16_C(7));
+    fb = (int)((uint16_t)input->y_word & UINT16_C(7));
+
+    if (mask != 0 && support_tag_allows_mask(result.memory.surface_tag)) {
+        if (result.memory.state == ARCADE_SUPPORT_GROUNDED) {
+            result.memory.saved_mask = 0;
+        }
+        if (result.memory.saved_mask != mask &&
+            result.memory.state != ARCADE_SUPPORT_AIRBORNE) {
+            result.memory.state = ARCADE_SUPPORT_EDGE;
+            result.memory.saved_grid_x = grid_x;
+            result.memory.saved_grid_y = grid_y;
+            result.memory.saved_mask = mask;
+            result.vertical.velocity_z = -ARCADE_PHYSICS_GRAVITY_STEP;
+        }
+    } else if (mask == 0) {
+        if (result.memory.state != ARCADE_SUPPORT_AIRBORNE) {
+            int32_t clearance;
+            result.memory.state = ARCADE_SUPPORT_GROUNDED;
+            result.vertical.velocity_z = 0;
+            clearance = wrap_sub_i32(result.vertical.position_z,
+                                     input->terrain.floor_z);
+            if (clearance > INT32_C(0x60000)) {
+                result.memory.state = ARCADE_SUPPORT_AIRBORNE;
+                result.memory.saved_grid_x = grid_x;
+                result.memory.saved_grid_y = grid_y;
+                result.vertical.velocity_z = -ARCADE_PHYSICS_GRAVITY_STEP;
+            }
+        }
+    }
+
+    if (result.memory.state == ARCADE_SUPPORT_EDGE) {
+        scan_saved_support(&result, input, grid_x, grid_y, fa, fb);
+    }
+
+    result.resolver_memory = result.memory;
+    result.resolver_vertical = result.vertical;
+
+    {
+        int32_t body_delta = absolute_long_wrapped(
+            wrap_sub_i32(result.vertical.position_z, input->body_start_z));
+        if (body_delta > INT32_C(0x80000) &&
+            result.memory.surface_tag == 0 &&
+            result.vertical.velocity_z <= 0) {
+            result.memory.state = ARCADE_SUPPORT_AIRBORNE;
+            result.memory.saved_grid_x = grid_x;
+            result.memory.saved_grid_y = grid_y;
+            result.vertical.velocity_z = -ARCADE_PHYSICS_GRAVITY_STEP;
+        }
+    }
+
+    if (result.memory.state == ARCADE_SUPPORT_AIRBORNE &&
+        input->terrain.floor_z >= result.vertical.position_z) {
+        result.memory.state = ARCADE_SUPPORT_GROUNDED;
+        result.vertical.velocity_z = 0;
+        result.landing_severity = arcade_physics_landing_severity(
+            input->grounded_z, input->terrain.floor_z);
+        result.vertical.position_z = input->terrain.floor_z;
+        result.landed = true;
+    } else if (result.memory.state == ARCADE_SUPPORT_GROUNDED) {
+        result.vertical.position_z = input->terrain.floor_z;
+    }
+    return result;
+}

@@ -1388,6 +1388,12 @@ static const NativeCoursePatch *step_patch(
     return patch;
 }
 
+bool native_course_arcade_support_available(const NativeCourseAsset *asset)
+{
+    const NativeCoursePatchExtension *extension = NULL;
+    return step_patch(asset, &extension) != NULL;
+}
+
 /* Corner words in course order P00,P10,P01,P11; 0 means no floor. */
 static void step_cell_corners(
     const NativeCourseAsset *asset, const NativeCoursePatch *patch,
@@ -1422,6 +1428,38 @@ static void step_cell_corners(
             STEP_Z_ORIGIN_WORD +
             floor(((double)patch->origin_z_q + (double)delta_q) / 8.0)));
     }
+}
+
+/* Strict sibling used by support-state authority; unresolved is not void. */
+static bool step_cell_corners_exact(
+    const NativeCourseAsset *asset, const NativeCoursePatch *patch,
+    const NativeCoursePatchExtension *patch_extension,
+    const NativeCourseCornerOverlay *overlay, int32_t a, int32_t b,
+    int32_t corners[4])
+{
+    uint32_t cell_index;
+    corners[0] = corners[1] = corners[2] = corners[3] = 0;
+    if (a < 0 || b < 0 || a >= (int32_t)patch->columns ||
+        b >= (int32_t)patch->rows) {
+        return true;
+    }
+    cell_index = (uint32_t)b * patch->columns + (uint32_t)a;
+    for (uint8_t corner = 0; corner < 4; ++corner) {
+        int32_t delta_q;
+        NativeCourseCornerOverlayResult result = overlay_corner_delta(
+            overlay, patch->id, cell_index, corner, &delta_q);
+        if (result == NATIVE_COURSE_CORNER_UNRESOLVED ||
+            (result == NATIVE_COURSE_CORNER_UNBOUND &&
+             !patch_corner_delta_i32(asset, patch, cell_index, corner,
+                                     &delta_q))) {
+            return false;
+        }
+        if (delta_q == patch_extension->zero_sentinel_delta_q) continue;
+        corners[corner] = step_s16((int32_t)(
+            STEP_Z_ORIGIN_WORD +
+            floor(((double)patch->origin_z_q + (double)delta_q) / 8.0)));
+    }
+    return true;
 }
 
 /* One edge of 0x1C676. East and South start from the far corner (ROM quirk). */
@@ -1672,6 +1710,54 @@ static int32_t step_floor_long(const int32_t corners[4], int32_t fa, int32_t fb,
     return bits <= (uint32_t)INT32_MAX
                ? (int32_t)bits
                : -(int32_t)(UINT32_MAX - bits) - 1;
+}
+
+bool native_course_arcade_support_evidence(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    int32_t x_word, int32_t y_word,
+    int32_t body_start_x_word, int32_t body_start_y_word,
+    int32_t z_word, NativeCourseArcadeSupportEvidence *evidence)
+{
+    const NativeCoursePatchExtension *extension = NULL;
+    const NativeCoursePatch *patch = step_patch(asset, &extension);
+    int32_t cells[9][4];
+    int32_t a;
+    int32_t b;
+    int32_t fa;
+    int32_t fb;
+    static const int8_t offset[9][2] = {
+        {0, 0}, {-1, 0}, {0, 1}, {1, 0}, {0, -1},
+        {-1, 1}, {1, 1}, {1, -1}, {-1, -1},
+    };
+
+    if (patch == NULL || evidence == NULL) return false;
+    memset(evidence, 0, sizeof(*evidence));
+    x_word = step_s16(x_word);
+    y_word = step_s16(y_word);
+    a = step_asr(x_word, STEP_WORDS_PER_CELL_LOG2);
+    b = step_asr(y_word, STEP_WORDS_PER_CELL_LOG2);
+    fa = x_word & 7;
+    fb = y_word & 7;
+    for (size_t i = 0; i < 9; ++i) {
+        if (!step_cell_corners_exact(
+                asset, patch, extension, overlay,
+                a + offset[i][0], b + offset[i][1], cells[i])) {
+            memset(evidence, 0, sizeof(*evidence));
+            return false;
+        }
+    }
+    evidence->floor_z = step_floor_long(
+        cells[0], fa, fb, &a, &b);
+    evidence->gradient_x = step_s16(a);
+    evidence->gradient_y = step_s16(b);
+    if (!native_course_terrain_step_eval(
+            asset, overlay, x_word, y_word,
+            body_start_x_word, body_start_y_word, z_word,
+            &evidence->terrain)) {
+        memset(evidence, 0, sizeof(*evidence));
+        return false;
+    }
+    return true;
 }
 
 /*

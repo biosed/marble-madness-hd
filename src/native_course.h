@@ -548,11 +548,31 @@ typedef struct NativeCourseTerrainStepEval {
     int16_t lip_z_word;
 } NativeCourseTerrainStepEval;
 
+/*
+ * Exact integer evidence consumed by the arcade support resolver.  floor_z is
+ * the absolute signed 16.16 contact plane returned by ROM FUN_1CC62.  A zero
+ * corner is a literal ROM no-floor value, not a missing-data marker here.
+ */
+typedef struct NativeCourseArcadeSupportEvidence {
+    NativeCourseTerrainStepEval terrain;
+    int32_t floor_z;
+    int16_t gradient_x;
+    int16_t gradient_y;
+} NativeCourseArcadeSupportEvidence;
+
 bool native_course_terrain_step_eval(
     const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
     int32_t x_word, int32_t y_word,
     int32_t previous_x_word, int32_t previous_y_word,
     int32_t z_word, NativeCourseTerrainStepEval *eval);
+
+/* Fails closed if any bound dynamic corner has no proved current decode. */
+bool native_course_arcade_support_evidence(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    int32_t x_word, int32_t y_word,
+    int32_t body_start_x_word, int32_t body_start_y_word,
+    int32_t z_word, NativeCourseArcadeSupportEvidence *evidence);
+bool native_course_arcade_support_available(const NativeCourseAsset *asset);
 
 /* Samples an enabled, upward-facing top triangle at world-space X/Y. */
 bool native_course_sample_top(const NativeCourseAsset *asset,

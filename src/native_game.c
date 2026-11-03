@@ -174,6 +174,7 @@ static const double arcade_z_units_per_world =
     32.0 * (double)(UINT32_C(1) << ARCADE_PHYSICS_Z_SHIFT);
 static const double arcade_z_velocity_units_per_world_second =
     arcade_z_units_per_world * (1.0 / 30.0);
+static const int32_t arcade_z_origin_q16 = INT32_C(0x40000000);
 
 static int32_t rounded_i32(double value)
 {
@@ -188,6 +189,14 @@ static int8_t clamped_i8(int32_t value)
     if (value < INT8_MIN) return INT8_MIN;
     if (value > INT8_MAX) return INT8_MAX;
     return (int8_t)value;
+}
+
+static int16_t signed_high_word(int32_t value)
+{
+    uint16_t bits = (uint16_t)((uint32_t)value >> 16);
+    return bits < UINT16_C(0x8000)
+               ? (int16_t)bits
+               : (int16_t)((int32_t)bits - INT32_C(0x10000));
 }
 
 static int16_t arcade_gradient_from_normal(float horizontal, float vertical)
@@ -213,10 +222,28 @@ static float arcade_z_position_to_world(int32_t position)
     return (float)((double)position / arcade_z_units_per_world);
 }
 
+static float arcade_contact_z_position_to_world(int32_t position)
+{
+    return (float)(((double)position - (double)arcade_z_origin_q16) /
+                   arcade_z_units_per_world);
+}
+
+static int32_t arcade_contact_z_from_world(double contact_z)
+{
+    return rounded_i32((double)arcade_z_origin_q16 +
+                       contact_z * arcade_z_units_per_world);
+}
+
 static void sync_arcade_vertical_body(NativeGame *game)
 {
-    game->arcade_vertical_body.position_z = rounded_i32(
-        (double)game->marble_position.z * arcade_z_units_per_world);
+    if (game->level->course != NULL &&
+        native_course_arcade_support_available(game->level->course)) {
+        game->arcade_vertical_body.position_z = arcade_contact_z_from_world(
+            (double)game->marble_position.z - game->marble_radius);
+    } else {
+        game->arcade_vertical_body.position_z = rounded_i32(
+            (double)game->marble_position.z * arcade_z_units_per_world);
+    }
     game->arcade_vertical_body.velocity_z = 0;
     game->arcade_vertical_airborne = false;
 }
@@ -224,8 +251,14 @@ static void sync_arcade_vertical_body(NativeGame *game)
 static void begin_arcade_vertical_airborne(NativeGame *game,
                                            bool preserve_launch_velocity)
 {
-    game->arcade_vertical_body.position_z = rounded_i32(
-        (double)game->marble_position.z * arcade_z_units_per_world);
+    if (game->level->course != NULL &&
+        native_course_arcade_support_available(game->level->course)) {
+        game->arcade_vertical_body.position_z = arcade_contact_z_from_world(
+            (double)game->marble_position.z - game->marble_radius);
+    } else {
+        game->arcade_vertical_body.position_z = rounded_i32(
+            (double)game->marble_position.z * arcade_z_units_per_world);
+    }
     game->arcade_vertical_body.velocity_z = preserve_launch_velocity
         ? rounded_i32((double)game->marble_velocity.z *
                       arcade_z_velocity_units_per_world_second)
@@ -251,12 +284,18 @@ static void reset_arcade_planar_body(NativeGame *game)
     game->arcade_trackball_x = 0;
     game->arcade_trackball_y = 0;
     sync_arcade_vertical_body(game);
+    game->arcade_body_start_z_q16 =
+        game->arcade_vertical_body.position_z;
     game->arcade_grounded_z_q16 =
         game->arcade_vertical_body.position_z;
     game->arcade_stun = (ArcadeStunState){0};
     game->arcade_support_state = game->grounded
         ? ARCADE_SUPPORT_GROUNDED
         : ARCADE_SUPPORT_AIRBORNE;
+    game->arcade_support_saved_mask = 0;
+    game->arcade_support_saved_grid_x = 0;
+    game->arcade_support_saved_grid_y = 0;
+    game->arcade_support_surface_tag = 0;
 }
 
 static void sync_arcade_planar_body(NativeGame *game)
@@ -288,6 +327,8 @@ static void update_arcade_planar_body(NativeGame *game, float dt,
             game->arcade_planar_body.position_x;
         game->arcade_body_start_y_q19 =
             game->arcade_planar_body.position_y;
+        game->arcade_body_start_z_q16 =
+            game->arcade_vertical_body.position_z;
         trackball_x += (int32_t)lroundf(
             fmaxf(-1.0f, fminf(1.0f, input_x)) *
             arcade_normalized_input_counts);
@@ -306,9 +347,10 @@ static void update_arcade_planar_body(NativeGame *game, float dt,
                 (int8_t)game->arcade_stun.level;
         }
         if (game->arcade_support_state == ARCADE_SUPPORT_GROUNDED) {
-            sync_arcade_vertical_body(game);
             game->arcade_grounded_z_q16 =
                 game->arcade_vertical_body.position_z;
+            game->arcade_vertical_body.velocity_z = 0;
+            game->arcade_vertical_airborne = false;
         }
         arcade_physics_begin_planar_body(
             &game->arcade_planar_body, &step,
@@ -339,6 +381,11 @@ static void update_arcade_planar_body(NativeGame *game, float dt,
             }
             target_z = arcade_z_position_to_world(
                 game->arcade_vertical_body.position_z);
+            if (game->level->course != NULL &&
+                native_course_arcade_support_available(game->level->course)) {
+                target_z = arcade_contact_z_position_to_world(
+                    game->arcade_vertical_body.position_z) + game->marble_radius;
+            }
             game->marble_velocity.z =
                 (target_z - game->marble_position.z) /
                 arcade_body_seconds;
@@ -348,19 +395,15 @@ static void update_arcade_planar_body(NativeGame *game, float dt,
     game->arcade_body_time -= dt;
 }
 
-static void finish_arcade_planar_body(
-    NativeGame *game, const NativeSurfaceSample *sample,
-    ArcadeSupportState support_state)
+static void finish_arcade_planar_body_gradients(
+    NativeGame *game, ArcadeSupportState support_state,
+    int16_t gradient_x, int16_t gradient_y)
 {
     ArcadePlanarStep step = {
         .drag_mode = ARCADE_DRAG_DEFAULT,
+        .gradient_x = gradient_x,
+        .gradient_y = gradient_y,
     };
-    if (support_state == ARCADE_SUPPORT_GROUNDED && sample != NULL) {
-        step.gradient_x = arcade_gradient_from_normal(
-            sample->normal.x, sample->normal.z);
-        step.gradient_y = arcade_gradient_from_normal(
-            sample->normal.y, sample->normal.z);
-    }
     arcade_physics_finish_planar_body(
         &game->arcade_planar_body, &step, support_state);
     game->arcade_support_state = support_state;
@@ -372,6 +415,22 @@ static void finish_arcade_planar_body(
     game->marble_velocity.y = (float)(
         (double)game->arcade_planar_body.velocity_y /
         arcade_velocity_units_per_world_second);
+}
+
+static void finish_arcade_planar_body(
+    NativeGame *game, const NativeSurfaceSample *sample,
+    ArcadeSupportState support_state)
+{
+    int16_t gradient_x = 0;
+    int16_t gradient_y = 0;
+    if (support_state == ARCADE_SUPPORT_GROUNDED && sample != NULL) {
+        gradient_x = arcade_gradient_from_normal(
+            sample->normal.x, sample->normal.z);
+        gradient_y = arcade_gradient_from_normal(
+            sample->normal.y, sample->normal.z);
+    }
+    finish_arcade_planar_body_gradients(
+        game, support_state, gradient_x, gradient_y);
 }
 
 static void update_arcade_stun_presentation(NativeGame *game)
@@ -2392,6 +2451,11 @@ static void update_playing(NativeGame *game, float dt, float input_x,
     bool arcade_planar_updated = false;
     bool arcade_body_completed = false;
     bool arcade_stun_added = false;
+    bool arcade_exact_landing = false;
+    const bool arcade_exact_course =
+        game->level->arcade_physics_enabled && game->level->course != NULL &&
+        native_course_arcade_support_available(game->level->course);
+    ArcadeSupportBodyResult arcade_exact_result = {0};
     const bool arcade_stun_was_active = game->arcade_stun.active;
     ArcadeSupportState arcade_previous_support =
         game->arcade_support_state;
@@ -2407,7 +2471,7 @@ static void update_playing(NativeGame *game, float dt, float input_x,
         input_y *= authority;
     }
 
-    on_surface = native_game_surface_sample(
+    on_surface = !arcade_exact_course && native_game_surface_sample(
         game, true, game->marble_position.x, game->marble_position.y, &sample);
     if (on_surface) {
         surface_index = sample.surface_index;
@@ -2543,8 +2607,12 @@ static void update_playing(NativeGame *game, float dt, float input_x,
         game->marble_position.y = arcade_position_to_world(
             game->arcade_planar_body.position_y);
         if (arcade_previous_support != ARCADE_SUPPORT_GROUNDED) {
-            game->marble_position.z = arcade_z_position_to_world(
-                game->arcade_vertical_body.position_z);
+            game->marble_position.z = arcade_exact_course
+                ? arcade_contact_z_position_to_world(
+                      game->arcade_vertical_body.position_z) +
+                      game->marble_radius
+                : arcade_z_position_to_world(
+                      game->arcade_vertical_body.position_z);
         }
         supported = false;
     }
@@ -2590,9 +2658,177 @@ static void update_playing(NativeGame *game, float dt, float input_x,
         }
     }
 
+    if (arcade_exact_course) {
+        NativeGameCourseOverlays views = game_course_overlays(game);
+        const NativeCourseCornerOverlay *overlay =
+            views.active ? &views.current : NULL;
+        NativeCourseArcadeSupportEvidence evidence;
+        ArcadeSupportBodyInput support_input;
+        bool evidence_valid;
+
+        memset(&evidence, 0, sizeof(evidence));
+        evidence_valid = native_course_arcade_support_evidence(
+            game->level->course, overlay,
+            signed_high_word(game->arcade_planar_body.position_x),
+            signed_high_word(game->arcade_planar_body.position_y),
+            signed_high_word(game->arcade_body_start_x_q19),
+            signed_high_word(game->arcade_body_start_y_q19),
+            signed_high_word(game->arcade_vertical_body.position_z),
+            &evidence);
+        memset(&support_input, 0, sizeof(support_input));
+        support_input.memory = (ArcadeSupportMemory){
+            game->arcade_support_state,
+            game->arcade_support_saved_mask,
+            game->arcade_support_saved_grid_x,
+            game->arcade_support_saved_grid_y,
+            game->arcade_support_surface_tag,
+        };
+        support_input.vertical = game->arcade_vertical_body;
+        support_input.body_start_z = game->arcade_body_start_z_q16;
+        support_input.grounded_z = game->arcade_grounded_z_q16;
+        support_input.x_word =
+            signed_high_word(game->arcade_planar_body.position_x);
+        support_input.y_word =
+            signed_high_word(game->arcade_planar_body.position_y);
+        support_input.body_start_x_word =
+            signed_high_word(game->arcade_body_start_x_q19);
+        support_input.body_start_y_word =
+            signed_high_word(game->arcade_body_start_y_q19);
+        if (evidence_valid) {
+            memcpy(support_input.terrain.edge_flag,
+                   evidence.terrain.edge_flag,
+                   sizeof(support_input.terrain.edge_flag));
+            memcpy(support_input.terrain.edge_height,
+                   evidence.terrain.edge_height,
+                   sizeof(support_input.terrain.edge_height));
+            support_input.terrain.corner_bits = evidence.terrain.corner_bits;
+            memcpy(support_input.terrain.corner_height,
+                   evidence.terrain.corner_height,
+                   sizeof(support_input.terrain.corner_height));
+            support_input.terrain.floor_z = evidence.floor_z;
+            support_input.terrain.gradient_x = evidence.gradient_x;
+            support_input.terrain.gradient_y = evidence.gradient_y;
+        }
+        /* An unresolved bound corner is not void geometry: fail closed. */
+        if (!evidence_valid) {
+            support_input.terrain.floor_z = 0;
+        }
+        arcade_exact_result = arcade_physics_resolve_support_body(
+            &support_input);
+        game->arcade_vertical_body = arcade_exact_result.vertical;
+        game->arcade_support_state = arcade_exact_result.memory.state;
+        game->arcade_support_saved_mask =
+            arcade_exact_result.memory.saved_mask;
+        game->arcade_support_saved_grid_x =
+            arcade_exact_result.memory.saved_grid_x;
+        game->arcade_support_saved_grid_y =
+            arcade_exact_result.memory.saved_grid_y;
+        game->arcade_support_surface_tag =
+            arcade_exact_result.memory.surface_tag;
+        finish_arcade_planar_body_gradients(
+            game, game->arcade_support_state,
+            evidence_valid ? evidence.gradient_x : 0,
+            evidence_valid ? evidence.gradient_y : 0);
+        supported = game->arcade_support_state == ARCADE_SUPPORT_GROUNDED;
+        landed = supported;
+        arcade_exact_landing = arcade_exact_result.landed;
+        game->marble_position.z = arcade_contact_z_position_to_world(
+            game->arcade_vertical_body.position_z) + game->marble_radius;
+    }
+
     on_surface = native_game_surface_sample(
         game, false, game->marble_position.x,
         game->marble_position.y, &sample);
+    if (arcade_exact_course) {
+        Vec3 normal = {0, 0, 1};
+        SurfaceMaterial material = SURFACE_STONE;
+        float impact_speed = fmaxf(0, -game->marble_velocity.z);
+        bool will_shatter = false;
+
+        if (on_surface) {
+            surface_index = sample.surface_index;
+            normal = sample.normal;
+            material = sample.material;
+        }
+        if (supported) {
+            float normal_z = normal.z > 0.000001f ? normal.z : 1.0f;
+            game->marble_position.z = arcade_contact_z_position_to_world(
+                game->arcade_vertical_body.position_z) +
+                game->marble_radius / normal_z;
+            game->marble_velocity.z = 0;
+            game->fall_time = 0;
+            game->current_surface = surface_index;
+            if (on_surface) {
+                game->current_course_face = sample.course_asset
+                                                ? sample.course_face
+                                                : native_course_invalid_face_ref();
+            }
+        }
+        if (arcade_exact_landing) {
+            arcade_stun_added = true;
+            will_shatter = !arcade_physics_add_stun(
+                &game->arcade_stun,
+                arcade_exact_result.landing_severity);
+            if (will_shatter) {
+                game->dizzy_time = 0;
+                game->dizzy_severity = 0;
+                game->arcade_stun = (ArcadeStunState){0};
+                game->shatter_time = shatter_duration;
+                game->shatter_position = game->marble_position;
+                game->previous_marble_position = game->marble_position;
+                game->marble_velocity = (Vec3){0, 0, 0};
+                game->marble_angular_velocity = (Vec3){0, 0, 0};
+                game->grounded = false;
+                shattered = true;
+                emit_event(game, GAME_EVENT_SHATTER,
+                           game->marble_position, normal, impact_speed,
+                           surface_index, material);
+            } else if (!arcade_stun_was_active) {
+                emit_event(game, GAME_EVENT_DIZZY,
+                           game->marble_position, normal, impact_speed,
+                           surface_index, material);
+            }
+        }
+        if (!shattered && supported && on_surface &&
+            (sample.course_asset
+                 ? !course_faces_share_cell(sample.course_face,
+                                            previous_course_face)
+                 : surface_index != previous_surface)) {
+            emit_event(game, GAME_EVENT_SURFACE_CHANGE,
+                       game->marble_position, normal, impact_speed,
+                       surface_index, material);
+            if (!sample.dynamic && game->level->local_respawn_enabled) {
+                Vec3 next_candidate;
+                if (local_respawn_position(game, &sample, &next_candidate)) {
+                    if (native_course_face_ref_valid(
+                            game->local_respawn_previous_face) &&
+                        !course_faces_share_cell(
+                            game->local_respawn_previous_face,
+                            sample.course_face)) {
+                        game->checkpoint = game->local_respawn_previous;
+                        game->checkpoint_course_face =
+                            game->local_respawn_previous_face;
+                    }
+                    game->local_respawn_previous =
+                        game->local_respawn_candidate;
+                    game->local_respawn_previous_face =
+                        game->local_respawn_candidate_face;
+                    game->local_respawn_candidate = next_candidate;
+                    game->local_respawn_candidate_face = sample.course_face;
+                }
+            } else if (!sample.dynamic &&
+                       sample_is_safe_checkpoint(game->level, &sample)) {
+                game->checkpoint = game->marble_position;
+                game->checkpoint_course_face = sample.course_asset
+                                                   ? sample.course_face
+                                                   : native_course_invalid_face_ref();
+                emit_event(game, GAME_EVENT_CHECKPOINT,
+                           game->marble_position, normal, 0,
+                           surface_index, material);
+            }
+        }
+        goto arcade_contact_resolved;
+    }
     if (on_surface) {
         surface_index = sample.surface_index;
         SurfaceMaterial material = sample.material;
@@ -2760,6 +2996,8 @@ static void update_playing(NativeGame *game, float dt, float input_x,
         }
     }
 
+arcade_contact_resolved:
+
     if (shattered) {
         if (game->mode == GAME_PLAYING) {
             advance_race_clock(game, dt);
@@ -2775,7 +3013,7 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             game->marble_velocity.z = 0;
         }
         game->grounded = false;
-        if (game->level->arcade_physics_enabled) {
+        if (game->level->arcade_physics_enabled && !arcade_exact_course) {
             ArcadeSupportState next_support = arcade_previous_support;
             if (next_support == ARCADE_SUPPORT_GROUNDED) {
                 next_support = ARCADE_SUPPORT_EDGE;
@@ -3044,6 +3282,8 @@ uint64_t native_game_state_hash(const NativeGame *game)
                       sizeof(game->arcade_body_start_x_q19));
     hash = hash_bytes(hash, &game->arcade_body_start_y_q19,
                       sizeof(game->arcade_body_start_y_q19));
+    hash = hash_bytes(hash, &game->arcade_body_start_z_q16,
+                      sizeof(game->arcade_body_start_z_q16));
     hash = hash_bytes(hash, &game->arcade_vertical_body,
                       sizeof(game->arcade_vertical_body));
     hash = hash_bytes(hash, &game->arcade_grounded_z_q16,
@@ -3052,6 +3292,14 @@ uint64_t native_game_state_hash(const NativeGame *game)
                       sizeof(game->arcade_stun));
     hash = hash_bytes(hash, &game->arcade_support_state,
                       sizeof(game->arcade_support_state));
+    hash = hash_bytes(hash, &game->arcade_support_saved_mask,
+                      sizeof(game->arcade_support_saved_mask));
+    hash = hash_bytes(hash, &game->arcade_support_saved_grid_x,
+                      sizeof(game->arcade_support_saved_grid_x));
+    hash = hash_bytes(hash, &game->arcade_support_saved_grid_y,
+                      sizeof(game->arcade_support_saved_grid_y));
+    hash = hash_bytes(hash, &game->arcade_support_surface_tag,
+                      sizeof(game->arcade_support_surface_tag));
     hash = hash_bytes(hash, &game->arcade_body_time,
                       sizeof(game->arcade_body_time));
     hash = hash_bytes(hash, &game->arcade_trackball_x,
