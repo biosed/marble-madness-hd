@@ -618,6 +618,20 @@ bool native_course_sample_top_with_overlay(
     const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
     NativeFaceRef ref, double x, double y, NativeCourseTopSample *sample);
 
+/*
+ * Finds the highest rendered top triangle at world-space X/Y.  Unlike the
+ * support query this is a presentation query: render masks are authoritative,
+ * TOP_COLLISION is irrelevant, and a hidden higher collision face does not
+ * suppress a visible lower face.  Equal-height candidates retain stable
+ * NativeFaceRef ordering.
+ */
+bool native_course_find_visible_top(
+    const NativeCourseAsset *asset, double x, double y,
+    NativeCourseTopSample *sample);
+bool native_course_find_visible_top_with_overlay(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    double x, double y, NativeCourseTopSample *sample);
+
 /* Z-aware top support lookup. Full swept-sphere collision is a later stage. */
 bool native_course_find_support(const NativeCourseAsset *asset,
                                 const NativeCourseSupportQuery *query,

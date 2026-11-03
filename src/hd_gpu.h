@@ -120,6 +120,33 @@ static inline bool hd_gpu_course_mesh_key_equal(HdGpuCourseMeshKey left,
 bool hd_gpu_probe_course_mesh(const RenderView *view,
                               HdGpuCourseMeshProbe *probe);
 
+typedef enum HdGpuCameraFloorSource {
+    HD_GPU_CAMERA_FLOOR_RENDERED = 0,
+    HD_GPU_CAMERA_FLOOR_HELD = 1,
+    HD_GPU_CAMERA_FLOOR_ANCHOR = 2,
+} HdGpuCameraFloorSource;
+
+typedef struct HdGpuCameraFloorProbe {
+    float height;
+    NativeFaceRef face;
+    HdGpuCameraFloorSource source;
+    bool dynamic_overlay;
+} HdGpuCameraFloorProbe;
+
+/*
+ * Pure CPU presentation-floor resolver shared by gameplay camera, pose
+ * preview, and splash framing. A missing rendered face holds an explicitly
+ * supplied prior camera height; otherwise it falls back to the fixed level
+ * spawn anchor, never to the airborne marble.
+ */
+bool hd_gpu_probe_camera_floor(const RenderView *view, float x, float y,
+                               bool held_height_valid, float held_height,
+                               HdGpuCameraFloorProbe *probe);
+bool hd_gpu_camera_floor_hold_allowed(const NativeLevel *held_level,
+                                      const RenderView *view,
+                                      bool held_height_valid,
+                                      bool presentation_override);
+
 typedef struct HdGpuSplashProbe {
     Vec3 marble_position;
     float marble_radius;

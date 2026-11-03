@@ -1,5 +1,6 @@
 #include "hd_gpu.h"
 #include "levels_arcade_preview.h"
+#include "native_arcade_runtime.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -133,6 +134,421 @@ static RenderView overlay_view(ProbeOverlay *context, uint64_t epoch)
     return view;
 }
 
+static const NativeCoursePatch *camera_test_patch(
+    const NativeCourseAsset *course, uint32_t patch_id)
+{
+    size_t i;
+    if (course == NULL) return NULL;
+    for (i = 0; i < course->patch_count; ++i) {
+        if (course->patches[i].id == patch_id) return &course->patches[i];
+    }
+    return NULL;
+}
+
+static bool camera_test_install_dynamic_state(
+    NativeCourseDynamicRuntime *runtime,
+    const NativeCourseDynamicSidecar *sidecar, size_t state_index)
+{
+    const NativeCourseDynamicProgram *program;
+    const NativeCourseDynamicStatePatch *state;
+    size_t span_index;
+
+    if (runtime == NULL || sidecar == NULL || sidecar->program_count != 1) {
+        return false;
+    }
+    program = &sidecar->programs[0];
+    if (state_index >= program->state_count) return false;
+    state = &program->states[state_index];
+    for (span_index = 0; span_index < state->span_count; ++span_index) {
+        const NativeCourseDynamicWordSpan *span = &state->spans[span_index];
+        size_t end = (size_t)span->first_word + span->word_count;
+        if (span->words == NULL || end > NATIVE_COURSE_DYNAMIC_WORD_COUNT) {
+            return false;
+        }
+        memcpy(&runtime->words[span->first_word], span->words,
+               span->word_count * sizeof(span->words[0]));
+        memcpy(&runtime->previous_words[span->first_word], span->words,
+               span->word_count * sizeof(span->words[0]));
+    }
+    ++runtime->generation;
+    runtime->previous_generation = runtime->generation;
+    ++runtime->geometry_epoch;
+    runtime->previous_geometry_epoch = runtime->geometry_epoch;
+    return true;
+}
+
+static void verify_camera_dynamic_states(void)
+{
+    size_t race;
+    size_t state_total = 0;
+
+    for (race = 0; race < NATIVE_ARCADE_PREVIEW_COUNT; ++race) {
+        const NativeLevel *race_level = native_arcade_preview_level(race);
+        const NativeCourseAsset *course = race_level->course;
+        const NativeCourseDynamicSidecar *sidecar =
+            race_level->arcade_runtime->dynamic;
+        const NativeCourseDynamicProgram *program = &sidecar->programs[0];
+        size_t state_index;
+
+        for (state_index = 0; state_index < program->state_count;
+             ++state_index) {
+            NativeGame game;
+            NativeCourseDynamicInput input = {0};
+            NativeCourseCornerOverlay overlay;
+            RenderView view;
+            size_t binding_index;
+            size_t rendered_count = 0;
+            bool state_ok = true;
+
+            input.stream_position_valid = true;
+            input.stream_position = race == NATIVE_ARCADE_PREVIEW_PRACTICE
+                                        ? 0
+                                        : 13;
+            native_game_init(&game, race_level);
+            if (!native_course_dynamic_setup(&game.course_dynamic, course,
+                                             sidecar, input) ||
+                !camera_test_install_dynamic_state(
+                    &game.course_dynamic, sidecar, state_index)) {
+                state_ok = false;
+            }
+            view = native_game_render_view(&game, 1.0f);
+            overlay = native_course_dynamic_overlay_current(
+                &game.course_dynamic);
+            for (binding_index = 0;
+                 state_ok && binding_index < sidecar->binding_count;
+                 ++binding_index) {
+                const NativeCourseDynamicCornerBinding *binding =
+                    &sidecar->bindings[binding_index];
+                const NativeCoursePatch *patch =
+                    camera_test_patch(course, binding->patch_id);
+                uint32_t column;
+                uint32_t row;
+                float x;
+                float y;
+                NativeCourseTopSample expected;
+                HdGpuCameraFloorProbe floor;
+                bool found;
+
+                if (patch == NULL || patch->columns == 0 ||
+                    binding->cell_index >= patch->cell_count) {
+                    state_ok = false;
+                    break;
+                }
+                column = binding->cell_index % patch->columns;
+                row = binding->cell_index / patch->columns;
+                x = native_course_q_to_float(patch->origin_x_q) +
+                    ((float)column + 0.5f) *
+                        native_course_q_to_float(patch->cell_size_q);
+                y = native_course_q_to_float(patch->origin_y_q) +
+                    ((float)row + 0.5f) *
+                        native_course_q_to_float(patch->cell_size_q);
+                found = native_course_find_visible_top_with_overlay(
+                    course, &overlay, x, y, &expected);
+                if (!hd_gpu_probe_camera_floor(&view, x, y, false, 0.0f,
+                                               &floor)) {
+                    state_ok = false;
+                    break;
+                }
+                if (found) {
+                    ++rendered_count;
+                    if (floor.source != HD_GPU_CAMERA_FLOOR_RENDERED ||
+                        !floor.dynamic_overlay ||
+                        native_course_face_ref_compare(floor.face,
+                                                       expected.ref) != 0 ||
+                        fabsf(floor.height - (float)expected.height) >
+                            0.000001f ||
+                        !native_course_face_is_visible_with_overlay(
+                            course, &overlay, floor.face)) {
+                        state_ok = false;
+                        break;
+                    }
+                } else if (floor.source != HD_GPU_CAMERA_FLOOR_ANCHOR ||
+                           !isfinite(floor.height) || floor.height < -100.0f) {
+                    state_ok = false;
+                    break;
+                }
+            }
+            if (state_ok) {
+                HdGpuSplashProbe splash;
+                if (!hd_gpu_probe_splash_scene(
+                        &view, HD_CAMERA_ARCADE, 1.25f, 640, 360,
+                        &splash) ||
+                    !isfinite(splash.camera_target.z) ||
+                    !isfinite(splash.camera_eye.z) ||
+                    splash.camera_target.z < -100.0f ||
+                    splash.marble_position.z < -100.0f) {
+                    state_ok = false;
+                }
+            }
+            CHECK(state_ok && rendered_count != 0,
+                  race == NATIVE_ARCADE_PREVIEW_PRACTICE
+                      ? "Practice camera floor matches every valid dynamic state"
+                      : "Beginner camera floor matches every valid dynamic state");
+            if (state_index == 0) {
+                RenderView malformed = view;
+                RenderView half_bound = view;
+                HdGpuCameraFloorProbe held;
+                HdGpuCourseMeshKey stale_key;
+                malformed.course_overlay_asset_hash ^= UINT64_C(1);
+                half_bound.course_overlay_live_generation = NULL;
+                CHECK(hd_gpu_probe_camera_floor(
+                          &malformed, race_level->spawn.x,
+                          race_level->spawn.y, true, 12.5f, &held) &&
+                          held.source == HD_GPU_CAMERA_FLOOR_HELD &&
+                          held.height == 12.5f &&
+                          hd_gpu_probe_camera_floor(
+                              &half_bound, race_level->spawn.x,
+                              race_level->spawn.y, true, 12.75f, &held) &&
+                          held.source == HD_GPU_CAMERA_FLOOR_HELD &&
+                          held.height == 12.75f,
+                      race == NATIVE_ARCADE_PREVIEW_PRACTICE
+                          ? "Practice malformed overlay binding fails to held camera floor"
+                          : "Beginner malformed overlay binding fails to held camera floor");
+                ++game.course_dynamic.geometry_epoch;
+                stale_key = hd_gpu_course_mesh_key(&view);
+                CHECK(hd_gpu_probe_camera_floor(
+                          &view, race_level->spawn.x,
+                          race_level->spawn.y, true, 13.5f, &held) &&
+                          held.source == HD_GPU_CAMERA_FLOOR_HELD &&
+                          held.height == 13.5f &&
+                          render_view_course_overlay(
+                              &view, course, false) == NULL &&
+                          render_view_course_overlay(
+                              &view, course, true) ==
+                              &view.course_overlay_previous &&
+                          stale_key.overlay_identity == 0 &&
+                          stale_key.geometry_epoch == 0,
+                      race == NATIVE_ARCADE_PREVIEW_PRACTICE
+                          ? "Practice stale overlay is rejected by mesh and camera together"
+                          : "Beginner stale overlay is rejected by mesh and camera together");
+            }
+            ++state_total;
+        }
+    }
+    CHECK(state_total == 13,
+          "camera dynamic sweep covers all 6 Practice and 7 Beginner states");
+}
+
+static void verify_camera_void_and_visibility(void)
+{
+    static const struct {
+        size_t race;
+        float x;
+        float y;
+    } hidden_ties[] = {
+        {NATIVE_ARCADE_PREVIEW_PRACTICE, 7.03125f, 1.78125f},
+        {NATIVE_ARCADE_PREVIEW_BEGINNER, 8.03125f, 2.78125f},
+    };
+    size_t i;
+
+    {
+        static const NativeCourseType stacked_types[] = {
+            {.id = 0},
+            {.id = 1,
+             .flags = NATIVE_COURSE_TYPE_RENDER_TOP |
+                      NATIVE_COURSE_TYPE_TOP_COLLISION},
+        };
+        static const NativeCoursePatch stacked_patches[] = {
+            {.id = 1,
+             .columns = 1,
+             .rows = 1,
+             .cell_size_q = 256,
+             .flags = NATIVE_COURSE_PATCH_CELL_CORNERS_I32,
+             .corner_height_offset = 0,
+             .corner_height_count = 4,
+             .cell_offset = 0,
+             .cell_count = 1},
+            {.id = 2,
+             .columns = 1,
+             .rows = 1,
+             .cell_size_q = 256,
+             .flags = NATIVE_COURSE_PATCH_CELL_CORNERS_I32,
+             .corner_height_offset = 4,
+             .corner_height_count = 4,
+             .cell_offset = 1,
+             .cell_count = 1},
+        };
+        static const NativeCourseCell stacked_cells[] = {
+            {.region_id = 1, .type_id = 1, .triangle_mask = 3},
+            {.region_id = 1, .type_id = 1, .triangle_mask = 3},
+        };
+        static const int32_t stacked_corners[] = {
+            256, 256, 256, 256,
+            0, 0, 0, 0,
+        };
+        static const uint8_t stacked_masks[] = {0, 3};
+        static const NativeCourseExtension stacked_extension = {
+            .byte_size = sizeof(NativeCourseExtension),
+            .cell_corner_deltas_q32 = stacked_corners,
+            .cell_corner_delta_q32_count = 8,
+            .render_triangle_masks = stacked_masks,
+            .render_triangle_mask_count = 2,
+        };
+        NativeCourseAsset stacked_asset = {
+            .magic = NATIVE_COURSE_MAGIC,
+            .version_major = NATIVE_COURSE_VERSION_MAJOR,
+            .version_minor = NATIVE_COURSE_VERSION_MINOR_EXTENDED,
+            .q_shift = NATIVE_COURSE_Q_SHIFT,
+            .region_count = 1,
+            .required_features =
+                NATIVE_COURSE_FEATURE_CELL_CORNERS_I32 |
+                NATIVE_COURSE_FEATURE_RENDER_MASKS,
+            .course_id = 99,
+            .name = "STACKED CAMERA FLOOR",
+            .name_length = 20,
+            .bounds_max_x_q = 256,
+            .bounds_max_y_q = 256,
+            .bounds_max_z_q = 256,
+            .types = stacked_types,
+            .type_count = 2,
+            .patches = stacked_patches,
+            .patch_count = 2,
+            .cells = stacked_cells,
+            .cell_count = 2,
+            .extension = &stacked_extension,
+        };
+        NativeLevel stacked_level = {
+            .name = "STACKED CAMERA FLOOR",
+            .spawn = {0.5f, 0.5f, 0.0f},
+            .course = &stacked_asset,
+        };
+        RenderView stacked_view = {0};
+        NativeCourseSupportQuery query = {
+            .x = 0.5,
+            .y = 0.5,
+            .probe_z = 2.0,
+            .max_below = 3.0,
+        };
+        NativeCourseTopSample support;
+        HdGpuCameraFloorProbe floor;
+
+        query.preferred = native_course_invalid_face_ref();
+        stacked_asset.content_hash = native_course_content_hash(
+            &stacked_asset);
+        stacked_view.level = &stacked_level;
+        CHECK(native_course_find_support(&stacked_asset, &query, &support) &&
+                  support.height == 1.0 &&
+                  !native_course_face_is_visible(&stacked_asset,
+                                                 support.ref) &&
+                  hd_gpu_probe_camera_floor(
+                      &stacked_view, 0.5f, 0.5f, false, 0.0f, &floor) &&
+                  floor.source == HD_GPU_CAMERA_FLOOR_RENDERED &&
+                  floor.height == 0.0f &&
+                  native_course_face_is_visible(&stacked_asset,
+                                                floor.face),
+              "hidden higher collision deck yields the lower rendered floor");
+    }
+
+    for (i = 0; i < sizeof(hidden_ties) / sizeof(hidden_ties[0]); ++i) {
+        const NativeLevel *race_level =
+            native_arcade_preview_level(hidden_ties[i].race);
+        RenderView view = {0};
+        NativeCourseSupportQuery query = {0};
+        NativeCourseTopSample support;
+        HdGpuCameraFloorProbe floor;
+        float top = native_course_q_to_float(
+            race_level->course->bounds_max_z_q);
+        float bottom = native_course_q_to_float(
+            race_level->course->bounds_min_z_q);
+
+        view.level = race_level;
+        query.x = hidden_ties[i].x;
+        query.y = hidden_ties[i].y;
+        query.probe_z = top + 1.0f;
+        query.max_below = top - bottom + 2.0f;
+        query.preferred = native_course_invalid_face_ref();
+        CHECK(native_course_find_support(race_level->course, &query,
+                                         &support) &&
+                  !native_course_face_is_visible(race_level->course,
+                                                 support.ref) &&
+                  hd_gpu_probe_camera_floor(
+                      &view, hidden_ties[i].x, hidden_ties[i].y,
+                      false, 0.0f, &floor) &&
+                  floor.source == HD_GPU_CAMERA_FLOOR_RENDERED &&
+                  native_course_face_is_visible(race_level->course,
+                                                floor.face) &&
+                  fabsf(floor.height - (float)support.height) < 0.000001f,
+              hidden_ties[i].race == NATIVE_ARCADE_PREVIEW_PRACTICE
+                  ? "Practice hidden collision winner yields visible tied floor"
+                  : "Beginner hidden collision winner yields visible tied floor");
+    }
+
+    {
+        const NativeLevel *race_level = native_arcade_preview_level(
+            NATIVE_ARCADE_PREVIEW_PRACTICE);
+        RenderView view = {0};
+        HdGpuCameraFloorProbe held;
+        HdGpuCameraFloorProbe anchored;
+        NativeCourseTopSample spawn_floor;
+        float void_x = 0.0f;
+        float void_y = 0.0f;
+        float legacy_height = 0.0f;
+        bool found_void = false;
+        int y;
+        int x;
+
+        view.level = race_level;
+        for (y = 0; y <= 100 && !found_void; ++y) {
+            for (x = 0; x <= 100; ++x) {
+                float height;
+                float px = (float)x * 0.25f;
+                float py = (float)y * 0.25f;
+                if (native_level_height(race_level, px, py, &height, NULL) &&
+                    height < -100.0f) {
+                    void_x = px;
+                    void_y = py;
+                    found_void = true;
+                    break;
+                }
+            }
+        }
+        CHECK(found_void &&
+                  hd_gpu_probe_camera_floor(&view, void_x, void_y,
+                                            true, 7.25f, &held) &&
+                  held.source == HD_GPU_CAMERA_FLOOR_HELD &&
+                  held.height == 7.25f &&
+                  hd_gpu_probe_camera_floor(&view, void_x, void_y,
+                                            false, -400.0f, &anchored) &&
+                  anchored.source == HD_GPU_CAMERA_FLOOR_ANCHOR &&
+                  native_course_find_visible_top(
+                      race_level->course, race_level->spawn.x,
+                      race_level->spawn.y, &spawn_floor) &&
+                  native_course_face_ref_compare(
+                      anchored.face, spawn_floor.ref) == 0 &&
+                  anchored.height == (float)spawn_floor.height &&
+                  anchored.height > -100.0f,
+              "raw-zero void holds prior camera Z or uses fixed level anchor");
+
+        view.elapsed = 0.1f;
+        view.respawn_cue_time = 0.0f;
+        CHECK(hd_gpu_camera_floor_hold_allowed(
+                  race_level, &view, true, false) &&
+                  !hd_gpu_camera_floor_hold_allowed(
+                      native_practice_level(), &view, true, false) &&
+                  !hd_gpu_camera_floor_hold_allowed(
+                      race_level, &view, true, true),
+              "camera hold authority is same-level gameplay only");
+        view.elapsed = 0.0f;
+        CHECK(!hd_gpu_camera_floor_hold_allowed(
+                  race_level, &view, true, false),
+              "initial camera frames reject an inherited held floor");
+        view.elapsed = 0.1f;
+        view.respawn_cue_time = 0.41f;
+        CHECK(!hd_gpu_camera_floor_hold_allowed(
+                  race_level, &view, true, false),
+              "respawn camera reset rejects the pre-respawn held floor");
+
+        view.level = native_practice_level();
+        CHECK(native_level_height(view.level, 19.0f, 5.4f,
+                                  &legacy_height, NULL) &&
+                  hd_gpu_probe_camera_floor(&view, 19.0f, 5.4f,
+                                            false, 0.0f, &anchored) &&
+                  anchored.source == HD_GPU_CAMERA_FLOOR_RENDERED &&
+                  anchored.height == legacy_height,
+              "legacy levels preserve native_level_height camera behavior");
+    }
+}
+
 int main(void)
 {
     ProbeOverlay overlay = {{0, 64, 128, 192}, true};
@@ -151,6 +567,9 @@ int main(void)
     Vec3 legacy_eye;
     float arcade_range;
     float legacy_range;
+
+    verify_camera_dynamic_states();
+    verify_camera_void_and_visibility();
 
     puts("HD GPU overlay-aware CPU mesh probe");
     CHECK(fabsf(hd_gpu_camera_distance_scale(

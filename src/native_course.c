@@ -1302,6 +1302,104 @@ bool native_course_sample_top(const NativeCourseAsset *asset,
                                                  sample);
 }
 
+bool native_course_find_visible_top_with_overlay(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    double x, double y, NativeCourseTopSample *sample)
+{
+    NativeCourseTopSample best;
+    bool found = false;
+    double best_height = -DBL_MAX;
+    size_t patch_index;
+
+    if (asset == NULL || sample == NULL || !isfinite(x) || !isfinite(y)) {
+        return false;
+    }
+    for (patch_index = 0; patch_index < asset->patch_count; ++patch_index) {
+        const NativeCoursePatch *patch = &asset->patches[patch_index];
+        double pitch;
+        double local_x;
+        double local_y;
+        int first_column;
+        int last_column;
+        int first_row;
+        int last_row;
+        int row;
+        int column;
+
+        if (patch->columns == 0 || patch->rows == 0 ||
+            patch->cell_size_q == 0) {
+            continue;
+        }
+        pitch = native_course_q_to_double(patch->cell_size_q);
+        local_x = (x - native_course_q_to_double(patch->origin_x_q)) /
+                  pitch;
+        local_y = (y - native_course_q_to_double(patch->origin_y_q)) /
+                  pitch;
+        if (local_x < -support_epsilon || local_y < -support_epsilon ||
+            local_x > (double)patch->columns + support_epsilon ||
+            local_y > (double)patch->rows + support_epsilon) {
+            continue;
+        }
+        first_column = (int)ceil(local_x - 1.0 - support_epsilon);
+        last_column = (int)floor(local_x + support_epsilon);
+        first_row = (int)ceil(local_y - 1.0 - support_epsilon);
+        last_row = (int)floor(local_y + support_epsilon);
+        if (first_column < 0) first_column = 0;
+        if (first_row < 0) first_row = 0;
+        if (last_column >= (int)patch->columns) {
+            last_column = (int)patch->columns - 1;
+        }
+        if (last_row >= (int)patch->rows) {
+            last_row = (int)patch->rows - 1;
+        }
+        for (row = first_row; row <= last_row; ++row) {
+            for (column = first_column; column <= last_column; ++column) {
+                uint64_t cell_index =
+                    (uint64_t)(unsigned)row * patch->columns +
+                    (unsigned)column;
+                uint16_t subindex;
+                if (cell_index > UINT32_MAX) continue;
+                for (subindex = 0; subindex < 2; ++subindex) {
+                    NativeCourseTopSample candidate;
+                    NativeFaceRef ref = {
+                        patch->id,
+                        (uint32_t)cell_index,
+                        NATIVE_COURSE_FACE_TOP,
+                        subindex,
+                    };
+                    double height;
+                    if (!native_course_face_is_visible_with_overlay(
+                            asset, overlay, ref) ||
+                        !native_course_sample_top_with_overlay(
+                            asset, overlay, ref, x, y, &candidate)) {
+                        continue;
+                    }
+                    height = candidate.height;
+                    if (!found || height > best_height + support_epsilon ||
+                        (fabs(height - best_height) <= support_epsilon &&
+                         native_course_face_ref_compare(candidate.ref,
+                                                        best.ref) < 0)) {
+                        best = candidate;
+                        best_height = height;
+                        found = true;
+                    }
+                }
+            }
+        }
+    }
+    if (!found) return false;
+    *sample = best;
+    return true;
+}
+
+bool native_course_find_visible_top(
+    const NativeCourseAsset *asset, double x, double y,
+    NativeCourseTopSample *sample)
+{
+    return native_course_find_visible_top_with_overlay(
+        asset, NULL, x, y, sample);
+}
+
 static int32_t arcade_position_word(float value)
 {
     double word = floor((double)value * 32.0);

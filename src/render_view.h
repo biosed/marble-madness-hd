@@ -68,6 +68,8 @@ typedef struct RenderView {
     uint32_t course_overlay_course_id;
     uint16_t course_overlay_version_major;
     uint16_t course_overlay_version_minor;
+    const uint64_t *course_overlay_live_identity;
+    const uint64_t *course_overlay_live_generation;
     bool course_overlays_valid;
 
     bool steelie_active;
@@ -110,6 +112,14 @@ static inline const NativeCourseCornerOverlay *render_view_course_overlay(
         current->identity == 0 || prior->context == NULL ||
         prior->context != current->context || prior->lookup == NULL ||
         prior->identity != current->identity) {
+        return NULL;
+    }
+    if (!previous &&
+        ((view->course_overlay_live_identity == NULL) !=
+             (view->course_overlay_live_generation == NULL) ||
+         (view->course_overlay_live_identity != NULL &&
+          (*view->course_overlay_live_identity != current->identity ||
+           *view->course_overlay_live_generation != current->generation)))) {
         return NULL;
     }
     return previous ? prior : current;
@@ -190,6 +200,8 @@ static inline RenderView native_game_render_view(const NativeGame *game,
         view.course_overlay_course_id = sidecar->course_id;
         view.course_overlay_version_major = sidecar->asset_version_major;
         view.course_overlay_version_minor = sidecar->asset_version_minor;
+        view.course_overlay_live_identity = &runtime->sidecar_identity;
+        view.course_overlay_live_generation = &runtime->geometry_epoch;
         view.course_overlays_valid =
             view.course_overlay_current.identity == sidecar->identity &&
             view.course_overlay_previous.identity == sidecar->identity;

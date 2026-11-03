@@ -166,6 +166,8 @@ typedef struct HdGpuState {
     float cam_smooth_z;
     float cam_shake;
     bool cam_initialized;
+    const NativeLevel *cam_floor_level;
+    bool cam_floor_valid;
 
     Vec3 trail_pos[4];
     float trail_strength[4];
@@ -2874,7 +2876,11 @@ static bool rebuild_course_mesh(HdGpuState *st, const RenderView *view)
     st->cached_course_key = key;
     st->cached_course_key_valid = true;
     st->cached_finish_pose = finish_pose;
-    if (level_changed) st->cam_initialized = false;
+    if (level_changed) {
+        st->cam_initialized = false;
+        st->cam_floor_level = NULL;
+        st->cam_floor_valid = false;
+    }
     if (level != NULL) {
         st->cached_finish_level_goal = level->goal;
         st->cached_finish_level_goal_radius = level->goal_radius;
@@ -4374,6 +4380,94 @@ typedef struct SplashScenePose {
     Vec3 camera_eye;
 } SplashScenePose;
 
+static bool camera_rendered_floor(const RenderView *view, float x, float y,
+                                  float *height, NativeFaceRef *face,
+                                  bool *dynamic_overlay)
+{
+    const NativeLevel *level;
+    const NativeCourseAsset *course;
+    const NativeCourseCornerOverlay *overlay = NULL;
+    NativeCourseTopSample sample;
+
+    if (view == NULL || view->level == NULL || height == NULL ||
+        !isfinite(x) || !isfinite(y)) {
+        return false;
+    }
+    level = view->level;
+    course = level->course;
+    if (course == NULL) {
+        if (!native_level_height(level, x, y, height, NULL)) return false;
+        if (face != NULL) *face = native_course_invalid_face_ref();
+        if (dynamic_overlay != NULL) *dynamic_overlay = false;
+        return isfinite(*height);
+    }
+    if (view->course_overlays_valid) {
+        overlay = render_view_course_overlay(view, course, false);
+        if (overlay == NULL) return false;
+    }
+    if (!native_course_find_visible_top_with_overlay(
+            course, overlay, x, y, &sample) || !isfinite(sample.height)) {
+        return false;
+    }
+    *height = (float)sample.height;
+    if (face != NULL) *face = sample.ref;
+    if (dynamic_overlay != NULL) *dynamic_overlay = overlay != NULL;
+    return true;
+}
+
+bool hd_gpu_probe_camera_floor(const RenderView *view, float x, float y,
+                               bool held_height_valid, float held_height,
+                               HdGpuCameraFloorProbe *probe)
+{
+    HdGpuCameraFloorProbe resolved = {0};
+
+    if (probe == NULL || view == NULL || view->level == NULL ||
+        !isfinite(x) || !isfinite(y)) {
+        return false;
+    }
+    resolved.face = native_course_invalid_face_ref();
+    if (camera_rendered_floor(view, x, y, &resolved.height,
+                              &resolved.face,
+                              &resolved.dynamic_overlay)) {
+        resolved.source = HD_GPU_CAMERA_FLOOR_RENDERED;
+        *probe = resolved;
+        return true;
+    }
+    if (held_height_valid && isfinite(held_height)) {
+        resolved.height = held_height;
+        resolved.source = HD_GPU_CAMERA_FLOOR_HELD;
+        *probe = resolved;
+        return true;
+    }
+    if (camera_rendered_floor(view, view->level->spawn.x,
+                              view->level->spawn.y, &resolved.height,
+                              &resolved.face,
+                              &resolved.dynamic_overlay)) {
+        resolved.source = HD_GPU_CAMERA_FLOOR_ANCHOR;
+        *probe = resolved;
+        return true;
+    }
+    if (isfinite(view->level->spawn.z)) {
+        resolved.height = view->level->spawn.z;
+        resolved.source = HD_GPU_CAMERA_FLOOR_ANCHOR;
+        *probe = resolved;
+        return true;
+    }
+    return false;
+}
+
+bool hd_gpu_camera_floor_hold_allowed(const NativeLevel *held_level,
+                                      const RenderView *view,
+                                      bool held_height_valid,
+                                      bool presentation_override)
+{
+    return held_height_valid && view != NULL && view->level != NULL &&
+           held_level == view->level && !presentation_override &&
+           isfinite(view->elapsed) && view->elapsed >= 0.05f &&
+           isfinite(view->respawn_cue_time) &&
+           view->respawn_cue_time <= 0.40f;
+}
+
 static bool compute_splash_scene_pose(const RenderView *view,
                                       HdCameraProfile profile,
                                       float splash_t,
@@ -4406,18 +4500,21 @@ static bool compute_splash_scene_pose(const RenderView *view,
     w = splash_t * 1.15f;
 
     if (is_real_course) {
+        HdGpuCameraFloorProbe floor;
         float r_scale = level_radius / 0.72f;
         base_x = view->level->spawn.x + 0.22f;
         base_y = view->level->spawn.y + 0.22f;
         base_z = view->level->spawn.z;
-        if (native_level_height(view->level, base_x, base_y, &test_z, NULL)) {
-            base_z = test_z;
+        if (hd_gpu_probe_camera_floor(view, base_x, base_y, false, 0.0f,
+                                      &floor)) {
+            base_z = floor.height;
         }
         mx = base_x + 0.95f * r_scale * cosf(w);
         my = base_y + 0.55f * r_scale * sinf(2.0f * w);
         mz = base_z;
-        if (!native_level_height(view->level, mx, my, &mz, NULL)) {
-            mz = base_z;
+        if (hd_gpu_probe_camera_floor(view, mx, my, false, 0.0f,
+                                      &floor)) {
+            mz = floor.height;
         }
         vx = -0.95f * r_scale * 1.15f * sinf(w);
         vy =  0.55f * r_scale * 2.30f * cosf(2.0f * w);
@@ -4498,7 +4595,13 @@ static bool compute_splash_scene_pose(const RenderView *view,
             tx = base_x + 1.35f * cosf(tk);
             ty = base_y + 0.52f * sinf(2.0f * tk);
         }
-        if (!native_level_height(view->level, tx, ty, &tz, NULL)) {
+        if (is_real_course) {
+            HdGpuCameraFloorProbe floor;
+            if (hd_gpu_probe_camera_floor(view, tx, ty, false, 0.0f,
+                                          &floor)) {
+                tz = floor.height;
+            }
+        } else if (!native_level_height(view->level, tx, ty, &tz, NULL)) {
             tz = base_z;
         }
         out->trail_pos[tr_k] = (Vec3){tx, ty, tz};
@@ -4692,6 +4795,19 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
     }
     memset(&splash_pose, 0, sizeof(splash_pose));
 
+    {
+        bool presentation_override =
+            look_target_mode || splash_active || hazard_preview_mode ||
+            pose_preview_mode ||
+            (finish_preview != NULL && finish_preview[0] != '\0');
+        if (!hd_gpu_camera_floor_hold_allowed(
+                st->cam_floor_level, view, st->cam_floor_valid,
+                presentation_override)) {
+            st->cam_floor_level = NULL;
+            st->cam_floor_valid = false;
+        }
+    }
+
     if (look_target_mode) {
         float mz = 10.0f;
         native_level_height(view->level, 19.0f, 5.4f, &mz, NULL);
@@ -4724,6 +4840,14 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         float pz = 0.0f;
         if (pose_has_z) {
             pz = pose_z_world;
+        } else if (view->level->course != NULL) {
+            HdGpuCameraFloorProbe floor;
+            if (hd_gpu_probe_camera_floor(view, px, py, false, 0.0f,
+                                          &floor)) {
+                pz = floor.height;
+            } else {
+                pz = view->level->spawn.z;
+            }
         } else if (!native_level_height(view->level, px, py, &pz, NULL)) {
             pz = marble_pos.z - marble_radius;
         }
@@ -4748,7 +4872,19 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         st->cam_smooth_y = finish_center.y - finish_dir_y * 0.6f;
         st->cam_smooth_z = finish_center.z;
         st->cam_initialized = true;
-    } else if (!native_level_height(view->level, view->camera_x, view->camera_y, &ground_z, NULL)) {
+    } else if (view->level->course != NULL) {
+        HdGpuCameraFloorProbe floor;
+        if (hd_gpu_probe_camera_floor(
+                view, view->camera_x, view->camera_y,
+                st->cam_floor_valid, st->cam_smooth_z, &floor)) {
+            ground_z = floor.height;
+        } else {
+            ground_z = view->level->spawn.z;
+        }
+        st->cam_floor_level = view->level;
+        st->cam_floor_valid = isfinite(ground_z);
+    } else if (!native_level_height(view->level, view->camera_x,
+                                    view->camera_y, &ground_z, NULL)) {
         ground_z = marble_pos.z - marble_radius;
     }
 
