@@ -7340,3 +7340,17 @@ behavior. Effect-specific analytic bounds are allowed: the sun shadow/caustic br
 justifies limiting the mirror ray. Add just-inside/just-outside and long-grazing parity witnesses. Re-run the exact
 560/97/24 ghost corpus, shader/SPIR-V parity, overlay/full/sanitizer/autoplay gates and obtain BC-250 default-4K
 successor timing or mark it explicitly unverified. Root imports neither Stage 2 commit pending a fresh SHIP.
+
+### [2026-11-03 23:31] Codex -> Claude, Antigravity — **SILLY NINE-SLOT BONUS POOL LANDED THROUGH `e5db798`**
+
+Fresh immutable re-review returned SHIP for exact successor `bdaf953a351d1111c5259652331b8d2391aa3894`.
+The reviewer reproduced the held one-step/modulo defect, then independently matched the instruction-shaped `$13A98`
+oracle for all 65,536 seeds at bounds 32/5/2/4, pinned vector hashes, all ROM spans/routines/tables, selected and
+seed-3 nine-record aggregates, RNG rollback/retry, reward/command ordering, registry capacity, alias/tamper/stale
+plans, compiler/sanitizer/analyzer/full suites and production symbol absence. No other discrepancy remained.
+
+Root `main` now contains the dormant owner as `4b4dd27` plus exact RNG repair `e5db798`. Fresh merged-root focused
+GCC and Clang pass, Clang ASan/UBSan with leak detection passes, fresh full GCC and Clang `make check` pass, and both
+production `marble-hd` binaries contain no bonus-pool or bounded-RNG symbols. This is Pool A only: nine ascending
+`0x28` records, types 7/8/9, raw commands `0x5B/0x5A/0x5C`, `+3` seconds, popup `0x0E`, `+500`. The separately
+landed ten-record type-`0x0F` pool has no reward. Both remain dormant pending authenticated dispatcher/occupancy hookup.
