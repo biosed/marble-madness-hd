@@ -246,6 +246,14 @@ class Level:
             return [0, 0, 0, 0]
         return self.outs[r][c]
 
+    def vertex_dynamic_word_index(self, a: int, b: int) -> int | None:
+        """Direct runtime-table word selected by an encoded vertex, if any."""
+        r, c = self.vertex_to_rc(a, b)
+        if r < 0 or r >= len(self.codes) or c < 0 or c >= 0x16 - (r & 1):
+            return None
+        code = self.codes[r][c]
+        return (code & 0x7FE) // 2 if 0x800 <= code < 0x1000 else None
+
     def quad(self, a: int, b: int) -> tuple[int | None, int | None, int | None, int | None]:
         """Corners (P00, P10, P11, P01) of quad (a, b), P_xy with x along +A."""
         return (
@@ -253,6 +261,17 @@ class Level:
             self.vertex_out(a + 1, b)[0],
             self.vertex_out(a + 1, b + 1)[3],
             self.vertex_out(a, b + 1)[2],
+        )
+
+    def quad_dynamic_word_indices(
+        self, a: int, b: int
+    ) -> tuple[int | None, int | None, int | None, int | None]:
+        """Direct runtime-word owners for physical corners P00,P10,P11,P01."""
+        return (
+            self.vertex_dynamic_word_index(a, b),
+            self.vertex_dynamic_word_index(a + 1, b),
+            self.vertex_dynamic_word_index(a + 1, b + 1),
+            self.vertex_dynamic_word_index(a, b + 1),
         )
 
     def floor(self, x_long: int, y_long: int) -> int:
@@ -920,6 +939,7 @@ def level_manifest(lvl: Level) -> dict:
     corners = []
     collision = []
     render = []
+    dynamic_bindings = []
     states = Counter()
     for a, b, r, c in cell_domain(lvl):
         q = lvl.quad(a, b)
@@ -927,6 +947,7 @@ def level_manifest(lvl: Level) -> dict:
         corners.append([a, b, list(q)])
         collision.append([a, b, COLLISION_TRIANGLE_MASK])
         render.append([a, b, visible_top_candidate_mask(q)])
+        dynamic_bindings.append([a, b, list(lvl.quad_dynamic_word_indices(a, b))])
         states[physical_state(q)] += 1
     referenced = referenced_dynamic_word_indices(lvl)
     unresolved = [index // 2 for index in sorted(lvl.unresolved_dynamic_indices)]
@@ -947,6 +968,7 @@ def level_manifest(lvl: Level) -> dict:
             "source_vertex_codes_sha256": canonical_sha256(source),
             "physical_corners_sha256": canonical_sha256(corners),
             "collision_masks_sha256": canonical_sha256(collision),
+            "dynamic_corner_bindings_sha256": canonical_sha256(dynamic_bindings),
             "render_candidate_masks_sha256": canonical_sha256(render),
         },
     }
@@ -959,6 +981,9 @@ def level_document(img: Image, lvl: Level) -> dict:
             {
                 "a": a,
                 "b": b,
+                "dynamic_corner_word_indices": list(
+                    lvl.quad_dynamic_word_indices(a, b)
+                ),
                 "physical_corners": list(q),
                 "physical_state": physical_state(q),
                 "source_code": code,

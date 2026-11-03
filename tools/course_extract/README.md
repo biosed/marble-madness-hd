@@ -24,8 +24,11 @@ rewrite the exported geometry.
 Runtime-owned terrain words are never defaulted to zero. Static decoding can
 prove Intermediate's 66-word ROM copy. Practice references words 0..8,
 Beginner 0..11, and Ultimate 0..111; without a matching runtime capture their
-dependent corners remain JSON `null`. A log or RAM dump can resolve only the
-words it actually contains.
+dependent corners remain JSON `null`. Each cell's
+`dynamic_corner_word_indices` records the exact direct table word that owns
+each physical corner in `P00,P10,P11,P01` order, and the manifest hashes those
+bindings separately. A log or RAM dump can resolve only the words it actually
+contains.
 
 ## Reproducibility evidence and limits
 

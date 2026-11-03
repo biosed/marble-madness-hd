@@ -44,6 +44,21 @@ class PhysicalQuadTests(unittest.TestCase):
 
         self.assertEqual(level.quad(a, b), (11, 22, 33, 44))
 
+    def test_quad_dynamic_owners_follow_the_same_adjacent_vertices(self) -> None:
+        level = synthetic_level(12)
+        a, b = 20, 10
+        for (va, vb), word_index in zip(
+            ((a, b), (a + 1, b), (a + 1, b + 1), (a, b + 1)),
+            (3, 5, 7, 11),
+        ):
+            row, column = T.Level.vertex_to_rc(va, vb)
+            level.codes[row][column] = 0x800 + 2 * word_index
+
+        self.assertEqual(
+            level.quad_dynamic_word_indices(a, b),
+            (3, 5, 7, 11),
+        )
+
     def test_full_domain_retains_all_zero_cells(self) -> None:
         level = synthetic_level(2)
         cells = list(T.quad_grid(level))
@@ -67,6 +82,7 @@ class PhysicalQuadTests(unittest.TestCase):
             "source_vertex_codes_sha256",
             "physical_corners_sha256",
             "collision_masks_sha256",
+            "dynamic_corner_bindings_sha256",
             "render_candidate_masks_sha256",
         })
 
