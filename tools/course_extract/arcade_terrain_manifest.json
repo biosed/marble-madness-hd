@@ -1,0 +1,195 @@
+{
+  "declarations": {
+    "collision_triangle_mask": "3 for every declared physical cell",
+    "physical_corner_order": "P00,P10,P11,P01 from adjacent vertices",
+    "physical_domain": "one cell per encoded staggered-grid vertex",
+    "render_mask": "non-authoritative visible-top candidate only",
+    "runtime_dynamic": "uncaptured words remain null/unresolved"
+  },
+  "format": "arcade-terrain-reproducibility-manifest-v1",
+  "levels": [
+    {
+      "cell_count": 3440,
+      "dynamic": {
+        "known_word_count": 0,
+        "referenced_word_count": 9,
+        "referenced_word_ranges_inclusive": [
+          [
+            0,
+            8
+          ]
+        ],
+        "source": "unresolved_until_runtime_owner",
+        "unresolved_word_count": 9,
+        "unresolved_word_ranges_inclusive": [
+          [
+            0,
+            8
+          ]
+        ]
+      },
+      "hashes": {
+        "collision_masks_sha256": "6df5a9ae9b65d886df856d5c6f19daf6c0ebd12113c6159dad1dbf7bf5c52541",
+        "physical_corners_sha256": "f9367e434ff75ae842cc8ba6cf158f0752f7c8753d8570287f7b9984354f7a88",
+        "render_candidate_masks_sha256": "fd80fad642a5a8240271d8e5c4938c722bc28cb91bbbf6e0d197d6646aab0ccd",
+        "source_vertex_codes_sha256": "23eafa859c6cf411fa84aa17f15dd83a17d572fc9dc0acb016c2a06fa265bf01"
+      },
+      "level": 0,
+      "name": "practice",
+      "physical_states": {
+        "all_zero": 1667,
+        "mixed_zero": 73,
+        "nonzero": 1680,
+        "unresolved_dynamic": 20
+      }
+    },
+    {
+      "cell_count": 4644,
+      "dynamic": {
+        "known_word_count": 0,
+        "referenced_word_count": 12,
+        "referenced_word_ranges_inclusive": [
+          [
+            0,
+            11
+          ]
+        ],
+        "source": "unresolved_until_runtime_owner",
+        "unresolved_word_count": 12,
+        "unresolved_word_ranges_inclusive": [
+          [
+            0,
+            11
+          ]
+        ]
+      },
+      "hashes": {
+        "collision_masks_sha256": "9d3db78b9676c65fcf38785243259651f0881b9c79a42d649e3713a3601488db",
+        "physical_corners_sha256": "da27e41129755f0153ce6c9a5990d01bc5385b6d20b61fc21918d5087c15e5ae",
+        "render_candidate_masks_sha256": "9b0837b351abc00d2a06f85c275ff48d12d220476cd8f9cc94a4171015c5d122",
+        "source_vertex_codes_sha256": "6b4899fe8f93872d89edbab20c843dcfcbe68605069f570e3b42728a265a48cc"
+      },
+      "level": 1,
+      "name": "beginner",
+      "physical_states": {
+        "all_zero": 2224,
+        "mixed_zero": 49,
+        "nonzero": 2341,
+        "unresolved_dynamic": 30
+      }
+    },
+    {
+      "cell_count": 4128,
+      "dynamic": {
+        "known_word_count": 66,
+        "referenced_word_count": 66,
+        "referenced_word_ranges_inclusive": [
+          [
+            0,
+            65
+          ]
+        ],
+        "source": "rom_copy_at_0x11AC2_66_words",
+        "unresolved_word_count": 0,
+        "unresolved_word_ranges_inclusive": []
+      },
+      "hashes": {
+        "collision_masks_sha256": "d8d8a26989c21c69d2cb8630a8c3d82796f60b0d5be60eb0b326e251d96243f1",
+        "physical_corners_sha256": "d79506163e66f41365ea88160b62c3f903d58adb87a2219da37781c997f8acdd",
+        "render_candidate_masks_sha256": "dcc53d6e8540fce1236228c270627f49647f0623ee1bbdff4454679daed63d10",
+        "source_vertex_codes_sha256": "3817f24f8fee97bc93f04cf96812d53ab3ed65828859e805f7c32bf42e710103"
+      },
+      "level": 2,
+      "name": "intermediate",
+      "physical_states": {
+        "all_zero": 2034,
+        "mixed_zero": 51,
+        "nonzero": 2043
+      }
+    },
+    {
+      "cell_count": 4644,
+      "dynamic": {
+        "known_word_count": 0,
+        "referenced_word_count": 0,
+        "referenced_word_ranges_inclusive": [],
+        "source": "unresolved_until_runtime_owner",
+        "unresolved_word_count": 0,
+        "unresolved_word_ranges_inclusive": []
+      },
+      "hashes": {
+        "collision_masks_sha256": "9d3db78b9676c65fcf38785243259651f0881b9c79a42d649e3713a3601488db",
+        "physical_corners_sha256": "a12c71de7c199af995a43e28eba888bb39a183a6f67fc81d6abf7968596215cd",
+        "render_candidate_masks_sha256": "6ebe62c48e4f44b21249e619c539053f28d28e5647c9b4a50aff5933c39bf34a",
+        "source_vertex_codes_sha256": "35d3940fa65842887a677131cb8f504b54a5b50b4ee503b1b14ced2a794700f9"
+      },
+      "level": 3,
+      "name": "aerial",
+      "physical_states": {
+        "all_zero": 3343,
+        "mixed_zero": 12,
+        "nonzero": 1289
+      }
+    },
+    {
+      "cell_count": 5117,
+      "dynamic": {
+        "known_word_count": 0,
+        "referenced_word_count": 0,
+        "referenced_word_ranges_inclusive": [],
+        "source": "unresolved_until_runtime_owner",
+        "unresolved_word_count": 0,
+        "unresolved_word_ranges_inclusive": []
+      },
+      "hashes": {
+        "collision_masks_sha256": "73660745555207629f843e1442ee7d79ee946f35a0465d4eb7b32bd0a9723666",
+        "physical_corners_sha256": "eff60ba286fb3c79203328efda0f5ed43e226b20747327b7e837709c026f8363",
+        "render_candidate_masks_sha256": "b7a3378c9c885bfe7edda480d9d44712050ef12156378d6d2a1c93db16d93274",
+        "source_vertex_codes_sha256": "ed0f772bc15c969a2a26feb4ed49d79208ade05db76c49a4d126b0186a7f044e"
+      },
+      "level": 4,
+      "name": "silly",
+      "physical_states": {
+        "all_zero": 1484,
+        "mixed_zero": 135,
+        "nonzero": 3498
+      }
+    },
+    {
+      "cell_count": 4300,
+      "dynamic": {
+        "known_word_count": 0,
+        "referenced_word_count": 112,
+        "referenced_word_ranges_inclusive": [
+          [
+            0,
+            111
+          ]
+        ],
+        "source": "unresolved_until_runtime_owner",
+        "unresolved_word_count": 112,
+        "unresolved_word_ranges_inclusive": [
+          [
+            0,
+            111
+          ]
+        ]
+      },
+      "hashes": {
+        "collision_masks_sha256": "3c545610bfbe36f1fc60e7bedb4660b002a03f9b387d5ad9d3fcf1b07cd359f5",
+        "physical_corners_sha256": "6d7777bad72a0e48d6151b6bca3745592578060300d170dacf03b20f6bbe16f5",
+        "render_candidate_masks_sha256": "d2ade7087e7110dc37d29c6003a781b3b81a5d45641a1dfdd9453b65c425cf3b",
+        "source_vertex_codes_sha256": "5a817631921ec7919cb48a9fcc35957d384ab7d500dc3dba14a75b4cbbf156d3"
+      },
+      "level": 5,
+      "name": "ultimate",
+      "physical_states": {
+        "all_zero": 2034,
+        "mixed_zero": 78,
+        "nonzero": 1819,
+        "unresolved_dynamic": 369
+      }
+    }
+  ],
+  "source_image_sha256": "847381b14a38d02170187ff21b63c0604915cd6416c694546d716a132b8c0684"
+}

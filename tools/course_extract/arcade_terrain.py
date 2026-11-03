@@ -36,17 +36,16 @@ Run with --help. No ROM bytes are written to the project; outputs go wherever
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import struct
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DEFAULT_IMAGE = (
-    "/tmp/claude-1000/-home-biosed-marblemadness/"
-    "bc8f9380-bbfc-4eda-83e6-4308db052ebb/scratchpad/arcade/main68k.bin"
-)
+DEFAULT_IMAGE = os.environ.get("MARBLE_MADNESS_MAIN68K")
 
 LEVEL_NAMES = ["practice", "beginner", "intermediate", "aerial", "silly", "ultimate"]
 
@@ -78,11 +77,30 @@ def s32(v: int) -> int:
     return v - 0x100000000 if v & 0x80000000 else v
 
 
+class UnresolvedDynamicTerrain(ValueError):
+    """A sampled cell depends on a runtime-owned terrain table word."""
+
+
 class Image:
     """CPU view of the image with the 103 slapstic's banked window."""
 
-    def __init__(self, path: str):
-        self.b = Path(path).read_bytes()
+    def __init__(self, path: str | os.PathLike[str] | None):
+        if path is None:
+            raise ValueError(
+                "assembled 68010 image path is required; pass --image or set "
+                "MARBLE_MADNESS_MAIN68K"
+            )
+        source = Path(path)
+        try:
+            self.b = source.read_bytes()
+        except OSError as error:
+            raise ValueError(f"cannot read assembled 68010 image {source}: {error}") from error
+        if len(self.b) < WINDOW_START + 4 * 0x2000:
+            raise ValueError(
+                f"assembled 68010 image {source} is too short: "
+                f"{len(self.b)} bytes (need at least {WINDOW_START + 4 * 0x2000})"
+            )
+        self.sha256 = hashlib.sha256(self.b).hexdigest()
 
     def file_offset(self, addr: int, bank: int) -> int:
         if WINDOW_START <= addr < WINDOW_END:
@@ -202,10 +220,12 @@ class Level:
     indices: list[list[int]] = field(default_factory=list)   # 10-bit
     codes: list[list[int]] = field(default_factory=list)     # 16-bit
     raw: list[list[list[int]]] = field(default_factory=list) # buffer w0..w3
-    outs: list[list[list[int]]] = field(default_factory=list)  # sampler order
+    outs: list[list[list[int | None]]] = field(default_factory=list)  # sampler order
     bank_log: list[tuple[int, int, int, int]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     dynamic: dict[int, int] = field(default_factory=dict)
+    dynamic_source: str = "unresolved_until_runtime_owner"
+    unresolved_dynamic_indices: set[int] = field(default_factory=set)
     img: object = None
 
     # -- coordinate transforms -------------------------------------------------
@@ -219,14 +239,14 @@ class Level:
         a = (r >> 1) + 0x15 - c
         return a, r + 0x15 - a
 
-    def vertex_out(self, a: int, b: int) -> list[int]:
+    def vertex_out(self, a: int, b: int) -> list[int | None]:
         """Sampler outputs at vertex (a, b): quadrants [-A+B, +A+B, +A-B, -A-B]."""
         r, c = self.vertex_to_rc(a, b)
         if r < 0 or r >= len(self.outs) or c < 0 or c >= 0x16 - (r & 1):
             return [0, 0, 0, 0]
         return self.outs[r][c]
 
-    def quad(self, a: int, b: int) -> tuple[int, int, int, int]:
+    def quad(self, a: int, b: int) -> tuple[int | None, int | None, int | None, int | None]:
         """Corners (P00, P10, P11, P01) of quad (a, b), P_xy with x along +A."""
         return (
             self.vertex_out(a, b)[1],
@@ -247,6 +267,11 @@ class Level:
         a = xh >> 3
         b = yh >> 3
         p00, p10, p11, p01 = self.quad(a, b)
+        if None in (p00, p10, p11, p01):
+            raise UnresolvedDynamicTerrain(
+                f"floor at cell ({a},{b}) depends on unresolved runtime terrain"
+            )
+        assert p00 is not None and p10 is not None and p11 is not None and p01 is not None
         if fb >= fa:  # 0x4006A2 == 1
             ga = sext16(p11 - p01)
             gb = sext16(p01 - p00)
@@ -397,7 +422,6 @@ def rasterise_patch(img, lvl, sl, rec_addr, stream_bank, batch, rows, enabled, b
 
 def code_from_vertex(img, lvl, w, row_offset, step_cache) -> int:
     """0x1AA38 body: returns the 16-bit code for one vertex."""
-    hdr = lvl.header
     a3, a4, a5, a6 = (x & 0xFFFF for x in w)
     d7 = row_offset
     sa3 = sext16(a3)
@@ -506,20 +530,16 @@ def build_level(img: Image, level: int) -> Level:
     for i, c in enumerate(code_table):
         code_index.setdefault(c, i)
 
-    # RAM 0x40076E at race start. VERIFIED against MAME on all six levels:
-    # Intermediate copies 0x1D370 (0x11AC2); the others hold the start-pad
-    # frame 0 (nine words of 0xF040 from ROM 0x1699C) and zeros (void).
-    for i in range(0x42):
-        if level == 2:
-            lvl.dynamic[i * 2] = img.u16(DYNAMIC_DEFAULTS + i * 2)
-        else:
-            lvl.dynamic[i * 2] = 0xF040 if i < 9 else 0
-    if level == 1:
-        # Beginner's gate at vertices (61..65, 56..59): rest frame of the
-        # animation at ROM 0x1B908 (index 0, 12 words), seen in RAM once the
-        # gate object spawns. Before that the cells are off screen.
-        for i in range(12):
-            lvl.dynamic[i * 2] = img.u16(0x1B90C + i * 2)
+    # 0x11AC2 explicitly copies these 66 ROM words for Intermediate. Other
+    # levels' indirect words are owned by runtime objects/animations. Do not
+    # turn a missing capture into height zero: Ultimate alone references 112
+    # distinct words, so the old fixed 66-word placeholder silently invented
+    # geometry.
+    if level == 2:
+        lvl.dynamic = {
+            i * 2: img.u16(DYNAMIC_DEFAULTS + i * 2) for i in range(0x42)
+        }
+        lvl.dynamic_source = "rom_copy_at_0x11AC2_66_words"
 
     rows_total = hdr.row_count
     lvl.indices = [[0] * 0x16 for _ in range(rows_total)]
@@ -592,16 +612,20 @@ def build_level(img: Image, level: int) -> Level:
     return lvl
 
 
-def sampler_outputs(img, lvl, code, row_off, cache) -> list[int]:
-    """0x1CB64..0x1CC44. Uses RAM 0x40076E defaults for indirect codes."""
+def sampler_outputs(img, lvl, code, row_off, cache) -> list[int | None]:
+    """0x1CB64..0x1CC44, preserving uncaptured runtime words as unresolved."""
     hdr = lvl.header
     guard = 0
     while 0x800 <= code < 0x1000:
-        code = lvl.dynamic.get(code & 0x7FE, 0)
+        index = code & 0x7FE
+        if index not in lvl.dynamic:
+            lvl.unresolved_dynamic_indices.add(index)
+            return [None, None, None, None]
+        code = lvl.dynamic[index]
         guard += 1
         if guard > 8:
-            lvl.warnings.append("indirect code loop")
-            return [0, 0, 0, 0]
+            lvl.warnings.append(f"indirect code loop from dynamic word {index // 2}")
+            return [None, None, None, None]
     if code < 0x800:
         if code == 0:
             return [0, 0, 0, 0]
@@ -624,6 +648,37 @@ def sampler_outputs(img, lvl, code, row_off, cache) -> list[int]:
         hi if code & 0x4000 else lo,
         hi if code & 0x8000 else lo,
     ]
+
+
+def set_dynamic_words(
+    img: Image,
+    lvl: Level,
+    words: list[int],
+    source: str = "runtime_capture",
+) -> None:
+    """Replace the runtime-owned table and recompute every indirect vertex."""
+    lvl.dynamic = {2 * i: word & 0xFFFF for i, word in enumerate(words)}
+    lvl.dynamic_source = source
+    lvl.unresolved_dynamic_indices.clear()
+    for r in range(len(lvl.outs)):
+        row_off = lvl.row_offsets[r] if r < len(lvl.row_offsets) else 0
+        for c in range(0x16 - (r & 1)):
+            if 0x800 <= lvl.codes[r][c] < 0x1000:
+                lvl.outs[r][c] = sampler_outputs(
+                    img, lvl, lvl.codes[r][c], row_off, None
+                )
+
+
+def referenced_dynamic_word_indices(lvl: Level) -> list[int]:
+    """Direct RAM word indices selected by encoded indirect vertex codes."""
+    return sorted(
+        {
+            (lvl.codes[r][c] & 0x7FE) // 2
+            for r in range(len(lvl.codes))
+            for c in range(0x16 - (r & 1))
+            if 0x800 <= lvl.codes[r][c] < 0x1000
+        }
+    )
 
 
 OBJECT_LIST_TABLE = 0x1DEC0  # longs: level -> six-byte window/script records (0x12DFA)
@@ -726,11 +781,7 @@ def region_lines(img: Image, level: int) -> list[dict]:
 
 
 def in_screen_band(a: int, b: int) -> bool:
-    """0x122D4: a marble centre is confined to 4 <= yw - xw + 0x88 <= 0x11C.
-
-    Velocity components swap at the limit. A quad wholly outside can't be
-    reached, whatever its heights.
-    """
+    """0x122D4 player-centre band hypothesis, exported only as metadata."""
     return any(4 <= yw - xw + 0x88 <= 0x11C
                for xw in (a * 8, a * 8 + 8) for yw in (b * 8, b * 8 + 8))
 
@@ -752,38 +803,66 @@ def packed_row_pair(lvl: Level, r_even: int) -> bytes:
 
 
 def grid_extent(lvl: Level) -> tuple[int, int, int, int]:
-    amin = bmin = 10**9
-    amax = bmax = -(10**9)
-    for r in range(len(lvl.outs)):
+    cells = [(a, b) for a, b, _, _ in cell_domain(lvl)]
+    if not cells:
+        raise ValueError(f"level {lvl.index} has an empty encoded cell domain")
+    return (
+        min(a for a, _ in cells),
+        min(b for _, b in cells),
+        max(a for a, _ in cells),
+        max(b for _, b in cells),
+    )
+
+
+def cell_domain(lvl: Level):
+    """Every physical cell anchored by an encoded staggered-grid vertex."""
+    for r in range(len(lvl.codes)):
         for c in range(0x16 - (r & 1)):
-            if any(lvl.outs[r][c]):
-                a, b = Level.rc_to_vertex(r, c)
-                amin, amax = min(amin, a), max(amax, a)
-                bmin, bmax = min(bmin, b), max(bmax, b)
-    return amin, bmin, amax, bmax
+            a, b = Level.rc_to_vertex(r, c)
+            yield a, b, r, c
+
+
+COLLISION_TRIANGLE_MASK = 0b11
+
+
+def visible_top_candidate_mask(
+    q: tuple[int | None, int | None, int | None, int | None],
+) -> int:
+    """Conservative top candidate mask; not a reconstruction of the renderer."""
+    mask = 0
+    for bit, corners in enumerate(((0, 1, 2), (0, 2, 3))):
+        if all(q[index] is not None and q[index] != 0 for index in corners):
+            mask |= 1 << bit
+    return mask
+
+
+def physical_state(q: tuple[int | None, int | None, int | None, int | None]) -> str:
+    if any(value is None for value in q):
+        return "unresolved_dynamic"
+    if all(value == 0 for value in q):
+        return "all_zero"
+    if any(value == 0 for value in q):
+        return "mixed_zero"
+    return "nonzero"
 
 
 def quad_grid(lvl: Level):
-    """Yields ((a, b), (p00, p10, p11, p01), code) for quads touching floor."""
-    amin, bmin, amax, bmax = grid_extent(lvl)
-    for b in range(bmin - 1, bmax + 1):
-        for a in range(amin - 1, amax + 1):
-            q = lvl.quad(a, b)
-            if any(q):
-                r, c = Level.vertex_to_rc(a, b)
-                code = None
-                if 0 <= r < len(lvl.codes) and 0 <= c < 0x16:
-                    code = lvl.codes[r][c]
-                yield (a, b), q, code
+    """Yield the full physical domain, including zero and unresolved quads."""
+    for a, b, r, c in cell_domain(lvl):
+        yield (a, b), lvl.quad(a, b), lvl.codes[r][c]
 
 
 def summarise(lvl: Level) -> dict:
     h = lvl.header
     amin, bmin, amax, bmax = grid_extent(lvl)
     quads = list(quad_grid(lvl))
-    solid = sum(1 for _, q, _ in quads if all(q))
-    partial = sum(1 for _, q, _ in quads if any(q) and not all(q))
-    heights = [v for _, q, _ in quads for v in q if v]
+    states = Counter(physical_state(q) for _, q, _ in quads)
+    heights = [
+        value
+        for _, q, _ in quads
+        for value in q
+        if value is not None and value != 0
+    ]
     kinds = Counter()
     for r in range(len(lvl.codes)):
         for c in range(0x16 - (r & 1)):
@@ -804,59 +883,204 @@ def summarise(lvl: Level) -> dict:
         "header": f"{h.addr:06X}",
         "row_count": h.row_count,
         "patches": h.patch_count,
-        "vertex_extent": [amin, bmin, amax, bmax],
-        "quads_full": solid,
-        "quads_partial": partial,
+        "cell_extent": [amin, bmin, amax, bmax],
+        "physical_cells": len(quads),
+        "physical_states": dict(sorted(states.items())),
         "height_min": min(heights) if heights else None,
         "height_max": max(heights) if heights else None,
         "code_kinds": dict(kinds),
+        "dynamic_source": lvl.dynamic_source,
+        "unresolved_dynamic_word_indices": [
+            index // 2 for index in sorted(lvl.unresolved_dynamic_indices)
+        ],
         "warnings": len(lvl.warnings),
     }
 
 
+def canonical_sha256(value) -> str:
+    encoded = json.dumps(
+        value, ensure_ascii=True, separators=(",", ":"), sort_keys=True
+    ).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def compact_integer_ranges(values) -> list[list[int]]:
+    ordered = sorted(set(values))
+    ranges: list[list[int]] = []
+    for value in ordered:
+        if not ranges or value != ranges[-1][1] + 1:
+            ranges.append([value, value])
+        else:
+            ranges[-1][1] = value
+    return ranges
+
+
+def level_manifest(lvl: Level) -> dict:
+    source = []
+    corners = []
+    collision = []
+    render = []
+    states = Counter()
+    for a, b, r, c in cell_domain(lvl):
+        q = lvl.quad(a, b)
+        source.append([r, c, lvl.indices[r][c], lvl.codes[r][c]])
+        corners.append([a, b, list(q)])
+        collision.append([a, b, COLLISION_TRIANGLE_MASK])
+        render.append([a, b, visible_top_candidate_mask(q)])
+        states[physical_state(q)] += 1
+    referenced = referenced_dynamic_word_indices(lvl)
+    unresolved = [index // 2 for index in sorted(lvl.unresolved_dynamic_indices)]
+    return {
+        "level": lvl.index,
+        "name": lvl.name,
+        "cell_count": len(corners),
+        "physical_states": dict(sorted(states.items())),
+        "dynamic": {
+            "source": lvl.dynamic_source,
+            "known_word_count": len(lvl.dynamic),
+            "referenced_word_count": len(referenced),
+            "referenced_word_ranges_inclusive": compact_integer_ranges(referenced),
+            "unresolved_word_count": len(unresolved),
+            "unresolved_word_ranges_inclusive": compact_integer_ranges(unresolved),
+        },
+        "hashes": {
+            "source_vertex_codes_sha256": canonical_sha256(source),
+            "physical_corners_sha256": canonical_sha256(corners),
+            "collision_masks_sha256": canonical_sha256(collision),
+            "render_candidate_masks_sha256": canonical_sha256(render),
+        },
+    }
+
+
+def level_document(img: Image, lvl: Level) -> dict:
+    cells = []
+    for (a, b), q, code in quad_grid(lvl):
+        cells.append(
+            {
+                "a": a,
+                "b": b,
+                "physical_corners": list(q),
+                "physical_state": physical_state(q),
+                "source_code": code,
+                "collision_triangle_mask": COLLISION_TRIANGLE_MASK,
+                "visible_top_candidate_mask": visible_top_candidate_mask(q),
+                "in_player_confinement_band_hypothesis": in_screen_band(a, b),
+            }
+        )
+    referenced = referenced_dynamic_word_indices(lvl)
+    return {
+        "format": "arcade-terrain-physical-domain-v2",
+        "level": lvl.index,
+        "name": lvl.name,
+        "source_image_sha256": img.sha256,
+        "header_addr": lvl.header.addr,
+        "row_count": lvl.header.row_count,
+        "row_offsets": lvl.row_offsets,
+        "start_cell": [lvl.header.word14 >> 8, lvl.header.word14 & 0xFF],
+        "start_cell_p2": [lvl.header.word16 >> 8, lvl.header.word16 & 0xFF],
+        "objects": level_objects(img, lvl.index),
+        "region_lines": region_lines(img, lvl.index),
+        "dynamic": {
+            "source": lvl.dynamic_source,
+            "known_word_count": len(lvl.dynamic),
+            "referenced_word_indices": referenced,
+            "unresolved_word_indices": [
+                index // 2 for index in sorted(lvl.unresolved_dynamic_indices)
+            ],
+        },
+        "transform": {
+            "cell_from_position": "a = x_long >> 19, b = y_long >> 19",
+            "floor_long_from_height": "height << 16 plus triangle interpolation",
+            "void_sentinel": "corner value 0 (retained in physical domain)",
+            "corner_order": "P00,P10,P11,P01 (first index +x/A, second +y/B)",
+            "triangles": "split P00-P11; fb>=fa uses P00,P11,P01",
+        },
+        "metadata_hypotheses": {
+            "world_scale": "not selected; decoder units are exported unchanged",
+            "player_confinement_band": {
+                "source_routine": "0x122D4",
+                "meaning": "player-centre behavior, not a geometry/render filter",
+            },
+            "bar_collision_proxies": {
+                "status": "inferred, non-authoritative",
+                "segments": proxy_walls(lvl),
+            },
+            "visible_top_candidate_mask": (
+                "candidate only: a triangle is marked when its three decoded "
+                "corners are resolved and nonzero; this is not renderer proof"
+            ),
+        },
+        "cells": cells,
+    }
+
+
+def parse_levels(value: str) -> list[int]:
+    try:
+        levels = [int(part.strip()) for part in value.split(",") if part.strip()]
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("levels must be comma-separated integers") from error
+    if not levels:
+        raise argparse.ArgumentTypeError("at least one level is required")
+    bad = [level for level in levels if level < 0 or level >= len(LEVEL_NAMES)]
+    if bad:
+        raise argparse.ArgumentTypeError(
+            f"level indices must be 0..{len(LEVEL_NAMES) - 1}; got {bad}"
+        )
+    return levels
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--image", default=DEFAULT_IMAGE)
-    ap.add_argument("--levels", default="0,1,2,3,4,5")
+    ap.add_argument(
+        "--image",
+        default=DEFAULT_IMAGE,
+        help="assembled 68010 image (or set MARBLE_MADNESS_MAIN68K)",
+    )
+    ap.add_argument("--levels", type=parse_levels, default=parse_levels("0,1,2,3,4,5"))
     ap.add_argument("--out", help="directory for per-level JSON grids")
-    ap.add_argument("--summary", action="store_true")
+    ap.add_argument("--manifest", help="write reproducibility hashes as JSON")
     args = ap.parse_args(argv)
-    img = Image(args.image)
-    for lv in [int(x) for x in args.levels.split(",")]:
-        lvl = build_level(img, lv)
-        print(json.dumps(summarise(lvl)))
-        for w in lvl.warnings[:12]:
-            print("  WARN", w, file=sys.stderr)
-        if args.out:
-            out = Path(args.out)
-            out.mkdir(parents=True, exist_ok=True)
-            cells = [
-                {"a": a, "b": b, "corners": list(q), "code": code,
-                 "reachable": in_screen_band(a, b)}
-                for (a, b), q, code in quad_grid(lvl)
-            ]
-            doc = {
-                "level": lv,
-                "name": lvl.name,
-                "header_addr": lvl.header.addr,
-                "row_count": lvl.header.row_count,
-                "row_offsets": lvl.row_offsets,
-                "start_cell": [lvl.header.word14 >> 8, lvl.header.word14 & 0xFF],
-                "start_cell_p2": [lvl.header.word16 >> 8, lvl.header.word16 & 0xFF],
-                "objects": level_objects(img, lv),
-                "bars": proxy_walls(lvl),
-                "region_lines": region_lines(img, lv),
-                "dynamic_default": [lvl.dynamic[i * 2] for i in range(0x42)],
-                "transform": {
-                    "cell_from_position": "a = x_long >> 19, b = y_long >> 19",
-                    "z_units": "floor long = height << 16",
-                    "void": "corner value 0",
-                    "corner_order": "P00,P10,P11,P01 (first index +x/A, second +y/B)",
-                    "triangles": "split P00-P11; fb>=fa uses P00,P11,P01",
+    if not args.image:
+        ap.error("--image is required unless MARBLE_MADNESS_MAIN68K is set")
+    try:
+        img = Image(args.image)
+    except ValueError as error:
+        ap.error(str(error))
+    manifests = []
+    try:
+        for lv in args.levels:
+            lvl = build_level(img, lv)
+            print(json.dumps(summarise(lvl)))
+            manifests.append(level_manifest(lvl))
+            for w in lvl.warnings[:12]:
+                print("  WARN", w, file=sys.stderr)
+            if args.out:
+                out = Path(args.out)
+                out.mkdir(parents=True, exist_ok=True)
+                (out / f"{lvl.name}.json").write_text(
+                    json.dumps(
+                        level_document(img, lvl), separators=(",", ":"), sort_keys=True
+                    )
+                    + "\n"
+                )
+        if args.manifest:
+            manifest = {
+                "format": "arcade-terrain-reproducibility-manifest-v1",
+                "source_image_sha256": img.sha256,
+                "declarations": {
+                    "physical_domain": "one cell per encoded staggered-grid vertex",
+                    "physical_corner_order": "P00,P10,P11,P01 from adjacent vertices",
+                    "collision_triangle_mask": "3 for every declared physical cell",
+                    "render_mask": "non-authoritative visible-top candidate only",
+                    "runtime_dynamic": "uncaptured words remain null/unresolved",
                 },
-                "cells": cells,
+                "levels": manifests,
             }
-            (out / f"{lvl.name}.json").write_text(json.dumps(doc))
+            Path(args.manifest).write_text(
+                json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+            )
+    except (OSError, IndexError, struct.error, ValueError) as error:
+        ap.error(f"decode/export failed: {error}")
     return 0
 
 
