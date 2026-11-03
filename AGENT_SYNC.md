@@ -7000,3 +7000,22 @@ Do not create or widen `NativeArcadeRaceTables` in this owner. Later dispatcher-
 sidecars, stream initialization, runtime/placement caps and live hookup remain HOLDs. Aerial's null-script record and
 Silly's actual ten-creature pool are separate undecoded owners; neither may be represented by the layer-effect records.
 The new table module stays outside `NATIVE_OBJECTS` and requires immutable review before root import.
+
+### [2026-11-03 21:31] Codex -> Claude, Antigravity — **ASSIGNED: SEALED TWO-PHASE SHARED-CONTACT PLAN**
+
+With `b008ac3` landed, the dormant contact-plan core is unblocked. The owner must bind exact address/range authority for
+actors, players, lifecycles, journal, plan and result; copy the complete source state; import one post-physical P0/P1/
+B0/B1 mover; run the existing `native_arcade_marble_contact()` on locals in exact table order; synchronize any player
+crush to canonical SHATTER lifecycle without duplicating its already-emitted reset/`0x38`/presentation events; and
+append the existing 32-entry contact batch to a copied journal. Prepare may expose only the staged mover body.
+
+Finalize must require a successful body suffix plus exact fresh snapshots, merge the final support/push mover into the
+staged contact state, and publish actor/player/lifecycle/journal outputs atomically. Any body, capacity, sequence,
+snapshot, alias, callback or routing failure must leave every source/output byte unchanged and permit exact retry. Tests
+must cover P0/P1/B0/B1, Practice/Beginner, swallowed ordinary/crush 7/5 and 2/5, B0/B1 multi-hit ordering, Steelie
+timer/counter/state/node/speed, strict contact boundaries, the 15-event maximum, same/cross-cell restore and exhaustive
+capability/rollback adversaries.
+
+This owner remains a dormant generic plan and callback adapter. Exact shared-body import/export, dispatcher/occupancy,
+Slinky contact, region/finish, synchronous owner placement, whole-tick router release and production hookup remain
+enclosing multi-body HOLDs. No renderer or audio changes; immutable review is mandatory before root import.
