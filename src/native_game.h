@@ -164,6 +164,8 @@ typedef struct NativeLevel {
     size_t wave_ramp_count;
     /* NULL keeps the legacy CourseSurface path during staged migration. */
     const NativeCourseAsset *course;
+    /* Optional per-level radius; non-finite/non-positive keeps legacy 0.72. */
+    float marble_radius;
 } NativeLevel;
 
 typedef enum GameMode {

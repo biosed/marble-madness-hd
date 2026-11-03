@@ -65,6 +65,7 @@ static const NativeLevel aerial_level = {
     NULL,
     0,
     NULL,
+    0.0f,
 };
 
 /*
@@ -117,6 +118,7 @@ static const NativeLevel silly_level = {
     NULL,
     0,
     NULL,
+    0.0f,
 };
 
 const NativeLevel *native_aerial_level(void)

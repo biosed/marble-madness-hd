@@ -43,6 +43,7 @@ static const NativeLevel test_level = {
     NULL,
     0,
     NULL,
+    0.0f,
 };
 
 /* Two overlapping course-v1 decks exercise the z-aware production path. */
@@ -271,6 +272,7 @@ static const NativeLevel next_test_level = {
     NULL,
     0,
     NULL,
+    0.0f,
 };
 
 static const NativeHazardSpec test_muncher = {
@@ -307,6 +309,7 @@ static const NativeLevel muncher_test_level = {
     NULL,
     0,
     NULL,
+    0.0f,
 };
 
 static const NativeHazardSpec acid_test_spec = {
@@ -343,6 +346,7 @@ static const NativeLevel acid_test_level = {
     NULL,
     0,
     NULL,
+    0.0f,
 };
 
 static const CourseSurface popup_test_surface = {
@@ -383,6 +387,7 @@ static const NativeLevel popup_test_level = {
     NULL,
     0,
     NULL,
+    0.0f,
 };
 
 static const CourseSurface wave_test_surface = {
@@ -419,6 +424,7 @@ static const NativeLevel wave_test_level = {
     &wave_test_spec,
     1,
     NULL,
+    0.0f,
 };
 
 static void prepare_playing(NativeGame *game)
@@ -1073,6 +1079,59 @@ static void test_render_and_restart(void)
     native_game_update_controls(&game, 0.01f, (NativeControls){0, 0, 0});
     CHECK(game.dizzy_time == 0,
           "dizziness still recovers after finish or time-up");
+}
+
+static void test_level_marble_radius(void)
+{
+    static const float invalid_radii[] = {0.0f, -0.25f, NAN, INFINITY};
+    NativeLevel preview = test_level;
+    NativeLevel next_preview = next_test_level;
+    NativeGame legacy;
+    NativeGame custom;
+    size_t i;
+
+    puts("per-level marble radius");
+    native_game_init(&legacy, &test_level);
+    CHECK(legacy.marble_radius == 0.72f,
+          "zero-filled legacy levels retain radius 0.72 (%.3f)",
+          legacy.marble_radius);
+
+    preview.marble_radius = 0.155f;
+    native_game_init(&custom, &preview);
+    CHECK(custom.marble_radius == 0.155f,
+          "a finite positive level radius is selected once at init (%.3f)",
+          custom.marble_radius);
+    CHECK(native_game_state_hash(&custom) != native_game_state_hash(&legacy),
+          "deterministic state identity includes the selected radius");
+    native_game_start(&custom);
+    CHECK(custom.marble_radius == 0.155f,
+          "race start preserves the selected preview radius");
+    native_game_update_controls(&custom, 1.0f / 120.0f,
+                                (NativeControls){0, 0, INPUT_RESTART});
+    CHECK(custom.marble_radius == 0.155f,
+          "race restart preserves the selected preview radius");
+
+    for (i = 0; i < sizeof(invalid_radii) / sizeof(invalid_radii[0]); ++i) {
+        NativeLevel invalid = test_level;
+        NativeGame fallback;
+        invalid.marble_radius = invalid_radii[i];
+        native_game_init(&fallback, &invalid);
+        CHECK(fallback.marble_radius == 0.72f,
+              "invalid level radius case %zu fails closed to 0.72", i);
+    }
+
+    native_game_start(&legacy);
+    legacy.mode = GAME_FINISHED;
+    legacy.time_remaining = 4.0f;
+    next_preview.marble_radius = 0.155f;
+    CHECK(native_game_advance_level(&legacy, &next_preview) &&
+              legacy.level == &next_preview &&
+              legacy.marble_radius == 0.155f,
+          "level advance selects the next level's preview radius");
+    native_game_update_controls(&legacy, 1.0f / 120.0f,
+                                (NativeControls){0, 0, INPUT_RESTART});
+    CHECK(legacy.marble_radius == 0.155f,
+          "post-advance restart keeps the next level radius");
 }
 
 static void test_time_carry(void)
@@ -2562,6 +2621,7 @@ int main(void)
     test_steelie_collision_and_determinism();
     test_steelie_course_and_lifecycle();
     test_render_and_restart();
+    test_level_marble_radius();
     test_time_carry();
     test_marble_muncher();
     test_acid_ooze();

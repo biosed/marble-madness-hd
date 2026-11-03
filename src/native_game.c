@@ -248,6 +248,7 @@ static const NativeLevel practice_level = {
     NULL,
     0,
     NULL,
+    0.0f,
 };
 
 const NativeLevel *native_practice_level(void)
@@ -1013,7 +1014,10 @@ void native_game_init(NativeGame *game, const NativeLevel *level)
     memset(game, 0, sizeof(*game));
     native_course_dynamic_power_on(&game->course_dynamic);
     game->level = level;
-    game->marble_radius = 0.72f;
+    game->marble_radius = isfinite(level->marble_radius) &&
+                                  level->marble_radius > 0.0f
+                              ? level->marble_radius
+                              : 0.72f;
     game->mode = GAME_TITLE;
     game->marble_position = level->spawn;
     game->previous_marble_position = game->marble_position;
@@ -2340,6 +2344,8 @@ uint64_t native_game_state_hash(const NativeGame *game)
     hash = hash_bytes(hash, &dynamic_course_hash,
                       sizeof(dynamic_course_hash));
     hash = hash_bytes(hash, &game->mode, sizeof(game->mode));
+    hash = hash_bytes(hash, &game->marble_radius,
+                      sizeof(game->marble_radius));
     hash = hash_bytes(hash, &game->marble_position, sizeof(game->marble_position));
     hash = hash_bytes(hash, &game->marble_velocity, sizeof(game->marble_velocity));
     hash = hash_bytes(hash, &game->marble_angular_velocity,
