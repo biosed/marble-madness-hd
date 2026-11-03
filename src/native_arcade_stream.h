@@ -71,6 +71,7 @@ typedef struct NativeArcadeStreamOutput {
     int16_t player_cell_y[NATIVE_ARCADE_STREAM_PLAYER_COUNT];
     uint8_t player_subcell_x[NATIVE_ARCADE_STREAM_PLAYER_COUNT];
     uint8_t player_subcell_y[NATIVE_ARCADE_STREAM_PLAYER_COUNT];
+    /* Practice opcode-8 validity: present and active_byte exactly one. */
     bool player_position_valid[NATIVE_ARCADE_STREAM_PLAYER_COUNT];
     /* Sign-extended int8 arcade sector, stored in the sidecar's int16 field. */
     int16_t stream_position;

@@ -328,7 +328,7 @@ static void fill_output(
             native_arcade_stream_high_to_subcell(players[i].x_high);
         output->player_subcell_y[i] =
             native_arcade_stream_high_to_subcell(players[i].y_high);
-        output->player_position_valid[i] = true;
+        output->player_position_valid[i] = players[i].active_byte == 1;
     }
     output->stream_position = native_arcade_stream_sector(axis, spec->axis_min);
     output->stream_position_valid = true;
@@ -458,8 +458,9 @@ bool native_arcade_stream_prepare(
             plan->next.fallback_target = wrap_i16(
                 (int32_t)plan->next.fallback_target +
                 (positive ? plan->next.speed : -plan->next.speed));
-        } else if ((positive && progress > STREAM_LOW_STOP) ||
-                   (!positive && progress < STREAM_HIGH_STOP)) {
+        }
+        if ((positive && progress > STREAM_LOW_STOP) ||
+            (!positive && progress < STREAM_HIGH_STOP)) {
             plan->next.active = false;
         }
     }

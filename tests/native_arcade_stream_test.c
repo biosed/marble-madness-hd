@@ -253,6 +253,17 @@ static void test_positive_thresholds(void)
     controller.active = false;
     controller.direction = 0;
     controller.speed = 0;
+    plan = plan_for_progress(controller, &spec, 56);
+    CHECK(plan.movement_attempted && plan.movement_accepted &&
+              plan.next.active && plan.next.direction == 1 &&
+              plan.next.speed == 0 && plan.next.axis == 0 &&
+              plan.next.phase == 0,
+          "inactive progress 56 enters positive with an accepted zero step");
+    plan = plan_for_progress(controller, &spec, 71);
+    CHECK(plan.movement_attempted && plan.movement_accepted &&
+              plan.next.active && plan.next.direction == 1 &&
+              plan.next.speed == 0 && plan.next.axis == 0,
+          "inactive progress 71 retains zero speed exactly");
     plan = plan_for_progress(controller, &spec, 72);
     CHECK(!plan.movement_attempted,
           "inactive controller does not enter at exact low dead band");
@@ -291,6 +302,17 @@ static void test_negative_thresholds(void)
     controller.active = false;
     controller.direction = 0;
     controller.speed = 0;
+    plan = plan_for_progress(controller, &spec, 169);
+    CHECK(plan.movement_attempted && plan.movement_accepted &&
+              plan.next.active && plan.next.direction == -1 &&
+              plan.next.speed == 0 && plan.next.axis == 0 &&
+              plan.next.phase == 0,
+          "inactive progress 169 enters negative with an accepted zero step");
+    plan = plan_for_progress(controller, &spec, 184);
+    CHECK(plan.movement_attempted && plan.movement_accepted &&
+              plan.next.active && plan.next.direction == -1 &&
+              plan.next.speed == 0 && plan.next.axis == 0,
+          "inactive progress 184 retains zero speed exactly");
     plan = plan_for_progress(controller, &spec, 168);
     CHECK(!plan.movement_attempted,
           "inactive controller does not enter at exact high dead band");
@@ -391,6 +413,40 @@ static void test_phase_dirty_and_fallback(void)
               plan.selected_progress == 60 &&
               plan.next.fallback_target == 62,
           "existing nonzero fallback is consumed and updated");
+    controller = controller_at(&spec, 0);
+    controller.active = true;
+    controller.direction = 1;
+    controller.speed = 1;
+    controller.fallback_target = 88;
+    CHECK(native_arcade_stream_prepare(
+              &controller, &spec, absent, &plan) &&
+              plan.selected_progress == 88 && plan.next.active &&
+              plan.next.fallback_target == 89 &&
+              native_arcade_stream_commit(&controller, &plan),
+          "positive fallback advances through exact stop threshold 88");
+    CHECK(native_arcade_stream_prepare(
+              &controller, &spec, absent, &plan) &&
+              plan.selected_progress == 89 && !plan.next.active &&
+              plan.next.fallback_target == 90 &&
+              native_arcade_stream_commit(&controller, &plan),
+          "positive fallback updates and independently stops above 88");
+    controller = controller_at(&spec, 0);
+    controller.active = true;
+    controller.direction = -1;
+    controller.speed = 1;
+    controller.fallback_target = 152;
+    CHECK(native_arcade_stream_prepare(
+              &controller, &spec, absent, &plan) &&
+              plan.selected_progress == 152 && plan.next.active &&
+              plan.next.fallback_target == 151 &&
+              native_arcade_stream_commit(&controller, &plan),
+          "negative fallback advances through exact stop threshold 152");
+    CHECK(native_arcade_stream_prepare(
+              &controller, &spec, absent, &plan) &&
+              plan.selected_progress == 151 && !plan.next.active &&
+              plan.next.fallback_target == 150 &&
+              native_arcade_stream_commit(&controller, &plan),
+          "negative fallback updates and independently stops below 152");
     {
         NativeArcadeStreamSpec fixed_spec = {
             0, 0, NATIVE_ARCADE_STREAM_RAW_Z_ORIGIN,
@@ -653,6 +709,18 @@ static void test_prepare_commit_and_dynamic_integration(void)
     puts("prepare-before-commit and synthetic dynamic sidecar integration");
     players[0].x_high = -1;
     players[0].y_high = -9;
+    players[1].x_high = 24;
+    players[1].y_high = 32;
+    players[1].state_byte = 2;
+    CHECK(native_arcade_stream_prepare(
+              &controller, &spec, players, &plan) &&
+              plan.output.player_position_valid[1],
+          "active player with stream-disallowed state remains trigger-valid");
+    players[1].active_byte = 0;
+    CHECK(native_arcade_stream_prepare(
+              &controller, &spec, players, &plan) &&
+              !plan.output.player_position_valid[1],
+          "present player with inactive byte is not trigger-valid");
     players[1].present = false;
     controller.active = true;
     controller.direction = 1;
