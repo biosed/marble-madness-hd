@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef struct NativeCourseAsset NativeCourseAsset;
+#include "native_course.h"
 
 typedef struct Vec3 {
     float x;
@@ -142,6 +142,7 @@ typedef struct NativeSurfaceSample {
     uint32_t type_flags;
     uint16_t cell_flags;
     uint16_t region_id;
+    NativeFaceRef course_face;
     bool dynamic;
     bool course_asset;
 } NativeSurfaceSample;
@@ -268,6 +269,8 @@ typedef struct NativeGame {
     float camera_x;
     float camera_y;
     unsigned current_surface;
+    NativeFaceRef current_course_face;
+    NativeFaceRef checkpoint_course_face;
     unsigned steelie_surface;
     unsigned falls;
     uint32_t previous_input;

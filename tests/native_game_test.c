@@ -54,11 +54,15 @@ static const NativeCourseType course_level_types[] = {
 };
 
 static const int16_t course_level_heights[] = {
-    0, 0, 0, 0,
+    0, 0, 0,
+    0, 0, 0,
     0, 0, 0, 0,
 };
 
 static const NativeCourseCell course_level_cells[] = {
+    {.region_id = 1, .type_id = 1,
+     .flags = NATIVE_COURSE_CELL_CHECKPOINT_SAFE,
+     .triangle_mask = 3, .diagonal = 0},
     {.region_id = 1, .type_id = 1,
      .flags = NATIVE_COURSE_CELL_CHECKPOINT_SAFE,
      .triangle_mask = 3, .diagonal = 0},
@@ -68,20 +72,20 @@ static const NativeCourseCell course_level_cells[] = {
 
 static const NativeCoursePatch course_level_patches[] = {
     {
-        .id = 10, .layer = 0, .columns = 1, .rows = 1,
+        .id = 10, .layer = 0, .columns = 2, .rows = 1,
         .cell_size_q = 64, .deck_thickness_q = 32,
         .style_id = 1, .flags = 0,
         .origin_x_q = 0, .origin_y_q = 0, .origin_z_q = 0,
-        .height_offset = 0, .height_count = 4,
-        .cell_offset = 0, .cell_count = 1,
+        .height_offset = 0, .height_count = 6,
+        .cell_offset = 0, .cell_count = 2,
     },
     {
         .id = 20, .layer = 1, .columns = 1, .rows = 1,
         .cell_size_q = 64, .deck_thickness_q = 32,
         .style_id = 1, .flags = 0,
         .origin_x_q = 0, .origin_y_q = 0, .origin_z_q = 512,
-        .height_offset = 4, .height_count = 4,
-        .cell_offset = 1, .cell_count = 1,
+        .height_offset = 6, .height_count = 4,
+        .cell_offset = 2, .cell_count = 1,
     },
 };
 
@@ -97,11 +101,11 @@ static const NativeCourseAsset course_level_asset = {
     .name = "COURSE GAME TEST",
     .name_length = 16,
     .bounds_min_x_q = 0, .bounds_min_y_q = 0, .bounds_min_z_q = 0,
-    .bounds_max_x_q = 64, .bounds_max_y_q = 64, .bounds_max_z_q = 512,
+    .bounds_max_x_q = 128, .bounds_max_y_q = 64, .bounds_max_z_q = 512,
     .types = course_level_types, .type_count = 2,
     .patches = course_level_patches, .patch_count = 2,
-    .height_deltas_q = course_level_heights, .height_delta_count = 8,
-    .cells = course_level_cells, .cell_count = 2,
+    .height_deltas_q = course_level_heights, .height_delta_count = 10,
+    .cells = course_level_cells, .cell_count = 3,
     .walls = NULL, .wall_count = 0,
     .anchors = NULL, .anchor_count = 0,
     .route = NULL, .route_count = 0,
@@ -1964,13 +1968,39 @@ static void test_course_v1_gameplay_support(void)
           game.marble_position.z);
     CHECK(game.checkpoint.z < 1.0f,
           "course cell checkpoint flags preserve a lower-layer respawn");
+    {
+        NativeFaceRef first_checkpoint = game.checkpoint_course_face;
+        game.marble_position.x = 0.375f;
+        game.previous_marble_position = game.marble_position;
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+        CHECK(game.current_surface == 1 &&
+                  game.current_course_face.patch_id == 10 &&
+                  game.current_course_face.cell_index == 1 &&
+                  game.checkpoint_course_face.cell_index == 1 &&
+                  game.checkpoint.x > 0.25f &&
+                  (first_checkpoint.patch_id !=
+                       game.checkpoint_course_face.patch_id ||
+                   first_checkpoint.cell_index !=
+                       game.checkpoint_course_face.cell_index),
+              "same-region course cells keep distinct checkpoint identity "
+              "(surface %u, face %u/%u, checkpoint %u/%u at %.3f)",
+              game.current_surface,
+              game.current_course_face.patch_id,
+              game.current_course_face.cell_index,
+              game.checkpoint_course_face.patch_id,
+              game.checkpoint_course_face.cell_index,
+              game.checkpoint.x);
+    }
     game.current_surface = 2;
     game.marble_position.z = -20.0f;
     game.fall_time = 1.11f;
     native_game_update_controls(&game, 1.0f / 120.0f,
                                 (NativeControls){0, 0, 0});
-    CHECK(game.current_surface == 1 && game.marble_position.z < 1.0f,
-          "respawn keeps the checkpoint on its authored lower layer");
+    CHECK(game.current_surface == 1 && game.marble_position.z < 1.0f &&
+              game.current_course_face.patch_id == 10 &&
+              game.current_course_face.cell_index == 1,
+          "respawn keeps the checkpoint on its authored face and lower layer");
     {
         NativeCourseAsset alternate_asset = course_level_asset;
         NativeLevel alternate_level = course_test_level;
@@ -1981,6 +2011,18 @@ static void test_course_v1_gameplay_support(void)
         CHECK(native_game_state_hash(&game) != native_game_state_hash(&twin),
               "gameplay state identity includes the immutable course hash");
     }
+    native_game_init(&game, &course_test_level);
+    native_game_init(&twin, &course_test_level);
+    twin.current_course_face =
+        (NativeFaceRef){10, 1, NATIVE_COURSE_FACE_TOP, 0};
+    CHECK(native_game_state_hash(&game) != native_game_state_hash(&twin),
+          "gameplay state identity includes the active course face");
+    native_game_init(&game, &course_test_level);
+    native_game_init(&twin, &course_test_level);
+    twin.checkpoint_course_face =
+        (NativeFaceRef){10, 1, NATIVE_COURSE_FACE_TOP, 0};
+    CHECK(native_game_state_hash(&game) != native_game_state_hash(&twin),
+          "gameplay state identity includes the checkpoint course face");
 }
 
 int main(void)

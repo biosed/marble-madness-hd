@@ -689,8 +689,9 @@ bool native_course_resolve_sphere_walls(const NativeCourseAsset *asset,
         nz = position->z - closest_z;
 
         plane_length = sqrtf(length_sq);
-        plane_nx = -dy / plane_length;
-        plane_ny = dx / plane_length;
+        /* Match wall_face winding: a->b->top has horizontal normal (dy,-dx). */
+        plane_nx = dy / plane_length;
+        plane_ny = -dx / plane_length;
         if (wall->winding != 0) {
             plane_nx = -plane_nx;
             plane_ny = -plane_ny;

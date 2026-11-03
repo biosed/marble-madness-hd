@@ -330,6 +330,24 @@ static void test_explicit_wall_collision(void)
                   0.20f) && near(untouched_position.y, 0.15, 0.0001),
               "non-collidable wall records never affect gameplay");
     }
+    {
+        NativeCourseWall wall = native_course_fixture.walls[0];
+        NativeCourseAsset one_sided = native_course_fixture;
+        NativeCourseVec3 front_position = {0.625f, 0.15f, 0.65f};
+        NativeCourseVec3 front_velocity = {0, 1, 0};
+        NativeCourseVec3 back_position = {0.625f, 0.35f, 0.65f};
+        NativeCourseVec3 back_velocity = {0, -1, 0};
+        wall.flags &= (uint16_t)~NATIVE_COURSE_WALL_TWO_SIDED;
+        one_sided.walls = &wall;
+        CHECK(native_course_resolve_sphere_walls(
+                  &one_sided, &front_position, &front_velocity, 0.20f) &&
+              front_position.y < 0.051f && fabsf(front_velocity.y) < 0.0001f,
+              "one-sided collision follows the emitted winding front face");
+        CHECK(!native_course_resolve_sphere_walls(
+                  &one_sided, &back_position, &back_velocity, 0.20f) &&
+              near(back_position.y, 0.35, 0.0001),
+              "one-sided collision ignores the back face");
+    }
 }
 
 static void test_malformed_data(void)
