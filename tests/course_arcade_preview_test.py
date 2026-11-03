@@ -21,18 +21,18 @@ BUILDER_PATH = (
 )
 COMPILER_PATH = ROOT / "tools" / "compile_courses.py"
 EXPECTED_JSON_SHA256 = {
-    "practice": "f7414673cfac70da4a137ff25db80806119a57e3cc2ea4939dced675bb8a18c1",
+    "practice": "ac97cbd320f490f74c00f6e81bc8878890c117fb4a3bcb72250ec7eca60a288d",
     "beginner": "f521efda007f57eb349affd74bdd610b57bab1f72e844cf130b62f2f5a0e110f",
-    "manifest": "2b9aed3053867425c7c73784f977b7b2a78674a1bfa43c00a24bb3956675f1a2",
+    "manifest": "685aa6a24ed533ae63d2973333ec8f53bff64d472b9bd6b815fc49b509108f25",
 }
 EXPECTED_GENERATED_SHA256 = {
-    "native_course_arcade_preview_practice.c": "e7fca5619a8b4a822b2abd6fedbb313b311cf18e853728e80da7124593d656b2",
+    "native_course_arcade_preview_practice.c": "cce451fc0fcab1efcfa9c89ef5a7ab91701d39896b2c31b5efdc81895935f1ce",
     "native_course_arcade_preview_practice.h": "582c75bef5460334ce3469a06cf48f034a634f4451f0b5a0312ed6c2c5d48dc6",
     "native_course_arcade_preview_beginner.c": "1c5b8b0f99a255329ddee2dd70d28e562a1ee82769082f71a42c2e286e940785",
     "native_course_arcade_preview_beginner.h": "aaf3d6f948163281a441eb40de4309d05a345777dd65f0cd9e6974df6e13938e",
 }
 EXPECTED_CONTENT_HASHES = {
-    "practice": 0x0FADE1F49F769A14,
+    "practice": 0xE515DDC51AAFB77A,
     "beginner": 0xBE4670B69372897B,
 }
 
@@ -167,7 +167,17 @@ class ArcadePreviewCourseTests(unittest.TestCase):
     def test_estimated_route_goal_and_materials_are_explicit(self) -> None:
         expected = {
             "arcade_preview_practice": (
-                [[1120, 1120, 0], [4832, 4192, -348]],
+                [
+                    [1120, 1120, 0], [1440, 1440, -96],
+                    [1760, 1440, -136], [2080, 1440, -168],
+                    [2272, 1632, -200], [2272, 1952, -280],
+                    [2400, 2272, -288], [2720, 2592, -288],
+                    [3040, 2912, -312], [3296, 3232, -348],
+                    [3424, 3552, -348], [3744, 3616, -348],
+                    [3936, 3936, -348], [4128, 4192, -348],
+                    [4448, 4192, -348], [4768, 4192, -348],
+                    [4832, 4192, -348],
+                ],
                 [75, 65],
             ),
             "arcade_preview_beginner": (
@@ -198,10 +208,7 @@ class ArcadePreviewCourseTests(unittest.TestCase):
                 )
                 expected_flags = [1] + [0] * (len(positions) - 2) + [2]
                 self.assertEqual([node["flags"] for node in course["route"]], expected_flags)
-                expected_radii = (
-                    [115] * len(positions) if symbol.endswith("practice")
-                    else [115] + [32] * (len(positions) - 2) + [115]
-                )
+                expected_radii = [115] + [32] * (len(positions) - 2) + [115]
                 self.assertEqual([node["radius_q"] for node in course["route"]], expected_radii)
                 self.assertIn("ESTIMATED GAMEPLAY", course["name"])
         self.assertEqual(
@@ -241,6 +248,18 @@ class ArcadePreviewCourseTests(unittest.TestCase):
         )
         self.assertTrue(all(wall["type_id"] == 3 for wall in self.practice["walls"]))
         self.assertEqual([wall["flags"] for wall in self.practice["walls"]], [2, 2, 3, 3, 2, 2, 2, 2, 2, 2])
+        self.assertEqual(
+            [wall["winding"] for wall in self.practice["walls"]],
+            [1, 0, 1, 0, 0, 1, 0, 1, 1, 0],
+        )
+        self.assertEqual(
+            [self.practice["walls"][2]["p0_q"], self.practice["walls"][2]["p1_q"]],
+            [[1536, 1056], [1792, 1056]],
+        )
+        self.assertEqual(
+            [self.practice["walls"][3]["p0_q"], self.practice["walls"][3]["p1_q"]],
+            [[1056, 1536], [1056, 1792]],
+        )
 
     def test_canonical_output_hashes_and_cli_are_reproducible(self) -> None:
         for name, payload in self.outputs.items():

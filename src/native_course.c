@@ -2389,10 +2389,6 @@ bool native_course_validate(const NativeCourseAsset *asset,
             wall->x1_q < patch->origin_x_q || wall->x1_q > max_x ||
             wall->y0_q < patch->origin_y_q || wall->y0_q > max_y ||
             wall->y1_q < patch->origin_y_q || wall->y1_q > max_y ||
-            ((wall->x0_q - patch->origin_x_q) % patch->cell_size_q) != 0 ||
-            ((wall->x1_q - patch->origin_x_q) % patch->cell_size_q) != 0 ||
-            ((wall->y0_q - patch->origin_y_q) % patch->cell_size_q) != 0 ||
-            ((wall->y1_q - patch->origin_y_q) % patch->cell_size_q) != 0 ||
             wall->bottom0_q < asset->bounds_min_z_q ||
             wall->bottom1_q < asset->bounds_min_z_q ||
             wall->top0_q > asset->bounds_max_z_q ||

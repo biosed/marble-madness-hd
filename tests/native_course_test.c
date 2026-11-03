@@ -308,6 +308,17 @@ static void test_identity_and_validation(void)
               native_course_fixture.anchor_count == 4 &&
               native_course_fixture.route_count == 4,
           "fixture publishes layers, wall, anchors and authored route");
+    {
+        NativeCourseAsset subcell = native_course_fixture;
+        NativeCourseWall wall = native_course_fixture.walls[0];
+        wall.y0_q += 32;
+        wall.y1_q += 32;
+        subcell.walls = &wall;
+        subcell.content_hash = native_course_content_hash(&subcell);
+        CHECK(native_course_validate(&subcell, &result) &&
+                  result.code == NATIVE_COURSE_VALID,
+              "explicit walls retain valid half-cell Q24.8 endpoints");
+    }
 }
 
 static void test_fixed_point(void)

@@ -11,6 +11,80 @@ static float course_q(const NativeCourseAsset *course, int32_t value)
     return ldexpf((float)value, -(int)course->q_shift);
 }
 
+static void wall_normal(const NativeCourseAsset *course,
+                        const NativeCourseWall *wall, float *normal_x,
+                        float *normal_y)
+{
+    float dx = course_q(course, wall->x1_q - wall->x0_q);
+    float dy = course_q(course, wall->y1_q - wall->y0_q);
+    float length = hypotf(dx, dy);
+    *normal_x = dy / length;
+    *normal_y = -dx / length;
+    if (wall->winding != 0) {
+        *normal_x = -*normal_x;
+        *normal_y = -*normal_y;
+    }
+}
+
+static void verify_practice_bar_collisions(void)
+{
+    const NativeLevel *level =
+        native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_PRACTICE);
+    const NativeCourseAsset *course = level->course;
+    const float radius = level->marble_radius;
+    size_t index;
+
+    assert(course->wall_count == 10);
+    for (index = 0; index < course->wall_count; ++index) {
+        const NativeCourseWall *wall = &course->walls[index];
+        float normal_x;
+        float normal_y;
+        float midpoint_x = course_q(course, wall->x0_q + wall->x1_q) * 0.5f;
+        float midpoint_y = course_q(course, wall->y0_q + wall->y1_q) * 0.5f;
+        float midpoint_z = course_q(course, wall->bottom0_q + wall->top0_q) * 0.5f;
+        NativeCourseVec3 front_position;
+        NativeCourseVec3 front_velocity;
+        wall_normal(course, wall, &normal_x, &normal_y);
+        if ((wall->flags & NATIVE_COURSE_WALL_TWO_SIDED) == 0) {
+            assert(normal_x < -0.99f || normal_y < -0.99f);
+        }
+        front_position = (NativeCourseVec3){
+            midpoint_x + normal_x * radius * 0.5f,
+            midpoint_y + normal_y * radius * 0.5f,
+            midpoint_z,
+        };
+        front_velocity = (NativeCourseVec3){-normal_x, -normal_y, 0.0f};
+        assert(native_course_resolve_sphere_walls(
+            course, &front_position, &front_velocity, radius));
+        assert(front_velocity.x * normal_x + front_velocity.y * normal_y >=
+               -0.00001f);
+    }
+
+    {
+        const NativeCourseWall *horizontal = &course->walls[2];
+        const NativeCourseWall *vertical = &course->walls[3];
+        NativeCourseVec3 horizontal_position = {
+            course_q(course, horizontal->x0_q + horizontal->x1_q) * 0.5f,
+            course_q(course, horizontal->y0_q) + radius * 0.5f,
+            course_q(course, horizontal->bottom0_q + horizontal->top0_q) *
+                0.5f,
+        };
+        NativeCourseVec3 vertical_position = {
+            course_q(course, vertical->x0_q) + radius * 0.5f,
+            course_q(course, vertical->y0_q + vertical->y1_q) * 0.5f,
+            course_q(course, vertical->bottom0_q + vertical->top0_q) * 0.5f,
+        };
+        NativeCourseVec3 horizontal_velocity = {0.0f, -1.0f, 0.0f};
+        NativeCourseVec3 vertical_velocity = {-1.0f, 0.0f, 0.0f};
+        assert(native_course_resolve_sphere_walls(
+            course, &horizontal_position, &horizontal_velocity, radius));
+        assert(native_course_resolve_sphere_walls(
+            course, &vertical_position, &vertical_velocity, radius));
+        assert(fabsf(horizontal_position.y - (4.125f + radius)) < 0.00001f);
+        assert(fabsf(vertical_position.x - (4.125f + radius)) < 0.00001f);
+    }
+}
+
 static void verify_level(size_t index, const char *slug)
 {
     const NativeLevel *level = native_arcade_preview_level(index);
@@ -46,6 +120,7 @@ int main(void)
 {
     verify_level(NATIVE_ARCADE_PREVIEW_PRACTICE, "practice");
     verify_level(NATIVE_ARCADE_PREVIEW_BEGINNER, "beginner");
+    verify_practice_bar_collisions();
     assert(native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_COUNT) == NULL);
     assert(native_arcade_preview_slug(NATIVE_ARCADE_PREVIEW_COUNT) == NULL);
     assert(native_arcade_preview_known_gaps(NATIVE_ARCADE_PREVIEW_COUNT) == NULL);

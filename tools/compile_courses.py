@@ -945,8 +945,6 @@ def parse_walls(
         for label, point in (("p0_q", p0), ("p1_q", p1)):
             if not (patch.x0 <= point[0] <= patch.x1 and patch.y0 <= point[1] <= patch.y1):
                 fail(f"{path}.{label}", "endpoint lies outside its patch")
-            if (point[0] - patch.x0) % CELL_SIZE_Q or (point[1] - patch.y0) % CELL_SIZE_Q:
-                fail(f"{path}.{label}", "endpoint is not patch-grid-snapped")
         bottom = int_vector(item["bottom_q"], 2, f"{path}.bottom_q", bounds[2], bounds[5])
         top = int_vector(item["top_q"], 2, f"{path}.top_q", bounds[2], bounds[5])
         if top[0] <= bottom[0] or top[1] <= bottom[1]:

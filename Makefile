@@ -49,7 +49,8 @@ NATIVE_ARCADE_STREAM_TEST_OBJECTS := $(BUILD)/native_arcade_stream_test.o \
 ARCADE_PREVIEW_LEVEL_TEST_OBJECTS := $(BUILD)/levels_arcade_preview_test.o \
 	$(BUILD)/levels_arcade_preview.o \
 	$(BUILD)/native_course_arcade_preview_practice.o \
-	$(BUILD)/native_course_arcade_preview_beginner.o
+	$(BUILD)/native_course_arcade_preview_beginner.o \
+	$(BUILD)/native_course.o
 
 .PHONY: all arcade-preview-assets clean check dist dist-core
 

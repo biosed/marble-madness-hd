@@ -162,19 +162,28 @@ BEGINNER_ROUTE_CELL_SECTIONS = (
     ),
 )
 
+# Preview-only navigation around the now-collidable Practice proxy bars. The
+# straight start-to-goal segment crossed bar 4. These supported cell centres
+# keep the test controller on the reviewed terrain without weakening a bar.
+PRACTICE_ROUTE_CELLS = (
+    (17, 17), (22, 22), (27, 22), (32, 22), (35, 25), (35, 30),
+    (37, 35), (42, 40), (47, 45), (51, 50), (53, 55), (58, 56),
+    (61, 61), (64, 65), (69, 65), (74, 65), (75, 65),
+)
+
 # The centerlines remain explicitly inferred.  The script/tag/box chain was
 # independently reproduced from the pinned assembled-program evidence.
 PRACTICE_PROXY_BARS = (
-    (0x1DA22, 0x1A, (24, 12), (24, 16), (24, 12), (24, 16), 0, 2, 0, (0, 12, -32, 8)),
-    (0x1DA3A, 0x1B, (12, 24), (16, 24), (12, 24), (16, 24), 0, 2, 1, (-32, 8, 0, 12)),
-    (0x1DA52, 0x1C, (24, 16), (28, 16), (24, 16), (28, 16), -32, 3, 1, (-32, 8, -4, 8)),
-    (0x1DA6A, 0x1D, (16, 24), (16, 28), (16, 24), (16, 28), -32, 3, 0, (-4, 8, -32, 8)),
-    (0x1DA82, 0x1B, (24, 24), (28, 24), (24, 24), (28, 24), -96, 2, 1, (-32, 8, 0, 12)),
-    (0x1DA9A, 0x1A, (24, 24), (24, 28), (24, 24), (24, 28), -96, 2, 0, (0, 12, -32, 8)),
-    (0x1DAB2, 0x1B, (30, 24), (34, 24), (30, 24), (34, 24), -144, 2, 1, (-32, 8, 0, 12)),
-    (0x1DACA, 0x1A, (24, 30), (24, 34), (24, 30), (24, 34), -144, 2, 0, (0, 12, -32, 8)),
-    (0x1DAE2, 0x1F, (52, 36.5), (52, 47), (52, 37), (52, 47), -288, 2, 0, (0, 14, -84, 12)),
-    (0x1DAFA, 0x1E, (36.25, 51), (48, 51), (36, 51), (48, 51), -288, 2, 1, (-94, 12, 0, 14)),
+    (0x1DA22, 0x1A, (24, 12), (24, 16), (24, 12), (24, 16), 0, 2, 1, (0, 12, -32, 8)),
+    (0x1DA3A, 0x1B, (12, 24), (16, 24), (12, 24), (16, 24), 0, 2, 0, (-32, 8, 0, 12)),
+    (0x1DA52, 0x1C, (24, 16), (28, 16), (24, 16.5), (28, 16.5), -32, 3, 1, (-32, 8, -4, 8)),
+    (0x1DA6A, 0x1D, (16, 24), (16, 28), (16.5, 24), (16.5, 28), -32, 3, 0, (-4, 8, -32, 8)),
+    (0x1DA82, 0x1B, (24, 24), (28, 24), (24, 24), (28, 24), -96, 2, 0, (-32, 8, 0, 12)),
+    (0x1DA9A, 0x1A, (24, 24), (24, 28), (24, 24), (24, 28), -96, 2, 1, (0, 12, -32, 8)),
+    (0x1DAB2, 0x1B, (30, 24), (34, 24), (30, 24), (34, 24), -144, 2, 0, (-32, 8, 0, 12)),
+    (0x1DACA, 0x1A, (24, 30), (24, 34), (24, 30), (24, 34), -144, 2, 1, (0, 12, -32, 8)),
+    (0x1DAE2, 0x1F, (52, 36.5), (52, 47), (52, 37), (52, 47), -288, 2, 1, (0, 14, -84, 12)),
+    (0x1DAFA, 0x1E, (36.25, 51), (48, 51), (36, 51), (48, 51), -288, 2, 0, (-94, 12, 0, 14)),
 )
 
 
@@ -533,8 +542,15 @@ def _cell_centre_route_position_q(patch: dict, a: int, b: int) -> list[int]:
 
 def _preview_route(name: str, patch: dict, spec: PreviewSpec) -> list[dict]:
     if name == "practice":
-        positions = [list(spec.start_q), list(spec.goal_q)]
-        radii = [115] * len(positions)
+        positions = [
+            _cell_centre_route_position_q(patch, a, b)
+            for a, b in PRACTICE_ROUTE_CELLS
+        ]
+        if positions[0] != list(spec.start_q) or positions[-1] != list(spec.goal_q):
+            raise ValueError("Practice navigation endpoints changed")
+        radii = [32] * len(positions)
+        radii[0] = 115
+        radii[-1] = 115
     else:
         positions = [
             _cell_centre_route_position_q(patch, a, b)
