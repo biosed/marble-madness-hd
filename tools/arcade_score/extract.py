@@ -16,6 +16,7 @@ SEMITONE = [0, 1, 2, 2, 3, 4, 5, 5, 6, 7, 8, 8, 9, 10, 11, 11]
 SECONDS = 240
 ENDINGS = [9, 11, 13, 18, 23, 25]  # Game table at 0x1EF92, by race.
 ENDING_AT = 6.0
+FINISH_TO_ENDING = 100.0 / 60.0
 ENDING_MAX = 8.0  # Aerial and Silly run on; the arcade moves to its tally.
 MAX_SECONDS = 150
 
@@ -144,23 +145,51 @@ def main():
     cue_lines("dizzy", notes, patches)
     print(f"DIZZY: {len(notes)} notes, {len(patches)} patches, {length:.1f}s, {'looped' if loop else 'cut'}")
 
-    # Race endings: the game's finish code (ROM 0x11A14) sends these after the song.
-    finish = []
-    for (name, song), ending in zip(SONGS, ENDINGS):
+    # Observed in MAME on real runs. At the finish line: command 47, then about 100
+    # frames later the race's ending. At time-up: command 63 with the ending together.
+    def ending_notes(song, ending):
         env = dict(os.environ, CMD2=str(ending), T2=str(ENDING_AT))
         text = subprocess.run([harness, rom, str(song), "30", "1"], env=env,
                               capture_output=True, text=True, check=True).stdout
         notes, patches = parse(text)
-        notes = [dict(n, t=n["t"] - ENDING_AT) for n in notes
-                 if ENDING_AT <= n["t"] < ENDING_AT + ENDING_MAX]
-        label = f"finish_{name.lower()}"
-        cue_lines(label, notes, patches)
-        length = max(n["t"] + n["dur"] for n in notes) + 0.5
-        finish.append(f"    {{arcade_notes_{label}, arcade_patches_{label}, {len(notes)}, {length:.4f}f, 0, 0, {{0}}}},")
-        print(f"{name} ending: {len(notes)} notes, {length:.1f}s")
+        return ([dict(n, t=n["t"] - ENDING_AT) for n in notes
+                 if ENDING_AT <= n["t"] < ENDING_AT + ENDING_MAX], patches)
+
+    def alone(command):
+        text = subprocess.run([harness, rom, str(command), "10", "1"],
+                              capture_output=True, text=True, check=True).stdout
+        notes, patches = parse(text)
+        base = notes[0]["t"]
+        return [dict(n, t=n["t"] - base) for n in notes], patches
+
+    def merged(first, first_patches, second, second_patches, offset):
+        shift = len(first_patches)
+        notes = list(first) + [dict(n, t=n["t"] + offset, patch=n["patch"] + shift) for n in second]
+        return sorted(notes, key=lambda n: n["t"]), list(first_patches) + list(second_patches)
+
+    shatter, shatter_patches = alone(61)
+    cue_lines("shatter", shatter, shatter_patches)
+    shatter_length = max(n["t"] + n["dur"] for n in shatter) + 0.5
+    jingle, jingle_patches = alone(47)
+    time_up, time_up_patches = alone(63)
+    finish = []
+    timeups = []
+    for (name, song), ending in zip(SONGS, ENDINGS):
+        tail, tail_patches = ending_notes(song, ending)
+        for kind, head, head_patches, offset, out_table in (
+                ("finish", jingle, jingle_patches, FINISH_TO_ENDING, finish),
+                ("timeup", time_up, time_up_patches, 0.0, timeups)):
+            notes, patches = merged(head, head_patches, tail, tail_patches, offset)
+            label = f"{kind}_{name.lower()}"
+            cue_lines(label, notes, patches)
+            length = max(n["t"] + n["dur"] for n in notes) + 0.5
+            out_table.append(f"    {{arcade_notes_{label}, arcade_patches_{label}, {len(notes)}, {length:.4f}f, 0, 0, {{0}}}},")
+            print(f"{name} {kind}: {len(notes)} notes, {length:.1f}s")
     lines += ["static const ArcadeSong arcade_songs[6] = {", *table, "};",
               f"static const ArcadeSong arcade_dizzy_cue = {{arcade_notes_dizzy, arcade_patches_dizzy, (int)(sizeof(arcade_notes_dizzy) / sizeof(arcade_notes_dizzy[0])), {dizzy_length:.4f}f, 0, 0, {{0}}}};",
+              f"static const ArcadeSong arcade_shatter_cue = {{arcade_notes_shatter, arcade_patches_shatter, {len(shatter)}, {shatter_length:.4f}f, 0, 0, {{0}}}};",
               "static const ArcadeSong arcade_finish_cues[6] = {", *finish, "};",
+              "static const ArcadeSong arcade_time_up_cues[6] = {", *timeups, "};",
               "", "#endif", ""]
     with open(out, "w") as f:
         f.write("\n".join(lines))

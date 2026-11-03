@@ -586,11 +586,24 @@ static void start_cue(AeEngine *e, const ArcadeSong *cue, bool loops, float gain
     e->cue_next = 0;
 }
 
-/* The arcade ends each race's song with its own closing phrase (ROM 0x11A14). */
+/* A jingle at the line, then the race's closing phrase, as seen in the running arcade. */
 static void trigger_finish(AeEngine *e)
 {
     e->song_held = true;
     start_cue(e, &arcade_finish_cues[e->tonal_seed % 6u], false, 0.30f);
+}
+
+/* Time up, as in the arcade: its own alarm over the race's closing phrase. */
+static void trigger_time_up(AeEngine *e)
+{
+    e->song_held = true;
+    start_cue(e, &arcade_time_up_cues[e->tonal_seed % 6u], false, 0.30f);
+}
+
+/* The arcade's own shatter sound (command 0x3D). */
+static void trigger_shatter(AeEngine *e)
+{
+    start_cue(e, &arcade_shatter_cue, false, 0.30f);
 }
 
 /* The arcade's own dizzy sound, looped until the marble recovers. */
@@ -600,54 +613,7 @@ static void trigger_dizzy(AeEngine *e)
     start_cue(e, &arcade_dizzy_cue, true, 0.20f);
 }
 
-/* Glass bursts: a sharp crack, then shards scatter around the room. */
-static void trigger_shatter(AeEngine *e, const AeEvent *ev)
-{
-    static const ModeSpec modes[6] = {
-        {1840, 0.09f, 1.0f}, {2970, 0.08f, 0.9f}, {4310, 0.07f, 0.8f},
-        {5870, 0.05f, 0.7f}, {7640, 0.04f, 0.6f}, {9820, 0.03f, 0.5f},
-    };
-    Voice *v = voice_alloc(e);
-    int i;
-    for (i = 0; i < 6; ++i) {
-        resonator_set(&v->modes[i], modes[i].frequency * (1.0f + 0.03f * next_random(e)),
-                      modes[i].t60, modes[i].amplitude);
-    }
-    v->mode_count = 6;
-    v->sub_frequency = 72.0f;
-    v->sub_end_frequency = 32.0f;
-    v->sub_env = 1.0f;
-    v->sub_decay = expf(-1.0f / (0.22f * (float)AE_RATE));
-    voice_start(v, 0.48f, 0.55f, ev->position, 90, 12000.0f, 0.65f);
-    for (i = 0; i < 12; ++i) {
-        float angle = next_random(e) * AE_PI;
-        float radius = 5.0f + 11.0f * fabsf(next_random(e));
-        AeVec3 at = {ev->position.right + sinf(angle) * radius,
-                     ev->position.front + cosf(angle) * radius, 2.0f * next_random(e)};
-        schedule_bell(e, AE_RATE / 40 + i * (AE_RATE / 26) + (int)(fabsf(next_random(e)) * (float)(AE_RATE / 25)),
-                      2200.0f + 4200.0f * fabsf(next_random(e)),
-                      0.035f * (1.0f - (float)i / 16.0f), at, 0, 0.45f);
-    }
-}
 
-/* Time up: the score's own root collapses downward. */
-static void trigger_time_up(AeEngine *e, const AeEvent *ev)
-{
-    static const float steps[4] = {12, 7, 3, 0};
-    Voice *v = voice_alloc(e);
-    int i;
-    resonator_set(&v->modes[0], 140.0f, 0.5f, 0.7f);
-    v->mode_count = 1;
-    v->sub_frequency = 66.0f;
-    v->sub_end_frequency = 30.0f;
-    v->sub_env = 0.8f;
-    v->sub_decay = expf(-1.0f / (0.55f * (float)AE_RATE));
-    voice_start(v, 0.45f, 0.6f, ev->position, 28, 1800.0f, 0.0f);
-    for (i = 0; i < 4; ++i) {
-        schedule_bell(e, i * (AE_RATE * 19 / 100), e->root * 6.0f * powf(2.0f, steps[i] / 12.0f),
-                      0.24f, ev->position, 0, 0.65f);
-    }
-}
 
 /* The steelie wakes: two dissonant low stabs and a rising whine. */
 static void trigger_steelie_wake(AeEngine *e, const AeEvent *ev)
@@ -720,10 +686,10 @@ void ae_trigger(AeEngine *e, const AeEvent *ev)
         trigger_dizzy(e);
         break;
     case AE_EVENT_SHATTER:
-        trigger_shatter(e, ev);
+        trigger_shatter(e);
         break;
     case AE_EVENT_TIME_UP:
-        trigger_time_up(e, ev);
+        trigger_time_up(e);
         break;
     case AE_EVENT_STEELIE_WAKE:
         trigger_steelie_wake(e, ev);
