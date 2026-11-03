@@ -2347,9 +2347,14 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             game->marble_velocity.y,
             game->marble_velocity.z,
         };
-        if (native_course_resolve_sphere_barriers_with_overlay(
-                game->level->course, overlay, &position, &velocity,
-                game->marble_radius)) {
+        bool hit_barrier = game->level->arcade_physics_enabled
+            ? native_course_resolve_arcade_sphere_barriers_with_overlay(
+                  game->level->course, overlay, &position, &velocity,
+                  game->marble_radius)
+            : native_course_resolve_sphere_barriers_with_overlay(
+                  game->level->course, overlay, &position, &velocity,
+                  game->marble_radius);
+        if (hit_barrier) {
             game->marble_position = (Vec3){position.x, position.y, position.z};
             game->marble_velocity = (Vec3){velocity.x, velocity.y, velocity.z};
             if (game->level->arcade_physics_enabled) {

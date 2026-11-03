@@ -2667,8 +2667,10 @@ static void test_course_dynamic_overlay_consumers(void)
     NativeGame barrier_dynamic;
     NativeGame barrier_immutable;
     NativeGame barrier_mismatch;
+    NativeGame barrier_arcade;
     NativeCourseAsset mismatched_asset;
     NativeLevel mismatched_level;
+    NativeLevel arcade_level;
     NativeFaceRef initial_checkpoint;
 
     puts("course dynamic overlay gameplay consumers");
@@ -2889,11 +2891,39 @@ static void test_course_dynamic_overlay_consumers(void)
     barrier_mismatch.grounded = false;
     barrier_mismatch.fall_time = 0.1f;
 
+    arcade_level = overlay_course_level;
+    arcade_level.arcade_physics_enabled = true;
+    native_game_init(&barrier_arcade, &arcade_level);
+    native_game_start(&barrier_arcade);
+    barrier_arcade.countdown_time = 0;
+    CHECK(bind_overlay_course(&barrier_arcade),
+          "arcade barrier test binds the exact synthetic sidecar");
+    barrier_arcade.course_dynamic.previous_words[0] = 3;
+    barrier_arcade.course_dynamic.words[0] = 3;
+    barrier_arcade.marble_position = barrier_dynamic.marble_position;
+    barrier_arcade.previous_marble_position =
+        barrier_arcade.marble_position;
+    barrier_arcade.marble_velocity = barrier_dynamic.marble_velocity;
+    barrier_arcade.arcade_planar_body.position_x = (int32_t)llround(
+        barrier_arcade.marble_position.x * 4.0 *
+        (double)(UINT32_C(1) << ARCADE_PHYSICS_XY_SHIFT));
+    barrier_arcade.arcade_planar_body.position_y = (int32_t)llround(
+        barrier_arcade.marble_position.y * 4.0 *
+        (double)(UINT32_C(1) << ARCADE_PHYSICS_XY_SHIFT));
+    barrier_arcade.arcade_planar_body.velocity_x = (int32_t)llround(
+        -1.0 * (double)(UINT32_C(1) << ARCADE_PHYSICS_XY_SHIFT) /
+        (0.25 * 30.0));
+    barrier_arcade.arcade_planar_body.velocity_y = 0;
+    barrier_arcade.grounded = false;
+    barrier_arcade.fall_time = 0.1f;
+
     native_game_update_controls(&barrier_dynamic, 1.0f / 120.0f,
                                 (NativeControls){0, 0, 0});
     native_game_update_controls(&barrier_immutable, 1.0f / 120.0f,
                                 (NativeControls){0, 0, 0});
     native_game_update_controls(&barrier_mismatch, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    native_game_update_controls(&barrier_arcade, 1.0f / 120.0f,
                                 (NativeControls){0, 0, 0});
     CHECK(barrier_dynamic.marble_position.x > 8.65f &&
               barrier_dynamic.marble_velocity.x > -0.2f &&
@@ -2904,6 +2934,12 @@ static void test_course_dynamic_overlay_consumers(void)
           barrier_immutable.marble_position.x,
           barrier_dynamic.marble_velocity.x,
           barrier_immutable.marble_velocity.x);
+    CHECK(barrier_arcade.marble_velocity.x > 0.9f &&
+              barrier_arcade.arcade_planar_body.velocity_x > 0,
+          "arcade gameplay reflects the fixed-point body from dynamic walls "
+          "(vx %.3f body %d)",
+          barrier_arcade.marble_velocity.x,
+          barrier_arcade.arcade_planar_body.velocity_x);
     CHECK(fabsf(barrier_mismatch.marble_position.x -
                     barrier_immutable.marble_position.x) < 0.0001f &&
               fabsf(barrier_mismatch.marble_velocity.x -

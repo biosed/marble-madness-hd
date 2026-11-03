@@ -534,4 +534,13 @@ bool native_course_resolve_sphere_barriers_with_overlay(
     const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
     NativeCourseVec3 *position, NativeCourseVec3 *velocity, float radius);
 
+/*
+ * Arcade preview response: wall columns, terrain risers and authored proxy
+ * walls reverse normal speed while preserving tangent speed. Authored proxy
+ * walls intentionally ignore Z, matching the original axis-box response.
+ */
+bool native_course_resolve_arcade_sphere_barriers_with_overlay(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    NativeCourseVec3 *position, NativeCourseVec3 *velocity, float radius);
+
 #endif

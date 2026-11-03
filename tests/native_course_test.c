@@ -839,6 +839,19 @@ static void test_explicit_wall_collision(void)
     CHECK(position.y < 0.051f && fabsf(velocity.y) < 0.0001f,
           "wall contact separates the sphere and removes inward speed");
     {
+        NativeCourseVec3 arcade_position = {0.625f, 0.15f, 5.0f};
+        NativeCourseVec3 arcade_velocity = {0.25f, 1.0f, 0.5f};
+        CHECK(native_course_resolve_arcade_sphere_barriers_with_overlay(
+                  &native_course_fixture, NULL, &arcade_position,
+                  &arcade_velocity, 0.20f) &&
+                  arcade_position.y < 0.051f &&
+                  near(arcade_velocity.x, 0.25, 0.0001) &&
+                  near(arcade_velocity.y, -1.0, 0.0001) &&
+                  near(arcade_velocity.z, 0.5, 0.0001),
+              "arcade proxy walls reflect normal speed, preserve tangent, "
+              "and intentionally ignore Z");
+    }
+    {
         NativeCourseWall wall = native_course_fixture.walls[0];
         NativeCourseAsset no_collision = native_course_fixture;
         NativeCourseVec3 untouched_position = {0.625f, 0.15f, 0.65f};
@@ -1088,6 +1101,26 @@ static void test_course_barrier_collision(void)
                   &native_course_fixture, &position, &velocity, 0.12f) &&
                   position.x > 0.869f && fabsf(velocity.x) < 0.0001f,
               "derived wall-column sides separate an outside sphere and remove inward speed");
+    }
+    {
+        NativeCourseAsset derived_only = native_course_fixture;
+        NativeCourseVec3 position = {0.83f, 0.375f, 0.70f};
+        NativeCourseVec3 velocity = {-1, 0.25f, 0.10f};
+        derived_only.walls = NULL;
+        derived_only.wall_count = 0;
+        CHECK(native_course_resolve_arcade_sphere_barriers_with_overlay(
+                  &derived_only, NULL, &position, &velocity,
+                  0.12f) &&
+                  near(position.x, 0.87, 0.0001) &&
+                  near(position.y, 0.375, 0.0001) &&
+                  near(position.z, 0.70, 0.0001) &&
+                  near(velocity.x, 1.0, 0.0001) &&
+                  near(velocity.y, 0.25, 0.0001) &&
+                  near(velocity.z, 0.10, 0.0001),
+              "arcade wall columns reverse normal speed and keep tangent "
+              "speed (p %.4f,%.4f,%.4f v %.4f,%.4f,%.4f)",
+              position.x, position.y, position.z,
+              velocity.x, velocity.y, velocity.z);
     }
     {
         NativeCourseVec3 position = {0.70f, 0.375f, 0.70f};
@@ -1347,6 +1380,15 @@ static void test_terrain_riser_collision(void)
                   &asset, &position, &velocity, 0.155f) &&
                   position.x > 0.4049f && fabsf(velocity.x) < 0.0001f,
               "a low-side marble stops outside a ten-raw-height step");
+    }
+    {
+        NativeCourseVec3 position = {0.35f, 0.125f, 0.155f};
+        NativeCourseVec3 velocity = {-1.0f, 0.25f, 0.0f};
+        CHECK(native_course_resolve_arcade_sphere_barriers_with_overlay(
+                  &asset, NULL, &position, &velocity, 0.155f) &&
+                  position.x > 0.4049f && near(velocity.x, 1.0, 0.0001) &&
+                  near(velocity.y, 0.25, 0.0001),
+              "arcade terrain risers reflect normal speed and preserve tangent");
     }
     {
         NativeCourseVec3 position = {0.20f, 0.125f, 0.15f};

@@ -1374,10 +1374,12 @@ bool native_course_find_support(const NativeCourseAsset *asset,
                                                    sample);
 }
 
-bool native_course_resolve_sphere_walls(const NativeCourseAsset *asset,
-                                        NativeCourseVec3 *position,
-                                        NativeCourseVec3 *velocity,
-                                        float radius)
+static bool resolve_sphere_walls_response(const NativeCourseAsset *asset,
+                                          NativeCourseVec3 *position,
+                                          NativeCourseVec3 *velocity,
+                                          float radius,
+                                          float restitution,
+                                          bool ignore_z)
 {
     bool collided = false;
     size_t i;
@@ -1424,8 +1426,9 @@ bool native_course_resolve_sphere_walls(const NativeCourseAsset *asset,
             position->x - radius > max_x ||
             position->y + radius < min_y ||
             position->y - radius > max_y ||
-            position->z + radius < min_z ||
-            position->z - radius > max_z) {
+            (!ignore_z &&
+             (position->z + radius < min_z ||
+              position->z - radius > max_z))) {
             continue;
         }
 
@@ -1446,7 +1449,9 @@ bool native_course_resolve_sphere_walls(const NativeCourseAsset *asset,
             top = bottom;
             bottom = swap;
         }
-        closest_z = fminf(fmaxf(position->z, bottom), top);
+        closest_z = ignore_z
+                        ? position->z
+                        : fminf(fmaxf(position->z, bottom), top);
         nx = position->x - closest_x;
         ny = position->y - closest_y;
         nz = position->z - closest_z;
@@ -1482,13 +1487,23 @@ bool native_course_resolve_sphere_walls(const NativeCourseAsset *asset,
         position->z += nz * penetration;
         inward_speed = velocity->x * nx + velocity->y * ny + velocity->z * nz;
         if (inward_speed < 0.0f) {
-            velocity->x -= nx * inward_speed;
-            velocity->y -= ny * inward_speed;
-            velocity->z -= nz * inward_speed;
+            float impulse = (1.0f + restitution) * inward_speed;
+            velocity->x -= nx * impulse;
+            velocity->y -= ny * impulse;
+            velocity->z -= nz * impulse;
         }
         collided = true;
     }
     return collided;
+}
+
+bool native_course_resolve_sphere_walls(const NativeCourseAsset *asset,
+                                        NativeCourseVec3 *position,
+                                        NativeCourseVec3 *velocity,
+                                        float radius)
+{
+    return resolve_sphere_walls_response(asset, position, velocity, radius,
+                                         0.0f, false);
 }
 
 static NativeCourseVec3 course_vec3_sub(NativeCourseVec3 a,
@@ -1597,12 +1612,14 @@ static bool closest_point_on_triangle(NativeCourseVec3 point,
 static bool resolve_sphere_face(const NativeCourseFace *face,
                                 NativeCourseVec3 *position,
                                 NativeCourseVec3 *velocity,
-                                float radius)
+                                float radius,
+                                float restitution)
 {
     NativeCourseVec3 a;
     NativeCourseVec3 b;
     NativeCourseVec3 c;
     NativeCourseVec3 normal;
+    NativeCourseVec3 response_normal;
     NativeCourseVec3 closest;
     NativeCourseVec3 delta;
     float min_x;
@@ -1643,6 +1660,12 @@ static bool resolve_sphere_face(const NativeCourseFace *face,
     if ((face->flags & NATIVE_COURSE_FACE_TWO_SIDED) == 0 && side < 0.0f) {
         return false;
     }
+    response_normal = normal;
+    if ((face->flags & NATIVE_COURSE_FACE_TWO_SIDED) != 0 && side < 0.0f) {
+        response_normal.x = -response_normal.x;
+        response_normal.y = -response_normal.y;
+        response_normal.z = -response_normal.z;
+    }
     if (!closest_point_on_triangle(*position, a, b, c, &closest)) {
         return false;
     }
@@ -1661,12 +1684,19 @@ static bool resolve_sphere_face(const NativeCourseFace *face,
         normal.y = -normal.y;
         normal.z = -normal.z;
     }
-    *position = course_vec3_add_scaled(*position, normal,
-                                       radius - distance);
+    if (restitution > 0.0f) {
+        *position = course_vec3_add_scaled(
+            *position, response_normal, radius - fabsf(side));
+        normal = response_normal;
+    } else {
+        *position = course_vec3_add_scaled(*position, normal,
+                                           radius - distance);
+    }
     inward_speed = course_vec3_dot(*velocity, normal);
     if (inward_speed < 0.0f) {
         *velocity = course_vec3_add_scaled(*velocity, normal,
-                                           -inward_speed);
+                                           -(1.0f + restitution) *
+                                               inward_speed);
     }
     return true;
 }
@@ -1676,7 +1706,8 @@ static bool resolve_grid_barrier_kind(const NativeCourseAsset *asset,
                                       NativeCourseVec3 *position,
                                       NativeCourseVec3 *velocity,
                                       float radius,
-                                      uint16_t face_kind)
+                                      uint16_t face_kind,
+                                      float restitution)
 {
     bool collided = false;
     for (size_t patch_index = 0; patch_index < asset->patch_count;
@@ -1750,8 +1781,9 @@ static bool resolve_grid_barrier_kind(const NativeCourseAsset *asset,
                             asset, patch, cell_index, subindex, overlay,
                             &face);
                     }
-                    if (exists && resolve_sphere_face(&face, position,
-                                                      velocity, radius)) {
+                    if (exists && resolve_sphere_face(
+                                      &face, position, velocity, radius,
+                                      restitution)) {
                         collided = true;
                     }
                 }
@@ -1761,9 +1793,10 @@ static bool resolve_grid_barrier_kind(const NativeCourseAsset *asset,
     return collided;
 }
 
-bool native_course_resolve_sphere_barriers_with_overlay(
+static bool resolve_sphere_barriers_response(
     const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
-    NativeCourseVec3 *position, NativeCourseVec3 *velocity, float radius)
+    NativeCourseVec3 *position, NativeCourseVec3 *velocity, float radius,
+    bool arcade_response)
 {
     bool collided = false;
     if (asset == NULL || position == NULL || velocity == NULL ||
@@ -1780,25 +1813,44 @@ bool native_course_resolve_sphere_barriers_with_overlay(
      */
     for (int pass = 0; pass < 3; ++pass) {
         if (resolve_grid_barrier_kind(asset, overlay, position, velocity, radius,
-                                      NATIVE_COURSE_FACE_UNDERSIDE)) {
+                                      NATIVE_COURSE_FACE_UNDERSIDE, 0.0f)) {
             collided = true;
         }
         if (resolve_grid_barrier_kind(asset, overlay, position, velocity, radius,
-                                      NATIVE_COURSE_FACE_WALL_COLUMN)) {
+                                      NATIVE_COURSE_FACE_WALL_COLUMN,
+                                      arcade_response ? 1.0f : 0.0f)) {
             collided = true;
         }
         if (resolve_grid_barrier_kind(asset, overlay, position, velocity,
                                       radius,
-                                      NATIVE_COURSE_FACE_TERRAIN_RISER)) {
+                                      NATIVE_COURSE_FACE_TERRAIN_RISER,
+                                      arcade_response ? 1.0f : 0.0f)) {
             collided = true;
         }
     }
-    /* Preserve the legacy authored-wall resolver exactly once at the end. */
-    if (native_course_resolve_sphere_walls(asset, position, velocity,
-                                           radius)) {
+    /* Resolve authored walls exactly once after the derived-face passes. */
+    if (resolve_sphere_walls_response(
+            asset, position, velocity, radius,
+            arcade_response ? 1.0f : 0.0f, arcade_response)) {
         collided = true;
     }
     return collided;
+}
+
+bool native_course_resolve_sphere_barriers_with_overlay(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    NativeCourseVec3 *position, NativeCourseVec3 *velocity, float radius)
+{
+    return resolve_sphere_barriers_response(
+        asset, overlay, position, velocity, radius, false);
+}
+
+bool native_course_resolve_arcade_sphere_barriers_with_overlay(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    NativeCourseVec3 *position, NativeCourseVec3 *velocity, float radius)
+{
+    return resolve_sphere_barriers_response(
+        asset, overlay, position, velocity, radius, true);
 }
 
 bool native_course_resolve_sphere_barriers(const NativeCourseAsset *asset,
