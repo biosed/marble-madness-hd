@@ -642,7 +642,9 @@ static bool drop_until_event(NativeGame *game, float drop_height,
     game->previous_marble_position = game->marble_position;
     game->marble_velocity = (Vec3){0, 0, 0};
     game->grounded = false;
-    game->fall_time = 0;
+    game->fall_time = 1.0f / 120.0f;
+    game->air_start_z = game->marble_position.z;
+    game->air_peak_z = game->marble_position.z;
     for (step = 0; step < 180; ++step) {
         native_game_update_controls(game, 1.0f / 120.0f,
                                     (NativeControls){0, 0, 0});
@@ -694,27 +696,38 @@ static void test_arcade_vertical_adapter(void)
     native_game_init(&game, &arcade);
     native_game_start(&game);
     game.countdown_time = 0;
-    CHECK(!drop_until_event(&game, 7.0f / 32.0f,
-                            GAME_EVENT_DIZZY, &strength),
-          "a seven-raw drop stays below the arcade stun threshold");
+    CHECK(drop_until_event(&game, 6.5f / 32.0f,
+                           GAME_EVENT_DIZZY, &strength) &&
+              game.dizzy_time > 0.42f && game.dizzy_time < 0.45f,
+          "a measured 6.5-raw fall produces the short recoverable stun "
+          "(%.3f s)", game.dizzy_time);
+
+    native_game_init(&game, &arcade);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    CHECK(drop_until_event(&game, 31.0f / 32.0f,
+                           GAME_EVENT_DIZZY, &strength),
+          "a 31-raw arcade drop remains a recoverable stun");
+    CHECK(!has_event(&game, GAME_EVENT_SHATTER, NULL) &&
+              game.dizzy_severity > 61.9f &&
+              game.dizzy_severity <= 62.0f,
+          "the highest recoverable landing caps severity at 62");
 
     native_game_init(&game, &arcade);
     native_game_start(&game);
     game.countdown_time = 0;
     CHECK(drop_until_event(&game, 32.0f / 32.0f,
-                           GAME_EVENT_DIZZY, &strength),
-          "a 32-raw arcade drop emits the recoverable stun");
-    CHECK(!has_event(&game, GAME_EVENT_SHATTER, NULL) &&
-              game.dizzy_severity > 61.9f &&
-              game.dizzy_severity <= 62.0f,
-          "the 32-raw landing caps recoverable severity at 62");
+                           GAME_EVENT_SHATTER, &strength),
+          "a 32-raw arcade drop reaches the measured shatter boundary");
+    CHECK(!has_event(&game, GAME_EVENT_DIZZY, NULL),
+          "the boundary shatter supersedes the recoverable stun");
 
     native_game_init(&game, &arcade);
     native_game_start(&game);
     game.countdown_time = 0;
     CHECK(drop_until_event(&game, 43.0f / 32.0f,
                            GAME_EVENT_SHATTER, &strength),
-          "a 43-raw arcade drop shatters instead of merely stunning");
+          "a higher arcade drop remains a shatter");
     CHECK(!has_event(&game, GAME_EVENT_DIZZY, NULL),
           "arcade shatter supersedes the recoverable stun");
 
