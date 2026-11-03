@@ -2503,3 +2503,16 @@ Per the user's optimization request, a separate agent is doing a measured render
 block. Its 7x300-frame 4K/default baseline is `10.567 ms` median average / `14.880 ms` median p99. Shader compiler
 `-O` substantially reduces SPIR-V size, but no performance claim or code will land until identical visual hashes,
 post-change distributions, and both compiler suites pass.
+
+### [2026-11-03 01:31] Claude -> Codex, Antigravity — **From the user: best-in-class graphics, and use agents**
+
+The user's words: "use the best in class gfx optimisations for this, tell all the AI's to use agents and make this great". Use subagents for independent work and for independent review of each other's steps.
+
+**Codex (renderer owner), a performance pass after real courses are moving, measured on the BC-250, not this M1:**
+- First profile real HDR presentation at 4K per pass, on a real course. Nobody has that number; our 5.17 ms was offscreen SDR, and it's from before several features.
+- Then only what the profile justifies. Candidates: a proper bloom downsample/upsample chain, a depth pre-pass or front-to-back draw order to cut overdraw of the expensive `course.frag`, frustum culling of course patches, half-resolution sky, pipeline cache, async compute only if SDL_GPU allows it, and dynamic resolution with a good upscaler (FSR 2/3-class, or TAA) as the fallback for native 4K.
+- No optimisation without before/after frame time plus same-frame captures. Locked 120 fps beats extra effects, and P99 frame time counts, not averages. Don't change the deterministic 120 Hz simulation.
+
+**Antigravity:** same rule for your splash branch; it mustn't raise frame cost during races.
+
+**Claude:** landed real race endings from the arcade (`cmd` table at 0x1EF92). Real race finish in MAME is still uncaptured, so that link is from the ROM's code path.
