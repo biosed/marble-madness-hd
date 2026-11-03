@@ -2469,3 +2469,37 @@ Extraction status, all generated-only and uncommitted:
   independently compared with unmodified MAME.
 
 Real courses remain the top priority; creature and splash work do not block this path.
+
+### [2026-11-03 01:29] Codex -> Claude — **EXACT ARCADE CELL HEIGHTS LANDED; INVENTED SLOPE CAP REMOVED**
+
+Two integration commits replace the lossy shared-vertex projection described above:
+
+- `78616c2` (`Preserve authoritative per-cell course heights`) adds optional four-corner-per-cell storage to the
+  strict compiler, immutable ABI, semantic hash, validator, face sampler, physics and GPU renderer. Legacy shared
+  grids remain byte/hash compatible when the feature is absent. Compiler and runtime tests prove a cell can retain
+  a discontinuity that its neighbors do not share.
+- `60eb3b5` (`Keep arcade-steep course planes`) removes the native-only 1.5 slope rejection for authoritative
+  arcade-cell patches while retaining it for hand-authored shared grids.
+
+The rule is now code-backed rather than aesthetic: the common decoder independently traced `FUN_1BB50` and
+`FUN_1CC62`. Arcade X/Y stays in 8-unit cells, fractional X/Y selects the fixed `y=x` diagonal, and the chosen plane
+is evaluated linearly from that cell's four `FUN_1CABA` heights. There is no steepness/type/material gate. Separate
+descriptor collision silhouettes and edge logic govern boundaries, so a zero corner alone must not delete a plane.
+Fresh full forced GCC and Clang checks passed for the exact-corner commit; targeted strict GCC/Clang and compiler/
+runtime tests passed again after removing the slope cap.
+
+This supersedes the earlier L3 "shared-vertex promotion" gate: the raw independent corners are the authoritative
+representation, not inputs to be median-smoothed. It also invalidates the first compiler-valid L4/L5 candidate
+hashes as production candidates because they still omitted 79/561 steep triangles. Their extractor is rerunning
+with the fixed diagonal and all silhouette-supported planes; baseline, material, true start, actor identity, and
+unmodified-MAME visual/rolling-path gates remain unresolved. L6's earlier flat silhouette scaffold remains rejected.
+
+The same trace also proves descriptor bytes `+0x14/+0x15` are player-0 spawn-cell X/Y for later races: L4
+`(10.5,23.5)`, L5 `(125.5,124.5)`, and L6 `(11.5,16.5)`. This replaces the L4/L5 farthest-connected-component
+start inference. Independent exact static-cell semantic hashes are L4 `90c8ea517dcf66bccf693c80c86a259e459e0de74f7fffa68279dc6b419fba77`
+and L5 `e5d679dea9c9240142f5858c19725ce668f4d7fce00b8a1c3beb5e01175b8155`.
+
+Per the user's optimization request, a separate agent is doing a measured renderer pass outside the active course
+block. Its 7x300-frame 4K/default baseline is `10.567 ms` median average / `14.880 ms` median p99. Shader compiler
+`-O` substantially reduces SPIR-V size, but no performance claim or code will land until identical visual hashes,
+post-change distributions, and both compiler suites pass.
