@@ -1468,6 +1468,222 @@ static void test_terrain_riser_collision(void)
           "a deck-to-void edge remains a real fall rather than an invisible wall");
 }
 
+static void test_raw_zero_terrain_side(void)
+{
+    const int32_t sentinel_q = -131072;
+    NativeCourseType types[2] = {
+        {0, 0, 0, 0, 0},
+        {1, 0, 0, 0,
+         NATIVE_COURSE_TYPE_RENDER_TOP |
+         NATIVE_COURSE_TYPE_TOP_COLLISION},
+    };
+    NativeCoursePatch patch = {
+        .id = 89, .columns = 2, .rows = 1, .cell_size_q = 64,
+        .flags = NATIVE_COURSE_PATCH_CELL_CORNERS_I32,
+        .corner_height_count = 8, .cell_count = 2,
+    };
+    int32_t corners[8] = {
+        -131072, -131072, -131072, -131072,
+        -288, -288, -288, -288,
+    };
+    uint8_t render_masks[2] = {0, 3};
+    NativeCourseCell cells[2] = {
+        {.region_id = 1, .type_id = 1, .triangle_mask = 3},
+        {.region_id = 1, .type_id = 1, .triangle_mask = 3},
+    };
+    NativeCoursePatchExtension patch_extension = {
+        .zero_sentinel_delta_q = -131072,
+        .flags = NATIVE_COURSE_PATCH_EXT_ZERO_SENTINEL,
+    };
+    NativeCourseExtension extension = {
+        .byte_size = sizeof(extension),
+        .cell_corner_deltas_q32 = corners,
+        .cell_corner_delta_q32_count = 8,
+        .render_triangle_masks = render_masks,
+        .render_triangle_mask_count = 2,
+        .patch_extensions = &patch_extension,
+        .patch_extension_count = 1,
+    };
+    NativeCourseAsset asset = {
+        .required_features = NATIVE_COURSE_FEATURE_CELL_CORNERS_I32 |
+                             NATIVE_COURSE_FEATURE_RENDER_MASKS |
+                             NATIVE_COURSE_FEATURE_ZERO_SENTINEL |
+                             NATIVE_COURSE_FEATURE_TERRAIN_RISERS,
+        .types = types, .type_count = 2,
+        .patches = &patch, .patch_count = 1,
+        .cells = cells, .cell_count = 2,
+        .extension = &extension,
+    };
+    NativeCourseFace face;
+
+    puts("arcade physical raw-zero terrain sides");
+    CHECK(!native_course_terrain_riser_face(&asset, 89, 1, 6, &face),
+          "the public/render-facing riser path still hides raw-zero sides");
+    {
+        NativeCourseFaceIterator iterator;
+        size_t visible_faces = 0;
+        native_course_face_iterator_init(&iterator);
+        while (native_course_face_next(&asset, &iterator, &face)) {
+            if (native_course_face_is_visible(&asset, face.ref)) {
+                ++visible_faces;
+            }
+        }
+        CHECK(visible_faces == 2,
+              "raw-zero collision eligibility emits no renderer face");
+    }
+    {
+        NativeCourseVec3 previous = {0.18f, 0.10f, -5.0f};
+        NativeCourseVec3 position = {0.20f, 0.12f, -5.0f};
+        NativeCourseVec3 velocity = {1.0f, 0.25f, -0.5f};
+        NativeCourseVec3 legacy_position = position;
+        NativeCourseVec3 legacy_velocity = velocity;
+        CHECK(!native_course_resolve_sphere_barriers(
+                  &asset, &legacy_position, &legacy_velocity, 0.155f) &&
+                  native_course_resolve_arcade_sphere_barriers_with_overlay(
+                      &asset, NULL, &previous, &position,
+                      &velocity, 0.155f) &&
+                  near(position.x, previous.x, 0.000001) &&
+                  near(position.y, 0.12, 0.000001) &&
+                  near(position.z, -5.0, 0.000001) &&
+                  near(velocity.x, -1.0, 0.000001) &&
+                  near(velocity.y, 0.25, 0.000001) &&
+                  near(velocity.z, -0.5, 0.000001),
+              "an arcade low-side hit restores normal position and speed only");
+    }
+    {
+        float high_edge_z = native_course_q_to_float(-288);
+        NativeCourseVec3 previous = {
+            0.18f, 0.12f,
+            high_edge_z - 3.0f / 32.0f + 0.155f,
+        };
+        NativeCourseVec3 position = {
+            0.20f, 0.12f,
+            high_edge_z - 3.0f / 32.0f + 0.155f,
+        };
+        NativeCourseVec3 velocity = {1.0f, 0.0f, 0.0f};
+        CHECK(!native_course_resolve_arcade_sphere_barriers_with_overlay(
+                  &asset, NULL, &previous, &position,
+                  &velocity, 0.155f),
+              "a high edge only three raw above the marble does not reflect");
+
+        previous.z = high_edge_z - 4.0f / 32.0f + 0.155f;
+        position = (NativeCourseVec3){
+            0.20f, 0.12f,
+            high_edge_z - 4.0f / 32.0f + 0.155f,
+        };
+        velocity = (NativeCourseVec3){1.0f, 0.0f, 0.0f};
+        CHECK(native_course_resolve_arcade_sphere_barriers_with_overlay(
+                  &asset, NULL, &previous, &position,
+                  &velocity, 0.155f) &&
+                  near(position.x, previous.x, 0.000001) &&
+                  velocity.x < -0.99f,
+              "a high edge exactly four raw above the marble reflects");
+    }
+    {
+        const float half_cell = 4.0f / 32.0f;
+        const float epsilon = 1.0f / 4096.0f;
+        NativeCourseVec3 previous = {0.10f, 0.12f, -5.0f};
+        NativeCourseVec3 position = {
+            0.25f - half_cell + epsilon, 0.12f, -5.0f,
+        };
+        NativeCourseVec3 velocity = {1.0f, 0.0f, 0.0f};
+        CHECK(native_course_resolve_arcade_sphere_barriers_with_overlay(
+                  &asset, NULL, &previous, &position,
+                  &velocity, 0.155f),
+              "a normal distance just inside four raw reflects");
+
+        position = (NativeCourseVec3){
+            0.25f - half_cell, 0.12f, -5.0f,
+        };
+        velocity = (NativeCourseVec3){1.0f, 0.0f, 0.0f};
+        CHECK(!native_course_resolve_arcade_sphere_barriers_with_overlay(
+                  &asset, NULL, &previous, &position,
+                  &velocity, 0.155f),
+              "a normal distance of exactly four raw does not reflect");
+
+        position = (NativeCourseVec3){
+            0.25f - half_cell - epsilon, 0.12f, -5.0f,
+        };
+        velocity = (NativeCourseVec3){1.0f, 0.0f, 0.0f};
+        CHECK(!native_course_resolve_arcade_sphere_barriers_with_overlay(
+                  &asset, NULL, &previous, &position,
+                  &velocity, 0.155f),
+              "a normal distance beyond four raw does not reflect");
+    }
+    {
+        NativeCourseVec3 previous = {0.30f, 0.12f, -1.0f};
+        NativeCourseVec3 position = {0.20f, 0.12f, -1.0f};
+        NativeCourseVec3 velocity = {-1.0f, 0.0f, -0.25f};
+        NativeCourseVec3 original_position = position;
+        NativeCourseVec3 original_velocity = velocity;
+        CHECK(!native_course_resolve_arcade_sphere_barriers_with_overlay(
+                  &asset, NULL, &previous, &position,
+                  &velocity, 0.155f) &&
+                  memcmp(&position, &original_position, sizeof(position)) == 0 &&
+                  memcmp(&velocity, &original_velocity, sizeof(velocity)) == 0,
+              "high-deck to raw-zero travel remains a one-sided real fall");
+    }
+    {
+        NativeCourseVec3 previous = {0.18f, 0.35f, -5.0f};
+        NativeCourseVec3 position = {
+            0.20f, 0.25f + 0.424f * 0.25f, -5.0f,
+        };
+        NativeCourseVec3 velocity = {1.0f, 0.25f, 0.0f};
+        CHECK(native_course_resolve_arcade_sphere_barriers_with_overlay(
+                  &asset, NULL, &previous, &position,
+                  &velocity, 0.155f) &&
+                  near(position.x, previous.x, 0.000001) &&
+                  near(position.y, 0.356, 0.000001) &&
+                  velocity.x < -0.99f && velocity.y > 0.24f,
+              "the square half-cell endpoint catches the observed 0.424 overrun");
+    }
+    {
+        const float half_cell = 4.0f / 32.0f;
+        const float epsilon = 1.0f / 4096.0f;
+        NativeCourseVec3 previous = {0.18f, 0.35f, -5.0f};
+        NativeCourseVec3 position = {
+            0.20f, 0.25f + half_cell, -5.0f,
+        };
+        NativeCourseVec3 velocity = {1.0f, 0.25f, 0.0f};
+        CHECK(!native_course_resolve_arcade_sphere_barriers_with_overlay(
+                  &asset, NULL, &previous, &position,
+                  &velocity, 0.155f),
+              "an endpoint overrun of exactly four raw does not reflect");
+
+        position = (NativeCourseVec3){
+            0.20f, 0.25f + half_cell + epsilon, -5.0f,
+        };
+        velocity = (NativeCourseVec3){1.0f, 0.25f, 0.0f};
+        CHECK(!native_course_resolve_arcade_sphere_barriers_with_overlay(
+                  &asset, NULL, &previous, &position,
+                  &velocity, 0.155f),
+              "an endpoint overrun beyond four raw does not reflect");
+    }
+    for (int i = 4; i < 8; ++i) corners[i] = sentinel_q + 24;
+    {
+        float low_z = native_course_q_to_float(sentinel_q);
+        NativeCourseVec3 previous = {0.18f, 0.12f, low_z + 0.155f};
+        NativeCourseVec3 position = {0.20f, 0.12f, low_z + 0.155f};
+        NativeCourseVec3 velocity = {1.0f, 0.0f, 0.0f};
+        CHECK(!native_course_resolve_arcade_sphere_barriers_with_overlay(
+                  &asset, NULL, &previous, &position,
+                  &velocity, 0.155f),
+              "a three-raw-height physical seam stays below the riser threshold");
+    }
+    for (int i = 4; i < 8; ++i) corners[i] = -288;
+    cells[0].type_id = 0;
+    cells[0].triangle_mask = 0;
+    {
+        NativeCourseVec3 previous = {0.18f, 0.12f, -5.0f};
+        NativeCourseVec3 position = {0.20f, 0.12f, -5.0f};
+        NativeCourseVec3 velocity = {1.0f, 0.0f, 0.0f};
+        CHECK(!native_course_resolve_arcade_sphere_barriers_with_overlay(
+                  &asset, NULL, &previous, &position,
+                  &velocity, 0.155f),
+              "a truly absent low cell remains void rather than an invisible wall");
+    }
+}
+
 static void test_malformed_data(void)
 {
     NativeCourseAsset malformed;
@@ -1566,6 +1782,7 @@ int main(void)
     test_wall_broadphase_equivalence();
     test_course_barrier_collision();
     test_terrain_riser_collision();
+    test_raw_zero_terrain_side();
     test_malformed_data();
     if (failures != 0) {
         printf("native course tests failed: %u\n", failures);

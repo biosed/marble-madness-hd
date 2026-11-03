@@ -835,10 +835,54 @@ static bool cell_is_collision_terrain(const NativeCourseAsset *asset,
            (type->flags & NATIVE_COURSE_TYPE_WALL_COLUMN) == 0;
 }
 
+static bool cell_is_physical_zero_terrain(
+    const NativeCourseAsset *asset, const NativeCoursePatch *patch,
+    uint32_t cell_index, const NativeCourseCornerOverlay *overlay)
+{
+    const NativeCourseExtension *extension;
+    const NativeCoursePatchExtension *patch_extension;
+    size_t patch_index;
+
+    if (!cell_is_collision_terrain(asset, patch, cell_index) ||
+        (asset->required_features &
+         NATIVE_COURSE_FEATURE_ZERO_SENTINEL) == 0 ||
+        (patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS_I32) == 0 ||
+        find_patch(asset, patch->id, &patch_index) != patch) {
+        return false;
+    }
+    extension = asset->extension;
+    if (extension == NULL || extension->patch_extensions == NULL ||
+        patch_index >= extension->patch_extension_count) {
+        return false;
+    }
+    patch_extension = &extension->patch_extensions[patch_index];
+    if ((patch_extension->flags &
+         NATIVE_COURSE_PATCH_EXT_ZERO_SENTINEL) == 0) {
+        return false;
+    }
+    for (uint8_t corner = 0; corner < 4; ++corner) {
+        int32_t delta_q;
+        NativeCourseCornerOverlayResult overlay_result =
+            overlay_corner_delta(overlay, patch->id, cell_index,
+                                 corner, &delta_q);
+        if (overlay_result == NATIVE_COURSE_CORNER_UNRESOLVED ||
+            (overlay_result == NATIVE_COURSE_CORNER_UNBOUND &&
+             !patch_corner_delta_i32(asset, patch, cell_index,
+                                     corner, &delta_q)) ||
+            delta_q != patch_extension->zero_sentinel_delta_q) {
+            return false;
+        }
+    }
+    return native_course_effective_render_mask_with_overlay(
+               asset, patch, cell_index, overlay) == 0;
+}
+
 static bool terrain_riser_face_with_overlay_internal(
     const NativeCourseAsset *asset, const NativeCoursePatch *patch,
     uint32_t cell_index, uint16_t subindex,
-    const NativeCourseCornerOverlay *overlay, NativeCourseFace *face)
+    const NativeCourseCornerOverlay *overlay,
+    bool allow_physical_zero_neighbor,
+    bool *physical_zero_neighbor, NativeCourseFace *face)
 {
     static const int dc[4] = {0, 1, 0, -1};
     static const int dr[4] = {-1, 0, 1, 0};
@@ -864,7 +908,10 @@ static bool terrain_riser_face_with_overlay_internal(
     int triangle;
     int ncolumn;
     int nrow;
+    bool neighbor_visible;
+    bool neighbor_zero;
 
+    if (physical_zero_neighbor != NULL) *physical_zero_neighbor = false;
     if (asset == NULL || patch == NULL || face == NULL || subindex >= 8 ||
         !cell_is_collision_terrain(asset, patch, cell_index) ||
         !cell_corners_q_with_overlay(asset, patch, cell_index, overlay,
@@ -894,11 +941,18 @@ static bool terrain_riser_face_with_overlay_internal(
                                      neighbor_base, neighbor_top,
                                      &neighbor_cell, NULL) ||
         !cell_has_collision_cardinal_edge(asset, neighbor_cell,
-                                          opposite[side]) ||
-        !cell_has_visible_cardinal_edge(asset, patch, neighbor_index,
-                                        neighbor_cell, overlay,
-                                        opposite[side])) {
+                                          opposite[side])) {
         return false;
+    }
+    neighbor_visible = cell_has_visible_cardinal_edge(
+        asset, patch, neighbor_index, neighbor_cell, overlay,
+        opposite[side]);
+    neighbor_zero = !neighbor_visible && allow_physical_zero_neighbor &&
+        cell_is_physical_zero_terrain(
+            asset, patch, neighbor_index, overlay);
+    if (!neighbor_visible && !neighbor_zero) return false;
+    if (physical_zero_neighbor != NULL) {
+        *physical_zero_neighbor = neighbor_zero;
     }
 
     top_a = top[corner_a[side]];
@@ -942,7 +996,7 @@ bool native_course_terrain_riser_face_with_overlay(
     const NativeCoursePatch *patch = find_patch(asset, patch_id, NULL);
     return patch != NULL && terrain_riser_face_with_overlay_internal(
                                 asset, patch, cell_index, subindex, overlay,
-                                face);
+                                false, NULL, face);
 }
 
 bool native_course_terrain_riser_face(const NativeCourseAsset *asset,
@@ -1061,7 +1115,8 @@ bool native_course_face_from_ref_with_overlay(
     }
     if (ref.face_kind == NATIVE_COURSE_FACE_TERRAIN_RISER) {
         return terrain_riser_face_with_overlay_internal(
-            asset, patch, ref.cell_index, ref.subindex, overlay, face);
+            asset, patch, ref.cell_index, ref.subindex, overlay,
+            false, NULL, face);
     }
     return false;
 }
@@ -1781,8 +1836,11 @@ static bool resolve_sphere_face(const NativeCourseFace *face,
 }
 
 static bool resolve_arcade_terrain_riser_face(
-    const NativeCourseFace *face, NativeCourseVec3 *position,
-    NativeCourseVec3 *velocity, float radius)
+    const NativeCourseFace *face,
+    const NativeCourseVec3 *previous_position,
+    bool restore_previous_normal,
+    float high_edge_z,
+    NativeCourseVec3 *position, NativeCourseVec3 *velocity, float radius)
 {
     NativeCourseVec3 a;
     NativeCourseVec3 b;
@@ -1798,6 +1856,7 @@ static bool resolve_arcade_terrain_riser_face(
     float tangent;
     float tangent_min;
     float tangent_max;
+    float xy_extent;
     float inward_speed;
     if (face == NULL || position == NULL || velocity == NULL ||
         (face->flags & NATIVE_COURSE_FACE_COLLIDABLE) == 0) {
@@ -1811,10 +1870,11 @@ static bool resolve_arcade_terrain_riser_face(
         (fabsf(normal.x) < 0.9999f && fabsf(normal.y) < 0.9999f)) {
         return false;
     }
+    xy_extent = restore_previous_normal ? 4.0f / 32.0f : radius;
     side = (position->x - a.x) * normal.x +
            (position->y - a.y) * normal.y +
            (position->z - a.z) * normal.z;
-    if (side < 0.0f || !(side < radius)) return false;
+    if (side < 0.0f || !(side < xy_extent)) return false;
 
     min_x = fminf(a.x, fminf(b.x, c.x));
     max_x = fmaxf(a.x, fmaxf(b.x, c.x));
@@ -1835,13 +1895,30 @@ static bool resolve_arcade_terrain_riser_face(
         tangent_min = min_x;
         tangent_max = max_x;
     }
-    if (tangent <= tangent_min - radius ||
-        tangent >= tangent_max + radius) {
+    if (tangent <= tangent_min - xy_extent ||
+        tangent >= tangent_max + xy_extent) {
         return false;
     }
 
-    *position = course_vec3_add_scaled(*position, normal, radius - side);
     inward_speed = course_vec3_dot(*velocity, normal);
+    if (restore_previous_normal) {
+        const float minimum_edge_clearance = 4.0f / 32.0f;
+        if (previous_position == NULL || inward_speed >= 0.0f ||
+            high_edge_z - (position->z - radius) <
+                minimum_edge_clearance) {
+            return false;
+        }
+        if (fabsf(normal.x) > 0.9999f) {
+            position->x = previous_position->x;
+        } else {
+            position->y = previous_position->y;
+        }
+        *velocity = course_vec3_add_scaled(
+            *velocity, normal, -2.0f * inward_speed);
+        return true;
+    }
+
+    *position = course_vec3_add_scaled(*position, normal, radius - side);
     if (inward_speed < 0.0f) {
         *velocity = course_vec3_add_scaled(
             *velocity, normal, -2.0f * inward_speed);
@@ -1849,8 +1926,47 @@ static bool resolve_arcade_terrain_riser_face(
     return true;
 }
 
+static bool terrain_riser_high_edge_z(
+    const NativeCourseAsset *asset, const NativeCoursePatch *patch,
+    uint32_t cell_index, int side,
+    const NativeCourseCornerOverlay *overlay,
+    const NativeCourseVec3 *position, float *edge_z)
+{
+    static const int corner_a[4] = {0, 1, 3, 2};
+    static const int corner_b[4] = {1, 3, 2, 0};
+    NativeCoursePointQ base[4];
+    NativeCoursePointQ top[4];
+    float tangent;
+    float tangent_a;
+    float tangent_b;
+    float fraction;
+
+    if (position == NULL || edge_z == NULL || side < 0 || side > 3 ||
+        !cell_corners_q_with_overlay(asset, patch, cell_index, overlay,
+                                     base, top, NULL, NULL)) {
+        return false;
+    }
+    if (side == 1 || side == 3) {
+        tangent = position->y;
+        tangent_a = native_course_q_to_float(top[corner_a[side]].y);
+        tangent_b = native_course_q_to_float(top[corner_b[side]].y);
+    } else {
+        tangent = position->x;
+        tangent_a = native_course_q_to_float(top[corner_a[side]].x);
+        tangent_b = native_course_q_to_float(top[corner_b[side]].x);
+    }
+    if (fabsf(tangent_b - tangent_a) <= 0.000001f) return false;
+    fraction = (tangent - tangent_a) / (tangent_b - tangent_a);
+    fraction = fminf(fmaxf(fraction, 0.0f), 1.0f);
+    *edge_z = native_course_q_to_float(top[corner_a[side]].z) +
+        (native_course_q_to_float(top[corner_b[side]].z) -
+         native_course_q_to_float(top[corner_a[side]].z)) * fraction;
+    return isfinite(*edge_z);
+}
+
 static bool resolve_grid_barrier_kind(const NativeCourseAsset *asset,
                                       const NativeCourseCornerOverlay *overlay,
+                                      const NativeCourseVec3 *previous_position,
                                       NativeCourseVec3 *position,
                                       NativeCourseVec3 *velocity,
                                       float radius,
@@ -1915,6 +2031,8 @@ static bool resolve_grid_barrier_kind(const NativeCourseAsset *asset,
                 for (uint16_t subindex = 0; subindex < face_count;
                      ++subindex) {
                     NativeCourseFace face;
+                    bool physical_zero_neighbor = false;
+                    float high_edge_z = 0.0f;
                     bool exists;
                     if (face_kind == NATIVE_COURSE_FACE_UNDERSIDE) {
                         exists = underside_face_with_overlay(
@@ -1927,14 +2045,23 @@ static bool resolve_grid_barrier_kind(const NativeCourseAsset *asset,
                     } else {
                         exists = terrain_riser_face_with_overlay_internal(
                             asset, patch, cell_index, subindex, overlay,
-                            &face);
+                            restitution > 0.0f,
+                            &physical_zero_neighbor, &face);
                     }
                     if (exists) {
                         bool hit;
                         if (face_kind == NATIVE_COURSE_FACE_TERRAIN_RISER &&
                             restitution > 0.0f) {
-                            hit = resolve_arcade_terrain_riser_face(
-                                &face, position, velocity, radius);
+                            bool edge_known = !physical_zero_neighbor ||
+                                terrain_riser_high_edge_z(
+                                    asset, patch, cell_index,
+                                    subindex / 2, overlay,
+                                    position, &high_edge_z);
+                            hit = edge_known &&
+                                resolve_arcade_terrain_riser_face(
+                                    &face, previous_position,
+                                    physical_zero_neighbor, high_edge_z,
+                                    position, velocity, radius);
                         } else {
                             hit = resolve_sphere_face(
                                 &face, position, velocity, radius,
@@ -1973,17 +2100,19 @@ static bool resolve_sphere_barriers_response(
      * candidate bounds from the position produced by the preceding pass.
      */
     for (int pass = 0; pass < 3; ++pass) {
-        if (resolve_grid_barrier_kind(asset, overlay, position, velocity, radius,
+        if (resolve_grid_barrier_kind(asset, overlay, previous_position,
+                                      position, velocity, radius,
                                       NATIVE_COURSE_FACE_UNDERSIDE, 0.0f)) {
             collided = true;
         }
-        if (resolve_grid_barrier_kind(asset, overlay, position, velocity, radius,
+        if (resolve_grid_barrier_kind(asset, overlay, previous_position,
+                                      position, velocity, radius,
                                       NATIVE_COURSE_FACE_WALL_COLUMN,
                                       arcade_response ? 1.0f : 0.0f)) {
             collided = true;
         }
-        if (resolve_grid_barrier_kind(asset, overlay, position, velocity,
-                                      radius,
+        if (resolve_grid_barrier_kind(asset, overlay, previous_position,
+                                      position, velocity, radius,
                                       NATIVE_COURSE_FACE_TERRAIN_RISER,
                                       arcade_response ? 1.0f : 0.0f)) {
             collided = true;

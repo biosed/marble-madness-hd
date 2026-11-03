@@ -247,6 +247,10 @@ static void reset_arcade_planar_body(NativeGame *game)
         0,
         0,
     };
+    game->arcade_body_start_x_q19 =
+        game->arcade_planar_body.position_x;
+    game->arcade_body_start_y_q19 =
+        game->arcade_planar_body.position_y;
     game->arcade_body_time = 0;
     game->arcade_trackball_x = 0;
     game->arcade_trackball_y = 0;
@@ -280,6 +284,10 @@ static void update_arcade_planar_body(NativeGame *game, float dt,
         float target_x;
         float target_y;
         float target_z;
+        game->arcade_body_start_x_q19 =
+            game->arcade_planar_body.position_x;
+        game->arcade_body_start_y_q19 =
+            game->arcade_planar_body.position_y;
         trackball_x += (int32_t)lroundf(
             fmaxf(-1.0f, fminf(1.0f, input_x)) *
             arcade_normalized_input_counts);
@@ -2476,8 +2484,14 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             game->marble_position.z,
         };
         NativeCourseVec3 previous_position = {
-            game->previous_marble_position.x,
-            game->previous_marble_position.y,
+            game->level->arcade_physics_enabled
+                ? arcade_position_to_world(
+                      game->arcade_body_start_x_q19)
+                : game->previous_marble_position.x,
+            game->level->arcade_physics_enabled
+                ? arcade_position_to_world(
+                      game->arcade_body_start_y_q19)
+                : game->previous_marble_position.y,
             game->previous_marble_position.z,
         };
         NativeCourseVec3 velocity = {
@@ -2905,6 +2919,10 @@ uint64_t native_game_state_hash(const NativeGame *game)
                       sizeof(game->level->arcade_finish_body_steps));
     hash = hash_bytes(hash, &game->arcade_planar_body,
                       sizeof(game->arcade_planar_body));
+    hash = hash_bytes(hash, &game->arcade_body_start_x_q19,
+                      sizeof(game->arcade_body_start_x_q19));
+    hash = hash_bytes(hash, &game->arcade_body_start_y_q19,
+                      sizeof(game->arcade_body_start_y_q19));
     hash = hash_bytes(hash, &game->arcade_vertical_body,
                       sizeof(game->arcade_vertical_body));
     hash = hash_bytes(hash, &game->arcade_body_time,

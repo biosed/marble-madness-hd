@@ -365,6 +365,73 @@ static void verify_practice_terrain_risers(void)
         }
     }
     assert(riser_count == 74);
+
+    {
+        NativeCourseVec3 previous = {
+            36.49001693725586f * 0.25f,
+            49.42508888244629f * 0.25f,
+            -155.5f / 32.0f + practice_level->marble_radius,
+        };
+        NativeCourseVec3 position = {
+            36.65378570556641f * 0.25f,
+            49.23658180236816f * 0.25f,
+            -160.5f / 32.0f + practice_level->marble_radius,
+        };
+        NativeCourseVec3 velocity = {1.0f, -0.25f, -0.5f};
+        assert(native_course_resolve_arcade_sphere_barriers_with_overlay(
+            practice, NULL, &previous, &position, &velocity,
+            practice_level->marble_radius));
+        assert(position.x == previous.x && velocity.x < -0.99f);
+        assert(position.y == 49.23658180236816f * 0.25f &&
+               velocity.y < -0.24f);
+        assert(position.z ==
+                   -160.5f / 32.0f + practice_level->marble_radius &&
+               velocity.z == -0.5f);
+    }
+    {
+        NativeCourseVec3 previous = {
+            63.54113578796387f * 0.25f,
+            59.58687782287598f * 0.25f,
+            -69.5f / 32.0f + practice_level->marble_radius,
+        };
+        NativeCourseVec3 position = {
+            63.20051383972168f * 0.25f,
+            59.78071212768555f * 0.25f,
+            -69.5f / 32.0f + practice_level->marble_radius,
+        };
+        NativeCourseVec3 velocity = {-1.0f, 0.25f, -0.25f};
+        assert(native_course_resolve_arcade_sphere_barriers_with_overlay(
+            practice, NULL, &previous, &position, &velocity,
+            practice_level->marble_radius));
+        assert(position.x == previous.x && velocity.x > 0.99f);
+        assert(position.y == 59.78071212768555f * 0.25f &&
+               velocity.y > 0.24f);
+        assert(position.z ==
+                   -69.5f / 32.0f + practice_level->marble_radius &&
+               velocity.z == -0.25f);
+    }
+    {
+        NativeCourseVec3 previous = {
+            65.58486747741699f * 0.25f,
+            58.230037689208984f * 0.25f,
+            -40.875f / 32.0f + practice_level->marble_radius,
+        };
+        NativeCourseVec3 position = {
+            65.92548942565918f * 0.25f,
+            58.423871994018555f * 0.25f,
+            -40.875f / 32.0f + practice_level->marble_radius,
+        };
+        NativeCourseVec3 velocity = {1.0f, 0.25f, -0.25f};
+        assert(native_course_resolve_arcade_sphere_barriers_with_overlay(
+            practice, NULL, &previous, &position, &velocity,
+            practice_level->marble_radius));
+        assert(position.x == previous.x && velocity.x < -0.99f);
+        assert(position.y == 58.423871994018555f * 0.25f &&
+               velocity.y > 0.24f);
+        assert(position.z ==
+                   -40.875f / 32.0f + practice_level->marble_radius &&
+               velocity.z == -0.25f);
+    }
 }
 
 static void verify_level(size_t index, const char *slug)

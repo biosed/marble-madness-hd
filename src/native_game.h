@@ -267,6 +267,8 @@ typedef struct NativeGame {
     Vec3 marble_velocity;
     Vec3 marble_angular_velocity;
     ArcadePlanarBody arcade_planar_body;
+    int32_t arcade_body_start_x_q19;
+    int32_t arcade_body_start_y_q19;
     ArcadeVerticalBody arcade_vertical_body;
     float arcade_body_time;
     int32_t arcade_trackball_x;

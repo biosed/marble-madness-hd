@@ -310,6 +310,130 @@ static const NativeLevel course_test_level = {
     .course = &course_level_asset,
 };
 
+static const int32_t raw_zero_game_corners[] = {
+    -131072, -131072, -131072, -131072,
+    -288, -288, -288, -288,
+};
+
+static const uint8_t raw_zero_game_render_masks[] = {0, 3};
+
+static const NativeCourseCell raw_zero_game_cells[] = {
+    {.region_id = 1, .type_id = 1, .triangle_mask = 3},
+    {.region_id = 1, .type_id = 1, .triangle_mask = 3},
+};
+
+static const NativeCoursePatch raw_zero_game_patch = {
+    .id = 89, .columns = 2, .rows = 1, .cell_size_q = 64,
+    .flags = NATIVE_COURSE_PATCH_CELL_CORNERS_I32,
+    .corner_height_count = 8, .cell_count = 2,
+};
+
+static const NativeCoursePatchExtension raw_zero_game_patch_extension = {
+    .zero_sentinel_delta_q = -131072,
+    .flags = NATIVE_COURSE_PATCH_EXT_ZERO_SENTINEL,
+};
+
+static const NativeCourseExtension raw_zero_game_extension = {
+    .byte_size = sizeof(NativeCourseExtension),
+    .cell_corner_deltas_q32 = raw_zero_game_corners,
+    .cell_corner_delta_q32_count = 8,
+    .render_triangle_masks = raw_zero_game_render_masks,
+    .render_triangle_mask_count = 2,
+    .patch_extensions = &raw_zero_game_patch_extension,
+    .patch_extension_count = 1,
+};
+
+static const NativeCourseAsset raw_zero_game_asset = {
+    .magic = NATIVE_COURSE_MAGIC,
+    .version_major = NATIVE_COURSE_VERSION_MAJOR,
+    .version_minor = NATIVE_COURSE_VERSION_MINOR,
+    .q_shift = NATIVE_COURSE_Q_SHIFT,
+    .region_count = 1,
+    .required_features = NATIVE_COURSE_FEATURE_CELL_CORNERS_I32 |
+                         NATIVE_COURSE_FEATURE_RENDER_MASKS |
+                         NATIVE_COURSE_FEATURE_ZERO_SENTINEL |
+                         NATIVE_COURSE_FEATURE_TERRAIN_RISERS,
+    .course_id = NATIVE_COURSE_ID_PRACTICE,
+    .name = "RAW-ZERO BODY TEST",
+    .name_length = 18,
+    .bounds_min_x_q = 0, .bounds_min_y_q = 0,
+    .bounds_min_z_q = -131072,
+    .bounds_max_x_q = 128, .bounds_max_y_q = 64,
+    .bounds_max_z_q = -288,
+    .types = course_level_types, .type_count = 2,
+    .patches = &raw_zero_game_patch, .patch_count = 1,
+    .cells = raw_zero_game_cells, .cell_count = 2,
+    .extension = &raw_zero_game_extension,
+};
+
+static const NativeLevel raw_zero_game_level = {
+    .name = "RAW-ZERO BODY TEST",
+    .spawn = {0.10f, 0.12f, -5.0f + 0.155f},
+    .goal = {0.45f, 0.12f, -1.125f + 0.155f},
+    .goal_radius = 0.02f,
+    .time_limit = 60.0f,
+    .course = &raw_zero_game_asset,
+    .marble_radius = 0.155f,
+    .arcade_physics_enabled = true,
+};
+
+static void test_arcade_raw_zero_body_restore(void)
+{
+    const double xy_units =
+        4.0 * (double)(UINT32_C(1) << ARCADE_PHYSICS_XY_SHIFT);
+    const double z_units =
+        32.0 * (double)(UINT32_C(1) << ARCADE_PHYSICS_Z_SHIFT);
+    NativeGame game;
+    NativeGame changed;
+    float first_substep_x;
+    uint64_t state_hash;
+
+    puts("30 Hz arcade raw-zero terrain-side restoration");
+    native_game_init(&game, &raw_zero_game_level);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    game.grounded = false;
+    game.fall_time = 0.1f;
+    game.marble_position = raw_zero_game_level.spawn;
+    game.previous_marble_position = game.marble_position;
+    game.marble_velocity = (Vec3){0, 0, 0};
+    game.arcade_planar_body.position_x =
+        (int32_t)llround(0.10 * xy_units);
+    game.arcade_planar_body.position_y =
+        (int32_t)llround(0.12 * xy_units);
+    game.arcade_planar_body.velocity_x =
+        (int32_t)llround(0.06 * xy_units);
+    game.arcade_planar_body.velocity_y = 0;
+    game.arcade_vertical_body.position_z = (int32_t)llround(
+        (double)game.marble_position.z * z_units);
+    game.arcade_vertical_body.velocity_z = 0;
+    game.arcade_vertical_airborne = true;
+    game.arcade_body_time = 0;
+
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0});
+    first_substep_x = game.marble_position.x;
+    CHECK(first_substep_x > 0.10f && first_substep_x < 0.125f,
+          "the first 120 Hz interpolation substep stays outside the side");
+
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0});
+    CHECK(fabsf(game.marble_position.x - 0.10f) < 0.000001f &&
+              game.marble_position.x < first_substep_x &&
+              game.marble_velocity.x < 0.0f &&
+              game.arcade_planar_body.velocity_x < 0,
+          "a substep-two hit restores the 30 Hz body start and reflects");
+    CHECK(game.arcade_body_start_x_q19 ==
+              (int32_t)llround(0.10 * xy_units),
+          "barrier synchronization preserves the source body-start coordinate");
+
+    state_hash = native_game_state_hash(&game);
+    changed = game;
+    ++changed.arcade_body_start_x_q19;
+    CHECK(native_game_state_hash(&changed) != state_hash,
+          "deterministic state includes the pending body-start coordinate");
+}
+
 /* Generic opt-in dynamic course fixture; no production level uses it. */
 static const NativeCourseType overlay_course_types[] = {
     {.id = 0, .flags = 0},
@@ -3259,6 +3383,7 @@ int main(void)
 {
     test_arcade_screen_controls();
     test_arcade_planar_adapter();
+    test_arcade_raw_zero_body_restore();
     test_finish_rollthrough();
     test_landing_threshold();
     test_arcade_vertical_adapter();
