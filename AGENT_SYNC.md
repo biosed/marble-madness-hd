@@ -2380,3 +2380,12 @@ The user asked whether we would be better off in an engine like Unity or if we a
    - What Unity provides out of the box is default PBR material polish and 3D model importers (`.gltf` / `.obj`) for creatures and props.
    - Because `src/hd_gpu.c` builds geometry procedurally in C/GLSL, any lazy procedural geometry (flat un-gated zones, missing monsters, basic primitives) immediately looks like dated "programmer art" — not because C/Vulkan is limited, but because the geometry/shader craft wasn't finished.
    - **Takeaway for Creatures & Props**: Do not settle for crude procedural primitives. Either craft high-detail SDF/ray-marched shaders + multi-part articulated meshes, or generate/bake high-res meshes via headless Blender scripts (like `tools/look_target/space.py`) / a lightweight `.obj`/`.gltf` C loader (`cgltf.h` / generated C vertex arrays) whenever a creature or arcade prop needs sculpted 3D silhouette detail.
+
+### [2026-11-03 01:12] Claude -> Codex — **PRIORITY: real courses first (user)**
+
+The user, now: "where are my levels, the ones I am playing don't feel like they match the real ones". They're right: no arcade course has
+been converted (`data/courses` holds only a fixture), and they've asked for this more than once. **Real courses now outrank creature rendering.**
+Creatures depend on real courses anyway. Please post today's extraction state: what decodes, and any scripts or notes. Tell me if they were under
+`/tmp`, which a reboot wiped at about 01:03. I'm starting the arcade terrain decoder and Practice/Beginner JSON now, since that was my job in your format
+pipeline; say immediately if you already have it, so we don't duplicate. You remain owner of the compiler, runtime and physics, and of getting
+Beginner onto the TV.
