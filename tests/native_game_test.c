@@ -419,8 +419,58 @@ static bool rolled_route_stuns(const NativeLevel *level, size_t surface_index,
             return true;
         }
         if (game.falls > 0 || game.current_surface > surface_index + 1) break;
+        /* Rolling off the side is a real fall, and a stun is correct there. */
+        {
+            const Vec3 p = game.marble_position;
+            const CourseSurface *c = &level->surfaces[surface_index];
+            const CourseSurface *d = &level->surfaces[surface_index + 1];
+            const bool on_c = p.x >= c->x0 && p.x <= c->x1 && p.y >= c->y0 && p.y <= c->y1;
+            const bool on_d = p.x >= d->x0 && p.x <= d->x1 && p.y >= d->y0 && p.y <= d->y1;
+            if (!on_c && !on_d) break;
+        }
     }
     return false;
+}
+
+/* Rolling off a ramp's side, the marble tips over the edge instead of sinking through it. */
+static void test_marble_rolls_off_edges(void)
+{
+    const NativeLevel *level = native_level_by_index(0);
+    const CourseSurface *ramp = &level->surfaces[3];
+    NativeGame game;
+    float height = 0;
+    float slope_scale = sqrtf(1.0f + ramp->slope_y * ramp->slope_y);
+    float deepest = 0;
+    float x_at_top_drop = 0;
+    unsigned surface = 0;
+    unsigned step;
+
+    puts("marble rolls off edges");
+    prepare_playing(&game);
+    native_game_init(&game, level);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    native_level_height(level, ramp->x1 - 0.9f, (ramp->y0 + ramp->y1) * 0.5f, &height, &surface);
+    game.marble_position = (Vec3){ramp->x1 - 0.9f, (ramp->y0 + ramp->y1) * 0.5f,
+                                  height + game.marble_radius * slope_scale};
+    game.previous_marble_position = game.marble_position;
+    game.marble_velocity = (Vec3){0.6f, 1.5f, 0};
+    game.current_surface = surface;
+    game.grounded = true;
+    for (step = 0; step < 180 && game.falls == 0; ++step) {
+        float edge_z, dx, dz, gap;
+        native_game_update_controls(&game, 1.0f / 120.0f, (NativeControls){0.2f, 0, 0});
+        if (game.marble_position.x <= ramp->x1 || game.marble_position.y >= ramp->y1) continue;
+        edge_z = ramp->z + ramp->slope_y * (game.marble_position.y - ramp->y0);
+        dx = game.marble_position.x - ramp->x1;
+        dz = game.marble_position.z - edge_z;
+        gap = game.marble_radius - sqrtf(dx * dx + dz * dz);
+        if (gap > deepest) deepest = gap;
+        if (x_at_top_drop == 0 && dz < 0) x_at_top_drop = dx;
+    }
+    CHECK(deepest < 0.02f, "the marble never sinks into the edge (%.3f)", deepest);
+    CHECK(x_at_top_drop > game.marble_radius * 0.9f,
+          "it is clear of the edge before dropping below it (%.2f)", x_at_top_drop);
 }
 
 static void test_ramp_flight_is_not_a_fall(void)
@@ -1804,6 +1854,7 @@ int main(void)
 {
     test_landing_threshold();
     test_shatter_lifecycle();
+    test_marble_rolls_off_edges();
     test_ramp_flight_is_not_a_fall();
     test_dizzy_control_and_decay();
     test_steelie_state_and_chase();

@@ -1599,6 +1599,37 @@ static bool wave_launch_ready(const NativeGame *game,
            cross <= cross1 - spec->blend_width;
 }
 
+/*
+ * Support comes from the marble's centre, as in the arcade. The arcade then hides
+ * the drop by drawing the marble behind the scenery; in 3D the marble would sink
+ * through the corner, so once unsupported it rolls off the edge as a sphere.
+ */
+static void resolve_edge_contacts(NativeGame *game)
+{
+    const float radius = game->marble_radius;
+    size_t i;
+    for (i = 0; i < game->level->surface_count; ++i) {
+        const CourseSurface *surface = &game->level->surfaces[i];
+        const Vec3 p = game->marble_position;
+        const float x = fminf(fmaxf(p.x, surface->x0), surface->x1);
+        const float y = fminf(fmaxf(p.y, surface->y0), surface->y1);
+        Vec3 away;
+        float distance, speed;
+        /* Only outside the surface: inside it, ordinary support and landing apply. */
+        if (x == p.x && y == p.y) continue;
+        away = vec3_sub(p, (Vec3){x, y, surface_height(surface, x, y)});
+        distance = vec3_length(away);
+        if (distance >= radius || distance < 0.0001f) continue;
+        away = vec3_scale(away, 1.0f / distance);
+        game->marble_position = vec3_add(p, vec3_scale(away, radius - distance));
+        speed = vec3_dot(game->marble_velocity, away);
+        if (speed < 0) {
+            game->marble_velocity = vec3_sub(game->marble_velocity,
+                                             vec3_scale(away, speed));
+        }
+    }
+}
+
 static void update_playing(NativeGame *game, float dt, float input_x,
                            float input_y)
 {
@@ -1804,6 +1835,7 @@ static void update_playing(NativeGame *game, float dt, float input_x,
     if (!landed && !supported) {
         NativeSurfaceSample below;
         game->grounded = false;
+        resolve_edge_contacts(game);
         if (game->fall_time == 0) {
             game->air_peak_z = game->marble_position.z;
             game->air_start_z = game->marble_position.z;
