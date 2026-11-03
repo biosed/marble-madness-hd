@@ -67,17 +67,22 @@ contracts, dispatcher body-order decode and occupancy audit.
 8. Run Steelie slots B0 then B1 with the same post-tick floor and slot snapshot.
    `native_arcade_steelie_think` runs first; only a true result enters the shared
    marble body.
-9. Run `native_arcade_slinkies_body` once, after every player and Steelie body,
-   on the post-tick floor. It may kick or swallow a player, so presentation is
-   not final before this call.
+9. Run physical Slinky slots S0 through S3, after every player and Steelie body,
+   on the post-tick floor. `native_arcade_slinky_body_slot` is the checked
+   event-time seam; if a slot emits `MARBLE_RESPAWN`, its placement must be
+   consumed synchronously from the then-current occupancy before advancing the
+   next slot. The four slot batches remain one logical Slinky-body journal
+   batch. `native_arcade_slinkies_body` is the byte-equivalent convenience
+   wrapper only for callers which do not need that seam.
 10. At the later script-slot stage, call
     `native_arcade_dispatch_slots_publish_pending`. This replaces retained
     fields with record constants for the next body; it cannot retroactively
     change the immutable snapshot seen by this body's movers.
 11. Refresh stream projections from final player values for the next 30 Hz
-    transaction. Validate the complete working state and preflight every route.
-    Atomically publish gameplay and render snapshots, then release the reserved,
-    cannot-fail event batches in chronological order.
+    transaction. Validate the complete working state, including
+    `native_arcade_swallow_coherence_valid`, and preflight every route. Atomically
+    publish gameplay and render snapshots, then release the reserved, cannot-fail
+    event batches in chronological order.
 
 Full-stage setup is the corresponding special case: dynamic setup drains its
 setup patch first, then the synthetic actor edge uses a snapshot of that
@@ -93,7 +98,9 @@ controller/camera/HUD/respawn path has been approved.
 For a normal player or Steelie mover, the reviewed inner order is:
 
 1. Players only: if raw state is 0, 1, 5 or 7 and support is 0, atomically save
-   live layer, signed cells and grounded Q16 Z before physics.
+   live layer, signed cells and grounded Q16 Z before physics. State 7 then
+   takes a frozen swallowed branch and skips integration, dispatcher, contacts,
+   region, support and lifecycle tails; that branch is not yet implemented.
 2. Save body-start X/Y/Z. Apply the pre-integration floor-gap kill, then
    integrate X/Y/Z.
 3. Resolve diagonal confinement and terrain walls.
@@ -224,10 +231,11 @@ either full-setup row or resets the timeline.
    The dormant all-or-nothing router is specified in
    `NATIVE_ARCADE_EVENT_ROUTER.md`; production reservation sinks are still
    missing, and the current 32-entry presentation sink is not one.
-4. The landed actor/player presentation owner must receive one coherent
-   post-Slinky candidate and be reset or published in the same atomic commit as
-   gameplay. Swallowed-player/Slinky-target coherence remains HOLD at that
-   capture boundary.
+4. The stable swallowed-player/Slinky relation and checked per-slot event-time
+   seam are now explicit dormant actor APIs. Live capture remains HOLD on the
+   state-7 save/frozen player branch, synchronous mode-4 placement, exact
+   contact-interruption behavior and one enclosing gameplay/presentation
+   transaction. Presentation must not duplicate the Slinky target.
 5. Practice bar sound, finish/Wand ownership and total-failure consequence must
    remain separate decisions.
 

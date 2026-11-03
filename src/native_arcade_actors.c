@@ -608,6 +608,80 @@ static bool players_usable(const NativeArcadeBody *players, size_t player_count)
     return true;
 }
 
+static bool actor_events_usable(const NativeArcadeActorEvents *events)
+{
+    return events == NULL ||
+           (!events->overflowed &&
+            events->count <= NATIVE_ARCADE_ACTOR_EVENT_CAPACITY);
+}
+
+bool native_arcade_swallow_coherence_valid(
+    const NativeArcadeActors *actors,
+    const NativeArcadeBody *players,
+    size_t player_count)
+{
+    bool owned[NATIVE_ARCADE_PLAYER_SLOTS] = {false, false};
+    size_t slot;
+    size_t player;
+
+    if (!actors_usable(actors) || !players_usable(players, player_count)) {
+        return false;
+    }
+    for (player = 0; player < player_count; ++player) {
+        if (players[player].state != NATIVE_ARCADE_MARBLE_SWALLOWED) {
+            continue;
+        }
+        if (actors->race != NATIVE_ARCADE_RACE_BEGINNER ||
+            players[player].active != NATIVE_ARCADE_BODY_LIVE) {
+            return false;
+        }
+    }
+    for (slot = 0; slot < NATIVE_ARCADE_SLINKY_SLOTS; ++slot) {
+        const NativeArcadeSlinky *slinky = &actors->slinkies[slot];
+        bool swallow_state;
+        bool swallow_animation;
+
+        if (slinky->active == 0) {
+            continue;
+        }
+        swallow_state = slinky->state == NATIVE_ARCADE_SLINKY_SWALLOW;
+        swallow_animation =
+            slinky->anim == NATIVE_ARCADE_SLINKY_ANIM_SWALLOW;
+        if (swallow_state != swallow_animation) {
+            return false;
+        }
+        if (swallow_state) {
+            size_t target;
+
+            if (slinky->target < 0 ||
+                (size_t)slinky->target >= player_count ||
+                slinky->anim_direction != 1 || slinky->anim_rate != 1) {
+                return false;
+            }
+            target = (size_t)slinky->target;
+            if (owned[target] ||
+                players[target].active != NATIVE_ARCADE_BODY_LIVE ||
+                players[target].state != NATIVE_ARCADE_MARBLE_SWALLOWED) {
+                return false;
+            }
+            owned[target] = true;
+        } else if (slinky->state == NATIVE_ARCADE_SLINKY_LUNGE &&
+                   slinky->target >= 0 &&
+                   (size_t)slinky->target < player_count &&
+                   players[slinky->target].state ==
+                       NATIVE_ARCADE_MARBLE_SWALLOWED) {
+            return false;
+        }
+    }
+    for (player = 0; player < player_count; ++player) {
+        if ((players[player].state == NATIVE_ARCADE_MARBLE_SWALLOWED) !=
+            owned[player]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool native_arcade_actors_tables_valid(void)
 {
     size_t r;
@@ -1211,19 +1285,85 @@ NativeArcadeSlinkyBox native_arcade_slinky_box(const NativeArcadeSlinky *slinky)
     return slinky_anims[slinky->anim].frames[slinky->anim_cursor];
 }
 
+bool native_arcade_slinky_body_slot(NativeArcadeActors *actors,
+                                    size_t slot,
+                                    NativeArcadeBody *players,
+                                    size_t player_count,
+                                    NativeArcadeActorEvents *events)
+{
+    NativeArcadeActors actor_work;
+    NativeArcadeBody player_work[NATIVE_ARCADE_PLAYER_SLOTS];
+    NativeArcadeActorEvents event_work;
+    size_t player;
+
+    if (!actors_usable(actors) || !players_usable(players, player_count) ||
+        !actor_events_usable(events) ||
+        slot >= NATIVE_ARCADE_SLINKY_SLOTS) {
+        return false;
+    }
+    actor_work = *actors;
+    for (player = 0; player < player_count; ++player) {
+        player_work[player] = players[player];
+    }
+    if (events != NULL) {
+        event_work = *events;
+    } else {
+        memset(&event_work, 0, sizeof(event_work));
+    }
+
+    slinky_body(&actor_work, &actor_work.slinkies[slot], player_work,
+                player_count, &event_work);
+    if (event_work.overflowed || !actors_usable(&actor_work) ||
+        !players_usable(player_work, player_count)) {
+        return false;
+    }
+
+    *actors = actor_work;
+    for (player = 0; player < player_count; ++player) {
+        players[player] = player_work[player];
+    }
+    if (events != NULL) {
+        *events = event_work;
+    }
+    return true;
+}
+
 bool native_arcade_slinkies_body(NativeArcadeActors *actors,
                                  NativeArcadeBody *players,
                                  size_t player_count,
                                  NativeArcadeActorEvents *events)
 {
+    NativeArcadeActors actor_work;
+    NativeArcadeBody player_work[NATIVE_ARCADE_PLAYER_SLOTS];
+    NativeArcadeActorEvents event_work;
+    NativeArcadeActorEvents *event_output = NULL;
     size_t slot;
+    size_t player;
 
-    if (!actors_usable(actors) || !players_usable(players, player_count)) {
+    if (!actors_usable(actors) || !players_usable(players, player_count) ||
+        !actor_events_usable(events)) {
         return false;
     }
+    actor_work = *actors;
+    for (player = 0; player < player_count; ++player) {
+        player_work[player] = players[player];
+    }
+    if (events != NULL) {
+        event_work = *events;
+        event_output = &event_work;
+    }
     for (slot = 0; slot < NATIVE_ARCADE_SLINKY_SLOTS; ++slot) {
-        slinky_body(actors, &actors->slinkies[slot], players, player_count,
-                    events);
+        if (!native_arcade_slinky_body_slot(
+                &actor_work, slot, player_work, player_count, event_output)) {
+            return false;
+        }
+    }
+    *actors = actor_work;
+    for (player = 0; player < player_count; ++player) {
+        players[player] = player_work[player];
+    }
+    if (events != NULL) {
+        *events = event_work;
     }
     return true;
 }

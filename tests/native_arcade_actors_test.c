@@ -3766,6 +3766,344 @@ static int anim_frame_count(NativeArcadeSlinkyAnim anim)
     }
 }
 
+static void configure_swallow_owner(NativeArcadeActors *actors,
+                                    size_t slot,
+                                    int target)
+{
+    NativeArcadeSlinky *slinky = &actors->slinkies[slot];
+
+    slinky->active = 1;
+    slinky->state = NATIVE_ARCADE_SLINKY_SWALLOW;
+    slinky->target = (int16_t)target;
+    slinky->anim = NATIVE_ARCADE_SLINKY_ANIM_SWALLOW;
+    slinky->anim_cursor = 0;
+    slinky->anim_tick = 0;
+    slinky->anim_rate = 1;
+    slinky->anim_direction = 1;
+}
+
+static void test_swallow_stable_coherence(void)
+{
+    NativeArcadeActors actors;
+    NativeArcadeBody players[2];
+    size_t slot;
+
+    players[0] = marble_at(CELL(10), CELL(11), 3);
+    players[1] = marble_at(CELL(20), CELL(21), 7);
+    players[1].index = 1;
+
+    CHECK(native_arcade_actors_init(&actors, NATIVE_ARCADE_RACE_PRACTICE,
+                                    flat_ground, NULL),
+          "swallow coherence: Practice init");
+    CHECK(native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: ordinary Practice players");
+    players[0].state = NATIVE_ARCADE_MARBLE_SWALLOWED;
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: Practice rejects state 7");
+    players[0].state = NATIVE_ARCADE_MARBLE_NORMAL;
+
+    for (slot = 0; slot < NATIVE_ARCADE_SLINKY_SLOTS; ++slot) {
+        CHECK(native_arcade_actors_init(&actors,
+                                        NATIVE_ARCADE_RACE_BEGINNER,
+                                        flat_ground, NULL),
+              "swallow coherence: Beginner slot %zu init", slot);
+        players[0].state = NATIVE_ARCADE_MARBLE_SWALLOWED;
+        configure_swallow_owner(&actors, slot, 0);
+        CHECK(native_arcade_swallow_coherence_valid(&actors, players, 1),
+              "swallow coherence: slot %zu owns P0", slot);
+    }
+
+    CHECK(native_arcade_actors_init(&actors, NATIVE_ARCADE_RACE_BEGINNER,
+                                    flat_ground, NULL),
+          "swallow coherence: P1 init");
+    players[0].state = NATIVE_ARCADE_MARBLE_NORMAL;
+    players[1].state = NATIVE_ARCADE_MARBLE_SWALLOWED;
+    configure_swallow_owner(&actors, 3, 1);
+    CHECK(native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: P1 has an owner");
+    players[1].x = INT32_MIN;
+    players[1].y = INT32_MAX;
+    players[1].z = INT32_MIN;
+    players[1].layer = 0xFF;
+    players[1].support = NATIVE_ARCADE_SUPPORT_AIRBORNE;
+    CHECK(native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: position/layer/support are not constrained");
+
+    CHECK(native_arcade_actors_init(&actors, NATIVE_ARCADE_RACE_BEGINNER,
+                                    flat_ground, NULL),
+          "swallow coherence: pair init");
+    players[0] = marble_at(CELL(10), CELL(11), 3);
+    players[1] = marble_at(CELL(20), CELL(21), 7);
+    players[1].index = 1;
+    players[0].state = NATIVE_ARCADE_MARBLE_SWALLOWED;
+    players[1].state = NATIVE_ARCADE_MARBLE_SWALLOWED;
+    configure_swallow_owner(&actors, 0, 0);
+    configure_swallow_owner(&actors, 1, 1);
+    CHECK(native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: two bijective pairs");
+
+    actors.slinkies[1].target = 0;
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: duplicate owner and orphan rejected");
+    actors.slinkies[1].target = 1;
+    actors.slinkies[0].active = 0;
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: orphan rejected");
+    configure_swallow_owner(&actors, 0, 0);
+
+    players[0].state = NATIVE_ARCADE_MARBLE_NORMAL;
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: owner cannot target a normal player");
+    players[0].state = NATIVE_ARCADE_MARBLE_SWALLOWED;
+    players[0].active = NATIVE_ARCADE_BODY_ABSENT;
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: state 7 must be live");
+    players[0].active = NATIVE_ARCADE_BODY_LIVE;
+
+    actors.slinkies[0].target = -1;
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: negative owner target rejected");
+    actors.slinkies[0].target = 2;
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: out-of-range owner target rejected");
+    actors.slinkies[0].target = 0;
+
+    actors.slinkies[0].anim = NATIVE_ARCADE_SLINKY_ANIM_IDLE;
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: state 5 needs SWALLOW animation");
+    actors.slinkies[0].anim = NATIVE_ARCADE_SLINKY_ANIM_SWALLOW;
+    actors.slinkies[0].anim_rate = 2;
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: state 5 needs rate 1");
+    actors.slinkies[0].anim_rate = 1;
+    actors.slinkies[0].anim_direction = -1;
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: state 5 needs forward animation");
+    actors.slinkies[0].anim_direction = 1;
+
+    actors.slinkies[0].state = NATIVE_ARCADE_SLINKY_RETURN;
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: SWALLOW animation needs state 5");
+    actors.slinkies[0].state = NATIVE_ARCADE_SLINKY_SWALLOW;
+
+    actors.slinkies[2].active = 1;
+    actors.slinkies[2].state = NATIVE_ARCADE_SLINKY_LUNGE;
+    actors.slinkies[2].target = 0;
+    actors.slinkies[2].anim = NATIVE_ARCADE_SLINKY_ANIM_LUNGE;
+    actors.slinkies[2].anim_cursor = 0;
+    actors.slinkies[2].anim_tick = 0;
+    actors.slinkies[2].anim_rate = 1;
+    actors.slinkies[2].anim_direction = 1;
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: competing lunge at state 7 rejected");
+
+    actors.slinkies[2].state = NATIVE_ARCADE_SLINKY_RETURN;
+    actors.slinkies[2].target = 300;
+    actors.slinkies[2].anim = NATIVE_ARCADE_SLINKY_ANIM_IDLE;
+    actors.slinkies[2].anim_cursor = 0;
+    actors.slinkies[2].anim_rate = 2;
+    CHECK(native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: stale target outside ownership is allowed");
+
+    CHECK(!native_arcade_swallow_coherence_valid(NULL, players, 2),
+          "swallow coherence: null actors rejected");
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, NULL, 1),
+          "swallow coherence: null players rejected");
+    players[0].index = 1;
+    CHECK(!native_arcade_swallow_coherence_valid(&actors, players, 2),
+          "swallow coherence: player index mismatch rejected");
+}
+
+static void configure_slot_boundary_witness(NativeArcadeActors *actors,
+                                            NativeArcadeBody *player)
+{
+    NativeArcadeSlinky *finishing;
+    NativeArcadeSlinky *later;
+
+    native_arcade_actors_init(actors, NATIVE_ARCADE_RACE_BEGINNER,
+                              flat_ground, NULL);
+    *player = marble_at(0, 0, 0);
+    player->state = NATIVE_ARCADE_MARBLE_SWALLOWED;
+
+    configure_swallow_owner(actors, 0, 0);
+    finishing = &actors->slinkies[0];
+    finishing->x = CELL(10.25);
+    finishing->y = CELL(11.25);
+    finishing->anim_cursor = (int16_t)(
+        anim_frame_count(NATIVE_ARCADE_SLINKY_ANIM_SWALLOW) - 1);
+
+    later = &actors->slinkies[1];
+    later->active = 1;
+    later->state = NATIVE_ARCADE_SLINKY_PATROL;
+    later->anim = NATIVE_ARCADE_SLINKY_ANIM_HOP_POS_X;
+    later->anim_cursor = (int16_t)(
+        anim_frame_count(NATIVE_ARCADE_SLINKY_ANIM_HOP_POS_X) - 1);
+    later->anim_tick = 0;
+    later->anim_rate = 1;
+    later->anim_direction = 1;
+    later->velocity_x = 0x10000;
+    later->velocity_y = 0;
+    later->x = 23 * 0x10000;
+    later->y = 0;
+    later->z = FLAT_GROUND;
+}
+
+static void test_slinky_per_slot_boundary(void)
+{
+    NativeArcadeActors stepped;
+    NativeArcadeActors whole;
+    NativeArcadeActors before;
+    NativeArcadeActorEvents step_events;
+    NativeArcadeActorEvents whole_events;
+    NativeArcadeActorEvents events_before;
+    NativeArcadeBody step_player;
+    NativeArcadeBody whole_player;
+    NativeArcadeBody player_before;
+    size_t slot;
+
+    configure_slot_boundary_witness(&stepped, &step_player);
+    whole = stepped;
+    whole_player = step_player;
+    reset_events(&step_events);
+    reset_events(&whole_events);
+    CHECK(native_arcade_swallow_coherence_valid(&stepped, &step_player, 1),
+          "slot boundary: initial stable pair");
+    CHECK(native_arcade_slinky_body_slot(&stepped, 0, &step_player, 1,
+                                         &step_events),
+          "slot boundary: finishing slot steps");
+    CHECK(step_events.count == 3 &&
+              step_events.items[0].type == NATIVE_ARCADE_ACTOR_EVENT_SOUND &&
+              step_events.items[0].value == 0x3A &&
+              step_events.items[1].type == NATIVE_ARCADE_ACTOR_EVENT_SOUND &&
+              step_events.items[1].value == 0x3B &&
+              step_events.items[2].type ==
+                  NATIVE_ARCADE_ACTOR_EVENT_MARBLE_RESPAWN &&
+              step_events.items[2].subject == 0,
+          "slot boundary: exact reset/reset/respawn marker");
+    CHECK(((uint32_t)stepped.slinkies[1].x >> 16) == 23u,
+          "slot boundary: later slot is still inside strict 0x180 radius");
+    CHECK(!native_arcade_swallow_coherence_valid(&stepped, &step_player, 1),
+          "slot boundary: release micro-order is not publishable");
+
+    for (slot = 1; slot < NATIVE_ARCADE_SLINKY_SLOTS; ++slot) {
+        CHECK(native_arcade_slinky_body_slot(&stepped, slot, &step_player, 1,
+                                             &step_events),
+              "slot boundary: later slot %zu steps", slot);
+    }
+    CHECK(((uint32_t)stepped.slinkies[1].x >> 16) == 24u,
+          "slot boundary: later slot crosses the strict 0x180 radius");
+    CHECK(native_arcade_slinkies_body(&whole, &whole_player, 1,
+                                      &whole_events),
+          "slot boundary: whole pool steps");
+    CHECK(state_hash(&stepped) == state_hash(&whole) &&
+              memcmp(&step_player, &whole_player, sizeof(step_player)) == 0 &&
+              memcmp(&step_events, &whole_events, sizeof(step_events)) == 0,
+          "slot boundary: per-slot and monolithic results are identical");
+
+    configure_slot_boundary_witness(&stepped, &step_player);
+    memset(&step_events, 0xA5, sizeof(step_events));
+    step_events.count = NATIVE_ARCADE_ACTOR_EVENT_CAPACITY - 2;
+    step_events.overflowed = false;
+    before = stepped;
+    player_before = step_player;
+    events_before = step_events;
+    CHECK(!native_arcade_slinky_body_slot(&stepped, 0, &step_player, 1,
+                                          &step_events),
+          "slot boundary: per-slot overflow refused");
+    CHECK(memcmp(&stepped, &before, sizeof(stepped)) == 0 &&
+              memcmp(&step_player, &player_before, sizeof(step_player)) == 0 &&
+              memcmp(&step_events, &events_before, sizeof(step_events)) == 0,
+          "slot boundary: per-slot overflow rolls back without prefix");
+
+    configure_slot_boundary_witness(&stepped, &step_player);
+    memset(&step_events, 0x5A, sizeof(step_events));
+    step_events.count = NATIVE_ARCADE_ACTOR_EVENT_CAPACITY - 2;
+    step_events.overflowed = false;
+    before = stepped;
+    player_before = step_player;
+    events_before = step_events;
+    CHECK(!native_arcade_slinkies_body(&stepped, &step_player, 1,
+                                       &step_events),
+          "slot boundary: whole-pool overflow refused");
+    CHECK(memcmp(&stepped, &before, sizeof(stepped)) == 0 &&
+              memcmp(&step_player, &player_before, sizeof(step_player)) == 0 &&
+              memcmp(&step_events, &events_before, sizeof(step_events)) == 0,
+          "slot boundary: whole-pool overflow rolls back without prefix");
+
+    configure_slot_boundary_witness(&stepped, &step_player);
+    reset_events(&step_events);
+    before = stepped;
+    player_before = step_player;
+    events_before = step_events;
+    CHECK(!native_arcade_slinky_body_slot(
+              &stepped, NATIVE_ARCADE_SLINKY_SLOTS, &step_player, 1,
+              &step_events),
+          "slot boundary: invalid physical slot refused");
+    CHECK(memcmp(&stepped, &before, sizeof(stepped)) == 0 &&
+              memcmp(&step_player, &player_before, sizeof(step_player)) == 0 &&
+              memcmp(&step_events, &events_before, sizeof(step_events)) == 0,
+          "slot boundary: invalid slot changes nothing");
+
+    stepped.slinkies[2].anim = NATIVE_ARCADE_SLINKY_ANIM_COUNT;
+    before = stepped;
+    CHECK(!native_arcade_slinky_body_slot(&stepped, 0, &step_player, 1,
+                                          &step_events),
+          "slot boundary: malformed actor pool refused");
+    CHECK(memcmp(&stepped, &before, sizeof(stepped)) == 0,
+          "slot boundary: malformed pool changes nothing");
+
+    configure_slot_boundary_witness(&stepped, &step_player);
+    reset_events(&step_events);
+    step_events.overflowed = true;
+    before = stepped;
+    events_before = step_events;
+    CHECK(!native_arcade_slinky_body_slot(&stepped, 0, &step_player, 1,
+                                          &step_events),
+          "slot boundary: poisoned accumulator refused");
+    CHECK(memcmp(&stepped, &before, sizeof(stepped)) == 0 &&
+              memcmp(&step_events, &events_before, sizeof(step_events)) == 0,
+          "slot boundary: poisoned accumulator changes nothing");
+
+    configure_slot_boundary_witness(&stepped, &step_player);
+    CHECK(native_arcade_slinky_body_slot(&stepped, 0, &step_player, 1, NULL),
+          "slot boundary: events remain optional");
+}
+
+static void test_slinky_slot_monolithic_equivalence(void)
+{
+    NativeArcadeActors whole;
+    NativeArcadeActors stepped;
+    NativeArcadeBody whole_player;
+    NativeArcadeBody stepped_player;
+    int body;
+
+    live_state(&whole, &whole_player);
+    stepped = whole;
+    stepped_player = whole_player;
+    for (body = 0; body < 128; ++body) {
+        NativeArcadeActorEvents whole_events;
+        NativeArcadeActorEvents step_events;
+        size_t slot;
+
+        reset_events(&whole_events);
+        reset_events(&step_events);
+        CHECK(native_arcade_slinkies_body(&whole, &whole_player, 1,
+                                          &whole_events),
+              "slot equivalence body %d: whole", body);
+        for (slot = 0; slot < NATIVE_ARCADE_SLINKY_SLOTS; ++slot) {
+            CHECK(native_arcade_slinky_body_slot(
+                      &stepped, slot, &stepped_player, 1, &step_events),
+                  "slot equivalence body %d slot %zu", body, slot);
+        }
+        CHECK(state_hash(&whole) == state_hash(&stepped) &&
+                  memcmp(&whole_player, &stepped_player,
+                         sizeof(whole_player)) == 0 &&
+                  memcmp(&whole_events, &step_events,
+                         sizeof(whole_events)) == 0,
+              "slot equivalence body %d: result", body);
+    }
+}
+
 /* 0x155E2, 0x155FE: x only if strictly larger; zero y counts as negative. */
 static NativeArcadeSlinkyAnim recoil_anim(int32_t saved_x, int32_t saved_y)
 {
@@ -4124,6 +4462,9 @@ int main(void)
     test_steelie_choice_limits();
     test_box_table_golden();
     test_slinky_ties();
+    test_swallow_stable_coherence();
+    test_slinky_per_slot_boundary();
+    test_slinky_slot_monolithic_equivalence();
     test_steelie_order_and_links();
     test_stream_no_change();
     test_bad_players();

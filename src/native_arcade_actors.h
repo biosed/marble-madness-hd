@@ -248,6 +248,23 @@ bool native_arcade_actors_init(NativeArcadeActors *actors,
  */
 bool native_arcade_actors_valid(const NativeArcadeActors *actors);
 
+/*
+ * Stable transaction-boundary invariant for the player/Slinky swallow
+ * relationship.  This is deliberately stronger than actors_valid(), whose
+ * actor-only boundary cannot inspect players or Slinky targets.
+ *
+ * Practice permits no swallowed player.  On Beginner every live state-7
+ * player has exactly one active state-5 owner and vice versa.  The owner must
+ * carry the canonical SWALLOW animation, direction and rate.  Stale targets
+ * outside LUNGE/SWALLOW remain opaque, as in the arcade.  The two short
+ * capture/release micro-orders are intentionally invalid here: callers may
+ * create them only inside an unpublished working transaction.
+ */
+bool native_arcade_swallow_coherence_valid(
+    const NativeArcadeActors *actors,
+    const NativeArcadeBody *players,
+    size_t player_count);
+
 /* True when the compiled tables refer only to their own entries. */
 bool native_arcade_actors_tables_valid(void);
 
@@ -283,6 +300,20 @@ bool native_arcade_slinkies_body(NativeArcadeActors *actors,
                                  NativeArcadeBody *players,
                                  size_t player_count,
                                  NativeArcadeActorEvents *events);
+
+/*
+ * Checked FUN_14966 for one physical Slinky slot.  This is the event-time seam
+ * required by synchronous state-5 completion: a caller may inspect the exact
+ * actor/player state and consume MARBLE_RESPAWN before advancing the next
+ * slot.  State, players and the supplied event accumulator publish together;
+ * malformed input or event overflow leaves all three byte-for-byte unchanged.
+ * Events remain optional, matching native_arcade_slinkies_body().
+ */
+bool native_arcade_slinky_body_slot(NativeArcadeActors *actors,
+                                    size_t slot,
+                                    NativeArcadeBody *players,
+                                    size_t player_count,
+                                    NativeArcadeActorEvents *events);
 
 /*
  * FUN_14E92: a player's slinky contact, inside its physics after
