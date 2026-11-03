@@ -685,8 +685,6 @@ bool native_course_find_support(const NativeCourseAsset *asset,
 {
     NativeCourseTopSample preferred;
     NativeCourseTopSample best;
-    NativeCourseFaceIterator iterator;
-    NativeCourseFace face;
     bool found = false;
     double best_height = -DBL_MAX;
     if (asset == NULL || query == NULL || sample == NULL ||
@@ -707,28 +705,91 @@ bool native_course_find_support(const NativeCourseAsset *asset,
         return true;
     }
 
-    native_course_face_iterator_init(&iterator);
-    while (native_course_face_next(asset, &iterator, &face)) {
-        NativeCourseTopSample candidate;
-        double height;
-        if (face.ref.face_kind != NATIVE_COURSE_FACE_TOP ||
-            !native_course_sample_top(asset, face.ref,
-                                      query->x, query->y, &candidate) ||
-            (candidate.type_flags & NATIVE_COURSE_TYPE_TOP_COLLISION) == 0 ||
-            (candidate.type_flags & query->forbidden_type_flags) != 0) {
+    /*
+     * Patches are regular grids, so a point can touch at most four cells in
+     * each patch (only exact grid boundaries need more than one).  Enumerate
+     * those cells directly instead of walking every top, underside and wall
+     * face in the course.  The epsilon range exactly covers the barycentric
+     * tolerance used by native_course_sample_top().
+     */
+    for (size_t patch_index = 0; patch_index < asset->patch_count;
+         ++patch_index) {
+        const NativeCoursePatch *patch = &asset->patches[patch_index];
+        double pitch;
+        double local_x;
+        double local_y;
+        int first_column;
+        int last_column;
+        int first_row;
+        int last_row;
+        if (patch->columns == 0 || patch->rows == 0 ||
+            patch->cell_size_q == 0) {
             continue;
         }
-        height = candidate.height;
-        if (height > query->probe_z + query->max_above + support_epsilon ||
-            height < query->probe_z - query->max_below - support_epsilon) {
+        pitch = native_course_q_to_double(patch->cell_size_q);
+        local_x = (query->x -
+                   native_course_q_to_double(patch->origin_x_q)) / pitch;
+        local_y = (query->y -
+                   native_course_q_to_double(patch->origin_y_q)) / pitch;
+        if (local_x < -support_epsilon ||
+            local_y < -support_epsilon ||
+            local_x > (double)patch->columns + support_epsilon ||
+            local_y > (double)patch->rows + support_epsilon) {
             continue;
         }
-        if (!found || height > best_height + support_epsilon ||
-            (fabs(height - best_height) <= support_epsilon &&
-             native_course_face_ref_compare(candidate.ref, best.ref) < 0)) {
-            best = candidate;
-            best_height = height;
-            found = true;
+        first_column = (int)ceil(local_x - 1.0 - support_epsilon);
+        last_column = (int)floor(local_x + support_epsilon);
+        first_row = (int)ceil(local_y - 1.0 - support_epsilon);
+        last_row = (int)floor(local_y + support_epsilon);
+        if (first_column < 0) first_column = 0;
+        if (first_row < 0) first_row = 0;
+        if (last_column >= (int)patch->columns) {
+            last_column = (int)patch->columns - 1;
+        }
+        if (last_row >= (int)patch->rows) {
+            last_row = (int)patch->rows - 1;
+        }
+        for (int row = first_row; row <= last_row; ++row) {
+            for (int column = first_column; column <= last_column; ++column) {
+                uint64_t cell_index =
+                    (uint64_t)(unsigned)row * patch->columns +
+                    (unsigned)column;
+                if (cell_index > UINT32_MAX) continue;
+                for (uint16_t subindex = 0; subindex < 2; ++subindex) {
+                    NativeCourseTopSample candidate;
+                    NativeFaceRef ref = {
+                        patch->id,
+                        (uint32_t)cell_index,
+                        NATIVE_COURSE_FACE_TOP,
+                        subindex,
+                    };
+                    double height;
+                    if (!native_course_sample_top(asset, ref,
+                                                  query->x, query->y,
+                                                  &candidate) ||
+                        (candidate.type_flags &
+                         NATIVE_COURSE_TYPE_TOP_COLLISION) == 0 ||
+                        (candidate.type_flags &
+                         query->forbidden_type_flags) != 0) {
+                        continue;
+                    }
+                    height = candidate.height;
+                    if (height > query->probe_z + query->max_above +
+                                     support_epsilon ||
+                        height < query->probe_z - query->max_below -
+                                     support_epsilon) {
+                        continue;
+                    }
+                    if (!found || height > best_height + support_epsilon ||
+                        (fabs(height - best_height) <= support_epsilon &&
+                         native_course_face_ref_compare(candidate.ref,
+                                                        best.ref) < 0)) {
+                        best = candidate;
+                        best_height = height;
+                        found = true;
+                    }
+                }
+            }
         }
     }
     if (!found) return false;

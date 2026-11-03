@@ -1,9 +1,11 @@
 #include "native_course.h"
 #include "native_course_fixture.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static unsigned failures;
@@ -23,6 +25,151 @@ static unsigned failures;
 static bool near(double actual, double expected, double tolerance)
 {
     return fabs(actual - expected) <= tolerance;
+}
+
+static bool reference_find_support(const NativeCourseAsset *asset,
+                                   const NativeCourseSupportQuery *query,
+                                   NativeCourseTopSample *sample,
+                                   size_t *tested_top_faces)
+{
+    const double epsilon = 1.0e-9;
+    NativeCourseTopSample preferred;
+    NativeCourseTopSample best;
+    NativeCourseFaceIterator iterator;
+    NativeCourseFace face;
+    bool found = false;
+    double best_height = -DBL_MAX;
+    if (tested_top_faces != NULL) *tested_top_faces = 0;
+    if (asset == NULL || query == NULL || sample == NULL ||
+        !isfinite(query->x) || !isfinite(query->y) ||
+        !isfinite(query->probe_z) || !isfinite(query->max_above) ||
+        !isfinite(query->max_below) || !isfinite(query->preferred_skin) ||
+        query->max_above < 0 || query->max_below < 0 ||
+        query->preferred_skin < 0) {
+        return false;
+    }
+    if (native_course_face_ref_valid(query->preferred) &&
+        native_course_sample_top(asset, query->preferred,
+                                 query->x, query->y, &preferred) &&
+        (preferred.type_flags & NATIVE_COURSE_TYPE_TOP_COLLISION) != 0 &&
+        (preferred.type_flags & query->forbidden_type_flags) == 0 &&
+        fabs(query->probe_z - preferred.height) <= query->preferred_skin) {
+        *sample = preferred;
+        return true;
+    }
+    native_course_face_iterator_init(&iterator);
+    while (native_course_face_next(asset, &iterator, &face)) {
+        NativeCourseTopSample candidate;
+        double height;
+        if (face.ref.face_kind != NATIVE_COURSE_FACE_TOP) continue;
+        if (tested_top_faces != NULL) ++*tested_top_faces;
+        if (!native_course_sample_top(asset, face.ref,
+                                      query->x, query->y, &candidate) ||
+            (candidate.type_flags & NATIVE_COURSE_TYPE_TOP_COLLISION) == 0 ||
+            (candidate.type_flags & query->forbidden_type_flags) != 0) {
+            continue;
+        }
+        height = candidate.height;
+        if (height > query->probe_z + query->max_above + epsilon ||
+            height < query->probe_z - query->max_below - epsilon) {
+            continue;
+        }
+        if (!found || height > best_height + epsilon ||
+            (fabs(height - best_height) <= epsilon &&
+             native_course_face_ref_compare(candidate.ref, best.ref) < 0)) {
+            best = candidate;
+            best_height = height;
+            found = true;
+        }
+    }
+    if (!found) return false;
+    *sample = best;
+    return true;
+}
+
+static bool support_query_matches_reference(
+    const NativeCourseAsset *asset, const NativeCourseSupportQuery *query,
+    size_t *tested_top_faces)
+{
+    NativeCourseTopSample direct;
+    NativeCourseTopSample reference;
+    bool direct_found;
+    bool reference_found;
+    memset(&direct, 0x35, sizeof(direct));
+    memset(&reference, 0x53, sizeof(reference));
+    direct_found = native_course_find_support(asset, query, &direct);
+    reference_found = reference_find_support(asset, query, &reference,
+                                             tested_top_faces);
+    if (direct_found != reference_found) return false;
+    return !direct_found || memcmp(&direct, &reference, sizeof(direct)) == 0;
+}
+
+static bool support_lookup_suite(const NativeCourseAsset *asset,
+                                 unsigned *query_count,
+                                 size_t *reference_face_tests)
+{
+    uint32_t random = UINT32_C(0x91e10da5);
+    const double boundary_nudge = 0.25 * 0.5e-9;
+    bool matches = true;
+    *query_count = 0;
+    *reference_face_tests = 0;
+    for (int grid_y = 0; grid_y <= 3; ++grid_y) {
+        for (int grid_x = 0; grid_x <= 4; ++grid_x) {
+            for (int offset_y = -1; offset_y <= 1; ++offset_y) {
+                for (int offset_x = -1; offset_x <= 1; ++offset_x) {
+                    NativeCourseSupportQuery query = {
+                        .x = grid_x * 0.25 + offset_x * boundary_nudge,
+                        .y = grid_y * 0.25 + offset_y * boundary_nudge,
+                        .probe_z = (grid_x + grid_y) % 2 ? 0.0625 : 2.0,
+                        .max_above = 4.0,
+                        .max_below = 4.0,
+                        .preferred_skin = 0.05,
+                        .preferred = native_course_invalid_face_ref(),
+                        .forbidden_type_flags = 0,
+                    };
+                    size_t tested = 0;
+                    matches = matches && support_query_matches_reference(
+                        asset, &query, &tested);
+                    *reference_face_tests += tested;
+                    ++*query_count;
+                }
+            }
+        }
+    }
+    for (unsigned iteration = 0; iteration < 3000; ++iteration) {
+        NativeCourseSupportQuery query;
+        size_t tested = 0;
+        random = random * UINT32_C(1664525) + UINT32_C(1013904223);
+        query.x = -0.25 + 1.5 * (double)(random & UINT32_C(0xffff)) /
+                                      65535.0;
+        random = random * UINT32_C(1664525) + UINT32_C(1013904223);
+        query.y = -0.25 + 1.25 * (double)(random & UINT32_C(0xffff)) /
+                                       65535.0;
+        random = random * UINT32_C(1664525) + UINT32_C(1013904223);
+        query.probe_z = -1.0 + 4.0 *
+            (double)(random & UINT32_C(0xffff)) / 65535.0;
+        random = random * UINT32_C(1664525) + UINT32_C(1013904223);
+        query.max_above = 4.0 * (double)(random & UINT32_C(0xff)) / 255.0;
+        random = random * UINT32_C(1664525) + UINT32_C(1013904223);
+        query.max_below = 4.0 * (double)(random & UINT32_C(0xff)) / 255.0;
+        query.preferred_skin = 0.15;
+        query.preferred = native_course_invalid_face_ref();
+        if (iteration % 7 == 0) {
+            query.preferred = (NativeFaceRef){
+                10,
+                (random >> 8) % 12,
+                NATIVE_COURSE_FACE_TOP,
+                (uint16_t)((random >> 20) & 1),
+            };
+        }
+        query.forbidden_type_flags = iteration % 11 == 0
+            ? NATIVE_COURSE_TYPE_LETHAL_ACID : 0;
+        matches = matches && support_query_matches_reference(
+            asset, &query, &tested);
+        *reference_face_tests += tested;
+        ++*query_count;
+    }
+    return matches;
 }
 
 static NativeCourseVec3 face_normal(const NativeCourseFace *face)
@@ -307,6 +454,176 @@ static void test_independent_cell_corners(void)
           "the runtime uses the cell's authoritative corners, not the shared grid");
 }
 
+static void test_direct_support_lookup(void)
+{
+    NativeCourseAsset exact_i16 = native_course_fixture;
+    NativeCourseAsset exact_i32 = native_course_fixture;
+    NativeCoursePatch patches_i16[2];
+    NativeCoursePatch patches_i32[2];
+    NativeCoursePatchExtension patch_extensions[2] = {
+        {
+            .zero_sentinel_delta_q = INT32_MIN,
+            .flags = NATIVE_COURSE_PATCH_EXT_ZERO_SENTINEL,
+            .reserved = 0,
+        },
+        {0, 0, 0},
+    };
+    NativeCourseExtension extension;
+    int16_t corners_i16[48];
+    int32_t corners_i32[48];
+    uint8_t render_masks[15];
+    NativeCourseValidationResult result;
+    const NativeCoursePatch *source = &native_course_fixture.patches[0];
+    size_t cursor = 0;
+    unsigned query_count = 0;
+    size_t reference_face_tests = 0;
+    unsigned total_queries = 0;
+    size_t total_reference_face_tests = 0;
+    bool shared_matches;
+    bool i16_matches;
+    bool i32_matches;
+
+    puts("direct regular-grid support lookup");
+    memcpy(patches_i16, native_course_fixture.patches, sizeof(patches_i16));
+    memcpy(patches_i32, native_course_fixture.patches, sizeof(patches_i32));
+    for (uint32_t row = 0; row < source->rows; ++row) {
+        for (uint32_t column = 0; column < source->columns; ++column) {
+            uint32_t first = row * (source->columns + 1u) + column;
+            const uint32_t indices[4] = {
+                first, first + 1u,
+                first + source->columns + 1u,
+                first + source->columns + 2u,
+            };
+            for (int corner = 0; corner < 4; ++corner) {
+                int16_t value = native_course_fixture.height_deltas_q[
+                    source->height_offset + indices[corner]];
+                corners_i16[cursor] = value;
+                corners_i32[cursor] = value;
+                ++cursor;
+            }
+        }
+    }
+    for (size_t i = 0; i < native_course_fixture.cell_count; ++i) {
+        render_masks[i] = native_course_fixture.cells[i].triangle_mask;
+    }
+
+    patches_i16[0].flags |= NATIVE_COURSE_PATCH_CELL_CORNERS;
+    patches_i16[0].corner_height_offset = 0;
+    patches_i16[0].corner_height_count = 48;
+    exact_i16.required_features |= NATIVE_COURSE_FEATURE_CELL_CORNERS;
+    exact_i16.patches = patches_i16;
+    exact_i16.cell_corner_deltas_q = corners_i16;
+    exact_i16.cell_corner_delta_count = 48;
+    exact_i16.content_hash = native_course_content_hash(&exact_i16);
+
+    patches_i32[0].flags |= NATIVE_COURSE_PATCH_CELL_CORNERS_I32;
+    patches_i32[0].corner_height_offset = 0;
+    patches_i32[0].corner_height_count = 48;
+    extension = (NativeCourseExtension){
+        .byte_size = sizeof(extension),
+        .reserved = 0,
+        .cell_corner_deltas_q32 = corners_i32,
+        .cell_corner_delta_q32_count = 48,
+        .render_triangle_masks = render_masks,
+        .render_triangle_mask_count = 15,
+        .patch_extensions = patch_extensions,
+        .patch_extension_count = 2,
+    };
+    exact_i32.version_minor = NATIVE_COURSE_VERSION_MINOR_EXTENDED;
+    exact_i32.required_features |=
+        NATIVE_COURSE_FEATURE_CELL_CORNERS_I32 |
+        NATIVE_COURSE_FEATURE_RENDER_MASKS |
+        NATIVE_COURSE_FEATURE_ZERO_SENTINEL;
+    exact_i32.patches = patches_i32;
+    exact_i32.extension = &extension;
+    exact_i32.content_hash = native_course_content_hash(&exact_i32);
+
+    CHECK(native_course_validate(&exact_i16, &result) &&
+              native_course_validate(&exact_i32, &result),
+          "equivalence fixtures cover shared, int16-exact and int32-exact cells");
+    shared_matches = support_lookup_suite(
+        &native_course_fixture, &query_count, &reference_face_tests);
+    total_queries += query_count;
+    total_reference_face_tests += reference_face_tests;
+    i16_matches = support_lookup_suite(
+        &exact_i16, &query_count, &reference_face_tests);
+    total_queries += query_count;
+    total_reference_face_tests += reference_face_tests;
+    i32_matches = support_lookup_suite(
+        &exact_i32, &query_count, &reference_face_tests);
+    total_queries += query_count;
+    total_reference_face_tests += reference_face_tests;
+    CHECK(shared_matches && i16_matches && i32_matches,
+          "%u boundary/random/preferred/layered queries exactly match the scan",
+          total_queries);
+    CHECK(total_reference_face_tests > 200000,
+          "equivalence comparison exercised %zu reference top-face tests",
+          total_reference_face_tests);
+
+    {
+        enum { columns = 128, rows = 128 };
+        NativeCourseType types[2] = {
+            {.id = 0},
+            {
+                .id = 1,
+                .flags = NATIVE_COURSE_TYPE_RENDER_TOP |
+                         NATIVE_COURSE_TYPE_TOP_COLLISION,
+            },
+        };
+        NativeCoursePatch patch = {
+            .id = 1,
+            .columns = columns,
+            .rows = rows,
+            .cell_size_q = NATIVE_COURSE_V1_CELL_SIZE_Q,
+            .height_offset = 0,
+            .height_count = (columns + 1) * (rows + 1),
+            .cell_offset = 0,
+            .cell_count = columns * rows,
+        };
+        size_t height_count = (columns + 1u) * (rows + 1u);
+        size_t cell_count = columns * rows;
+        int16_t *heights = calloc(height_count, sizeof(*heights));
+        NativeCourseCell *cells = calloc(cell_count, sizeof(*cells));
+        NativeCourseAsset large = {0};
+        NativeCourseSupportQuery query = {
+            .x = 16.123,
+            .y = 15.987,
+            .probe_z = 0,
+            .max_above = 0.1,
+            .max_below = 0.1,
+            .preferred_skin = 0,
+            .preferred = native_course_invalid_face_ref(),
+            .forbidden_type_flags = 0,
+        };
+        size_t scanned = 0;
+        bool allocated = heights != NULL && cells != NULL;
+        if (allocated) {
+            for (size_t i = 0; i < cell_count; ++i) {
+                cells[i] = (NativeCourseCell){
+                    .region_id = 1,
+                    .type_id = 1,
+                    .triangle_mask = 3,
+                    .diagonal = (uint8_t)(i & 1),
+                };
+            }
+            large.types = types;
+            large.type_count = 2;
+            large.patches = &patch;
+            large.patch_count = 1;
+            large.height_deltas_q = heights;
+            large.height_delta_count = height_count;
+            large.cells = cells;
+            large.cell_count = cell_count;
+        }
+        CHECK(allocated && support_query_matches_reference(
+                  &large, &query, &scanned) && scanned == cell_count * 2,
+              "16,384-cell proof bounds direct lookup to <=8 candidates "
+              "instead of scanning %zu top faces", scanned);
+        free(cells);
+        free(heights);
+    }
+}
+
 static void test_explicit_wall_collision(void)
 {
     NativeCourseVec3 position = {0.625f, 0.15f, 0.65f};
@@ -413,6 +730,7 @@ int main(void)
     test_triangle_sampling();
     test_layered_support();
     test_independent_cell_corners();
+    test_direct_support_lookup();
     test_explicit_wall_collision();
     test_malformed_data();
     if (failures != 0) {
