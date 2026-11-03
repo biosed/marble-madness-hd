@@ -553,11 +553,13 @@ static bool underside_face_with_overlay(
     NativeCoursePointQ swap;
     const NativeCourseCell *cell;
     const NativeCourseType *type;
-    if (!patch_cell(asset, patch, cell_index, &cell)) return false;
-    type = find_type(asset, cell->type_id);
-    if (patch->deck_thickness_q == 0 ||
+    if (patch == NULL || face == NULL || patch->deck_thickness_q == 0 ||
         (patch->flags & NATIVE_COURSE_PATCH_SOLID_UNDERSIDE) == 0 ||
-        type == NULL ||
+        !patch_cell(asset, patch, cell_index, &cell)) {
+        return false;
+    }
+    type = find_type(asset, cell->type_id);
+    if (type == NULL ||
         (type->flags & NATIVE_COURSE_TYPE_WALL_COLUMN) != 0 ||
         !top_face_with_overlay(asset, patch, cell_index, subindex, overlay,
                                &top)) {
@@ -575,6 +577,24 @@ static bool underside_face_with_overlay(
     face->vertices_q[2] = swap;
     face->flags = NATIVE_COURSE_FACE_COLLIDABLE;
     return true;
+}
+
+static bool cell_is_collision_wall_column(
+    const NativeCourseAsset *asset, const NativeCoursePatch *patch,
+    uint32_t cell_index)
+{
+    const NativeCourseCell *cell;
+    const NativeCourseType *type;
+    if (!patch_cell(asset, patch, cell_index, &cell) ||
+        cell->type_id == 0 || cell->triangle_mask == 0) {
+        return false;
+    }
+    type = find_type(asset, cell->type_id);
+    return type != NULL &&
+           (type->flags & (NATIVE_COURSE_TYPE_WALL_COLUMN |
+                           NATIVE_COURSE_TYPE_WALL_COLLISION)) ==
+               (NATIVE_COURSE_TYPE_WALL_COLUMN |
+                NATIVE_COURSE_TYPE_WALL_COLLISION);
 }
 
 /* Cardinal side order matches the renderer contract: South, East, North, West. */
@@ -694,12 +714,9 @@ static bool wall_column_face_with_overlay_internal(
     bool neighbor_shared = false;
 
     if (asset == NULL || patch == NULL || face == NULL || subindex >= 8 ||
+        !cell_is_collision_wall_column(asset, patch, cell_index) ||
         !cell_corners_q_with_overlay(asset, patch, cell_index, overlay,
-                                     base, top, &cell, &type) ||
-        (type->flags & (NATIVE_COURSE_TYPE_WALL_COLUMN |
-                        NATIVE_COURSE_TYPE_WALL_COLLISION)) !=
-            (NATIVE_COURSE_TYPE_WALL_COLUMN |
-             NATIVE_COURSE_TYPE_WALL_COLLISION)) {
+                                     base, top, &cell, &type)) {
         return false;
     }
     side = subindex / 2;
@@ -904,8 +921,22 @@ bool native_course_face_next_with_overlay(
         while (iterator->patch_index < asset->patch_count) {
             const NativeCoursePatch *patch =
                 &asset->patches[iterator->patch_index];
+            if (iterator->phase == 1 &&
+                (patch->deck_thickness_q == 0 ||
+                 (patch->flags & NATIVE_COURSE_PATCH_SOLID_UNDERSIDE) == 0)) {
+                iterator->cell_index = 0;
+                iterator->subindex = 0;
+                ++iterator->patch_index;
+                continue;
+            }
             while (iterator->cell_index < patch->cell_count) {
                 uint8_t subindex_count = iterator->phase == 2 ? 8 : 2;
+                if (iterator->phase == 2 && iterator->subindex == 0 &&
+                    !cell_is_collision_wall_column(
+                        asset, patch, iterator->cell_index)) {
+                    ++iterator->cell_index;
+                    continue;
+                }
                 while (iterator->subindex < subindex_count) {
                     uint16_t subindex = iterator->subindex++;
                     bool found;
@@ -1529,6 +1560,11 @@ static bool resolve_grid_barrier_kind(const NativeCourseAsset *asset,
             for (int column = first_column; column <= last_column; ++column) {
                 uint32_t cell_index =
                     (uint32_t)row * patch->columns + (uint32_t)column;
+                if (face_kind == NATIVE_COURSE_FACE_WALL_COLUMN &&
+                    !cell_is_collision_wall_column(asset, patch,
+                                                   cell_index)) {
+                    continue;
+                }
                 for (uint16_t subindex = 0; subindex < face_count;
                      ++subindex) {
                     NativeCourseFace face;
