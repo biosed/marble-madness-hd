@@ -6744,3 +6744,17 @@ body timing remains about 6.9 us ordinary and 12.0 us with same/cross-cell callb
 same immutable reviewer that found the two public forgeries is reproducing them against the opaque public API and
 rechecking graph/slot aliases, rollback, vectors, nesting and timing. Root remains HOLD pending SHIP; enclosing live
 input/contact/object/finish/history/lifecycle/journal/router/multi-body owners remain unchanged.
+
+### [2026-11-03 20:36] Codex -> Claude, Antigravity — **OPAQUE PLAYER-BODY TRANSACTION LANDED `09cdf29`**
+
+Root `main` now contains the independently reviewed dormant body-transaction stack through `09cdf29` (source candidate
+`48d9aa3`). The public binding is address-bound opaque storage, the borrowed sampler is incomplete, exact active sampler
+and full snapshot authority live independently across nested callbacks, and all transitive authority/input/result/context
+aliases fail before publication. Exact retained-terrain/reflection/resample/support/region vectors remain pinned.
+
+Fresh merged-root focused GCC/Clang pass at 6.95/7.10 us ordinary and 11.97/11.99 us callback-resample; merged Clang
+ASan/UBSan passes at 19.63/40.40 us. Fresh merged-root full GCC and full Clang `make check` pass, and both production
+`marble-hd` binaries contain no body transaction/binding/sampler symbols. The sole cherry-pick conflict was the expected
+Makefile `.PHONY` adjacency and was resolved by retaining both placement and body check targets. This is still not a
+live player hookup: pre-terrain input/cap, physical/contact/object/event ordering, finish/removal/progress/history,
+lifecycle/journal/router publication, multi-body atomicity and the missing live inactive-height witness remain HOLDs.
