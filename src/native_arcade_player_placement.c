@@ -1,5 +1,7 @@
 #include "native_arcade_player_placement.h"
 
+#include "native_arcade_dispatch_tables.h"
+
 #include <limits.h>
 #include <stddef.h>
 #include <string.h>
@@ -11,7 +13,7 @@ enum {
     PLAN_OPERATION_HOLD = 2,
 };
 
-#define PLACEMENT_PLAN_SCHEMA UINT32_C(0x504C0003)
+#define PLACEMENT_PLAN_SCHEMA UINT32_C(0x504C0004)
 
 static const int16_t reset_orientation_74[
     NATIVE_ARCADE_PLAYER_ORIENTATION_SAMPLES] = {
@@ -198,16 +200,209 @@ static bool storage_ranges_overlap(
 {
     const unsigned char *left_bytes = left;
     const unsigned char *right_bytes = right;
-    size_t left_index;
-    size_t right_index;
-    for (left_index = 0; left_index < left_size; ++left_index) {
-        for (right_index = 0; right_index < right_size; ++right_index) {
-            if (&left_bytes[left_index] == &right_bytes[right_index]) {
-                return true;
+    size_t index;
+    if (left == NULL || right == NULL || left_size == 0 || right_size == 0) {
+        return false;
+    }
+    for (index = 0; index < left_size; ++index) {
+        if (&left_bytes[index] == right_bytes) return true;
+    }
+    for (index = 0; index < right_size; ++index) {
+        if (left_bytes == &right_bytes[index]) return true;
+    }
+    return false;
+}
+
+typedef struct AuthorityGraphCursor {
+    NativeArcadePlayerPlacementPlan *capture;
+    const NativeArcadePlayerPlacementPlan *match;
+    const NativeArcadePlayerPlacementPlan *destination;
+    size_t count;
+} AuthorityGraphCursor;
+
+static bool authority_graph_range(
+    AuthorityGraphCursor *cursor,
+    const void *array, size_t count, size_t element_size)
+{
+    size_t byte_count;
+    if ((count == 0) != (array == NULL) || element_size == 0 ||
+        count > SIZE_MAX / element_size ||
+        cursor->count >= NATIVE_ARCADE_PLAYER_PLACEMENT_AUTHORITY_RANGES) {
+        return false;
+    }
+    byte_count = count * element_size;
+    if (cursor->capture != NULL) {
+        if (storage_ranges_overlap(
+                cursor->destination, sizeof(*cursor->destination),
+                array, byte_count)) {
+            return false;
+        }
+        cursor->capture->_authority_pointers[cursor->count] = array;
+        cursor->capture->_authority_sizes[cursor->count] = byte_count;
+    } else if (cursor->match == NULL ||
+               cursor->count >= cursor->match->_authority_range_count ||
+               cursor->match->_authority_pointers[cursor->count] != array ||
+               cursor->match->_authority_sizes[cursor->count] != byte_count) {
+        return false;
+    }
+    ++cursor->count;
+    return true;
+}
+
+static bool course_authority_graph(
+    AuthorityGraphCursor *cursor, const NativeCourseAsset *course)
+{
+    const NativeCourseExtension *extension;
+    if (!authority_graph_range(cursor, course, 1, sizeof(*course))) {
+        return false;
+    }
+    extension = course->extension;
+    if (!authority_graph_range(cursor, course->name, course->name_length,
+                               sizeof(course->name[0])) ||
+        !authority_graph_range(cursor, course->types, course->type_count,
+                               sizeof(course->types[0])) ||
+        !authority_graph_range(cursor, course->patches, course->patch_count,
+                               sizeof(course->patches[0])) ||
+        !authority_graph_range(cursor, course->height_deltas_q,
+                               course->height_delta_count,
+                               sizeof(course->height_deltas_q[0])) ||
+        !authority_graph_range(cursor, course->cell_corner_deltas_q,
+                               course->cell_corner_delta_count,
+                               sizeof(course->cell_corner_deltas_q[0])) ||
+        !authority_graph_range(cursor, course->cells, course->cell_count,
+                               sizeof(course->cells[0])) ||
+        !authority_graph_range(cursor, course->walls, course->wall_count,
+                               sizeof(course->walls[0])) ||
+        !authority_graph_range(cursor, course->anchors, course->anchor_count,
+                               sizeof(course->anchors[0])) ||
+        !authority_graph_range(cursor, course->route, course->route_count,
+                               sizeof(course->route[0]))) {
+        return false;
+    }
+    if (extension == NULL) return true;
+    return authority_graph_range(cursor, extension, 1, sizeof(*extension)) &&
+           authority_graph_range(cursor, extension->cell_corner_deltas_q32,
+                                 extension->cell_corner_delta_q32_count,
+                                 sizeof(extension->cell_corner_deltas_q32[0])) &&
+           authority_graph_range(cursor, extension->render_triangle_masks,
+                                 extension->render_triangle_mask_count,
+                                 sizeof(extension->render_triangle_masks[0])) &&
+           authority_graph_range(cursor, extension->patch_extensions,
+                                 extension->patch_extension_count,
+                                 sizeof(extension->patch_extensions[0])) &&
+           authority_graph_range(cursor, extension->wall_collision_boxes,
+                                 extension->wall_collision_box_count,
+                                 sizeof(extension->wall_collision_boxes[0]));
+}
+
+static bool dynamic_authority_graph(
+    AuthorityGraphCursor *cursor,
+    const NativeCourseDynamicSidecar *sidecar)
+{
+    size_t program_index;
+    if (!authority_graph_range(cursor, sidecar, 1, sizeof(*sidecar))) {
+        return false;
+    }
+    if (!authority_graph_range(cursor, sidecar->programs,
+                               sidecar->program_count,
+                               sizeof(sidecar->programs[0])) ||
+        !authority_graph_range(cursor, sidecar->bindings,
+                               sidecar->binding_count,
+                               sizeof(sidecar->bindings[0])) ||
+        !authority_graph_range(cursor, sidecar->variants,
+                               sidecar->variant_count,
+                               sizeof(sidecar->variants[0]))) {
+        return false;
+    }
+    for (program_index = 0; program_index < sidecar->program_count;
+         ++program_index) {
+        const NativeCourseDynamicProgram *program =
+            &sidecar->programs[program_index];
+        size_t state_index;
+        if (!authority_graph_range(cursor, program->states,
+                                   program->state_count,
+                                   sizeof(program->states[0])) ||
+            !authority_graph_range(cursor, program->steps,
+                                   program->step_count,
+                                   sizeof(program->steps[0]))) {
+            return false;
+        }
+        for (state_index = 0; state_index < program->state_count;
+             ++state_index) {
+            const NativeCourseDynamicStatePatch *state =
+                &program->states[state_index];
+            size_t span_index;
+            if (!authority_graph_range(cursor, state->spans,
+                                       state->span_count,
+                                       sizeof(state->spans[0]))) {
+                return false;
+            }
+            for (span_index = 0; span_index < state->span_count;
+                 ++span_index) {
+                const NativeCourseDynamicWordSpan *span =
+                    &state->spans[span_index];
+                if (!authority_graph_range(cursor, span->words,
+                                           span->word_count,
+                                           sizeof(span->words[0]))) {
+                    return false;
+                }
             }
         }
     }
-    return false;
+    return true;
+}
+
+static bool runtime_authority_graph(
+    AuthorityGraphCursor *cursor,
+    const NativeArcadeRuntime *runtime,
+    const NativeCourseDynamicRuntime *dynamic_runtime)
+{
+    const NativeArcadeRaceTables *tables;
+    const NativeArcadeRegionTable *region;
+    const NativeArcadeRespawnTable *respawn;
+    const NativeArcadeDispatcherTable *dispatcher;
+    if (!authority_graph_range(cursor, runtime, 1, sizeof(*runtime)) ||
+        !authority_graph_range(cursor, dynamic_runtime, 1,
+                               sizeof(*dynamic_runtime))) {
+        return false;
+    }
+    tables = runtime->tables;
+    if (!authority_graph_range(cursor, tables, 1, sizeof(*tables))) {
+        return false;
+    }
+    region = tables->region;
+    respawn = tables->respawn;
+    dispatcher = tables->dispatcher;
+    return authority_graph_range(cursor, region, 1, sizeof(*region)) &&
+           authority_graph_range(cursor, region->bytes, region->byte_count,
+                                 sizeof(region->bytes[0])) &&
+           authority_graph_range(cursor, respawn, 1, sizeof(*respawn)) &&
+           authority_graph_range(cursor, respawn->bytes,
+                                 respawn->byte_count,
+                                 sizeof(respawn->bytes[0])) &&
+           authority_graph_range(cursor, dispatcher, 1, sizeof(*dispatcher)) &&
+           authority_graph_range(cursor, dispatcher->records,
+                                 dispatcher->record_count,
+                                 sizeof(dispatcher->records[0])) &&
+           dynamic_authority_graph(cursor, runtime->dynamic);
+}
+
+static bool authority_graph(
+    AuthorityGraphCursor *cursor,
+    const NativeCourseAsset *course,
+    const NativeArcadeRuntime *runtime,
+    const NativeCourseDynamicRuntime *dynamic_runtime)
+{
+    if (!course_authority_graph(cursor, course) ||
+        !runtime_authority_graph(cursor, runtime, dynamic_runtime)) {
+        return false;
+    }
+    if (cursor->capture != NULL) {
+        cursor->capture->_authority_range_count = (uint8_t)cursor->count;
+        return true;
+    }
+    return cursor->match != NULL &&
+           cursor->count == cursor->match->_authority_range_count;
 }
 
 static bool prepare_storage_disjoint(
@@ -441,13 +636,21 @@ static uint64_t hash_snapshot(
 static uint64_t plan_seal(const NativeArcadePlayerPlacementPlan *plan)
 {
     uint64_t hash = UINT64_C(14695981039346656037);
+    if (plan->_authority_range_count >
+        NATIVE_ARCADE_PLAYER_PLACEMENT_AUTHORITY_RANGES) {
+        return 0;
+    }
     hash = hash_u32(hash, UINT32_C(0x504C414E));
     hash = hash_u32(hash, plan->_schema);
     hash = hash_byte(hash, plan->_operation);
     hash = hash_byte(hash, plan->_transition);
+    hash = hash_byte(hash, plan->_bound ? 1 : 0);
+    hash = hash_byte(hash, plan->_pending ? 1 : 0);
     hash = hash_byte(hash, plan->_requires_layer_side_effect ? 1 : 0);
     hash = hash_byte(hash, plan->_target_valid ? 1 : 0);
     hash = hash_byte(hash, plan->_busy ? 1 : 0);
+    hash = hash_byte(hash, plan->_runtime_race);
+    hash = hash_byte(hash, plan->_authority_range_count);
     hash = hash_u16(hash, (uint16_t)plan->_scroll_axis);
     hash = hash_u32(hash, plan->_course_id);
     hash = hash_u16(hash, plan->_course_version_major);
@@ -458,6 +661,9 @@ static uint64_t plan_seal(const NativeArcadePlayerPlacementPlan *plan)
     hash = hash_u64(hash, plan->_tables_identity);
     hash = hash_u64(hash, plan->_respawn_identity);
     hash = hash_u32(hash, plan->_respawn_byte_count);
+    for (size_t index = 0; index < plan->_authority_range_count; ++index) {
+        hash = hash_u64(hash, (uint64_t)plan->_authority_sizes[index]);
+    }
     hash = hash_snapshot(hash, &plan->_snapshot);
     hash = hash_body(hash, &plan->_before_body);
     hash = hash_lifecycle(hash, &plan->_before_lifecycle);
@@ -470,6 +676,125 @@ static uint64_t plan_seal(const NativeArcadePlayerPlacementPlan *plan)
     return hash_target(hash, &plan->_target);
 }
 
+static bool authority_binding_valid(
+    const NativeArcadePlayerPlacementPlan *plan,
+    const NativeCourseAsset *course,
+    const NativeArcadeRuntime *runtime,
+    const NativeCourseDynamicRuntime *dynamic_runtime,
+    const NativeArcadeRespawnTable **respawn_table)
+{
+    AuthorityGraphCursor cursor = {
+        .match = plan,
+    };
+    const NativeArcadeRespawnTable *table;
+    if (plan == NULL || course == NULL || runtime == NULL ||
+        dynamic_runtime == NULL || respawn_table == NULL ||
+        plan->_schema != PLACEMENT_PLAN_SCHEMA || !plan->_bound ||
+        plan->_seal == 0 || plan->_seal != plan_seal(plan) ||
+        plan->_course != course || plan->_runtime != runtime ||
+        plan->_dynamic_runtime != dynamic_runtime ||
+        runtime->tables == NULL || runtime->dynamic == NULL ||
+        !authority_graph(&cursor, course, runtime, dynamic_runtime)) {
+        return false;
+    }
+    if (runtime->tables->respawn == NULL) return false;
+    table = runtime->tables->respawn;
+    if (runtime->race != plan->_runtime_race ||
+        runtime->race > NATIVE_ARCADE_RACE_BEGINNER ||
+        runtime->identity != plan->_runtime_identity ||
+        runtime->course_id != plan->_course_id ||
+        runtime->course_version_major != plan->_course_version_major ||
+        runtime->course_version_minor != plan->_course_version_minor ||
+        runtime->course_content_hash != plan->_course_content_hash ||
+        runtime->dynamic_identity != plan->_dynamic_identity ||
+        runtime->tables_identity != plan->_tables_identity ||
+        runtime->dynamic != dynamic_runtime->sidecar ||
+        runtime->dynamic_identity != dynamic_runtime->sidecar_identity ||
+        runtime->tables->identity != plan->_tables_identity ||
+        runtime->tables->race != plan->_runtime_race ||
+        table != plan->_respawn_table ||
+        table->identity != plan->_respawn_identity ||
+        table->byte_count != plan->_respawn_byte_count ||
+        course->course_id != plan->_course_id ||
+        course->version_major != plan->_course_version_major ||
+        course->version_minor != plan->_course_version_minor ||
+        course->content_hash != plan->_course_content_hash ||
+        dynamic_runtime->owner_count != runtime->dynamic->program_count ||
+        dynamic_runtime->tick_phase >=
+            NATIVE_COURSE_DYNAMIC_TICKS_PER_BODY) {
+        return false;
+    }
+    *respawn_table = table;
+    return true;
+}
+
+static bool bound_snapshot(
+    const NativeCourseDynamicRuntime *runtime,
+    NativeCourseDynamicSnapshot *snapshot)
+{
+    if (runtime == NULL || snapshot == NULL || runtime->sidecar == NULL ||
+        runtime->sidecar_identity == 0 ||
+        runtime->sidecar_identity != runtime->sidecar->identity ||
+        runtime->owner_count != runtime->sidecar->program_count ||
+        runtime->tick_phase >= NATIVE_COURSE_DYNAMIC_TICKS_PER_BODY) {
+        return false;
+    }
+    snapshot->sidecar = runtime->sidecar;
+    snapshot->sidecar_identity = runtime->sidecar_identity;
+    snapshot->generation = runtime->generation;
+    snapshot->previous_generation = runtime->previous_generation;
+    snapshot->geometry_epoch = runtime->geometry_epoch;
+    snapshot->previous_geometry_epoch = runtime->previous_geometry_epoch;
+    memcpy(snapshot->words, runtime->words, sizeof(snapshot->words));
+    memcpy(snapshot->previous_words, runtime->previous_words,
+           sizeof(snapshot->previous_words));
+    return true;
+}
+
+bool native_arcade_player_placement_plan_bind(
+    NativeArcadePlayerPlacementPlan *plan,
+    const NativeCourseAsset *course,
+    const NativeArcadeRuntime *runtime,
+    const NativeCourseDynamicRuntime *dynamic_runtime)
+{
+    NativeArcadePlayerPlacementPlan next;
+    NativeCourseDynamicSnapshot snapshot;
+    const NativeArcadeRespawnTable *table;
+    AuthorityGraphCursor cursor;
+    if (plan == NULL || course == NULL || runtime == NULL ||
+        dynamic_runtime == NULL ||
+        !binding_values(course, runtime, dynamic_runtime, &snapshot, &table)) {
+        return false;
+    }
+    memset(&next, 0, sizeof(next));
+    next._schema = PLACEMENT_PLAN_SCHEMA;
+    next._bound = true;
+    next._course = course;
+    next._runtime = runtime;
+    next._dynamic_runtime = dynamic_runtime;
+    next._respawn_table = table;
+    next._runtime_race = runtime->race;
+    next._course_id = course->course_id;
+    next._course_version_major = course->version_major;
+    next._course_version_minor = course->version_minor;
+    next._course_content_hash = course->content_hash;
+    next._runtime_identity = runtime->identity;
+    next._dynamic_identity = runtime->dynamic_identity;
+    next._tables_identity = runtime->tables_identity;
+    next._respawn_identity = table->identity;
+    next._respawn_byte_count = table->byte_count;
+    cursor = (AuthorityGraphCursor){
+        .capture = &next,
+        .destination = plan,
+    };
+    if (!authority_graph(&cursor, course, runtime, dynamic_runtime)) {
+        return false;
+    }
+    next._seal = plan_seal(&next);
+    *plan = next;
+    return true;
+}
+
 static bool plan_valid(const NativeArcadePlayerPlacementPlan *plan,
                        bool expected_busy)
 {
@@ -477,14 +802,17 @@ static bool plan_valid(const NativeArcadePlayerPlacementPlan *plan,
     NativeCourseDynamicSnapshot fresh_snapshot;
     bool placement;
     if (plan == NULL || plan->_schema != PLACEMENT_PLAN_SCHEMA ||
+        !plan->_bound || !plan->_pending ||
         plan->_seal == 0 || plan->_seal != plan_seal(plan) ||
         plan->_busy != expected_busy ||
         (plan->_operation != PLAN_OPERATION_MODE4 &&
          plan->_operation != PLAN_OPERATION_HOLD) ||
         plan->_transition <= NATIVE_ARCADE_PLAYER_PLACEMENT_INVALID ||
         plan->_transition >= NATIVE_ARCADE_PLAYER_PLACEMENT_TRANSITION_COUNT ||
-        !binding_values(plan->_course, plan->_runtime,
-                        plan->_dynamic_runtime, &fresh_snapshot, &table) ||
+        !authority_binding_valid(
+            plan, plan->_course, plan->_runtime,
+            plan->_dynamic_runtime, &table) ||
+        !bound_snapshot(plan->_dynamic_runtime, &fresh_snapshot) ||
         table != plan->_respawn_table ||
         plan->_course->course_id != plan->_course_id ||
         plan->_course->version_major != plan->_course_version_major ||
@@ -496,9 +824,6 @@ static bool plan_valid(const NativeArcadePlayerPlacementPlan *plan,
         table->identity != plan->_respawn_identity ||
         table->byte_count != plan->_respawn_byte_count ||
         plan->_snapshot.sidecar != plan->_runtime->dynamic ||
-        !native_course_dynamic_snapshot_valid(&plan->_snapshot) ||
-        !native_course_dynamic_sidecar_targets_course(
-            plan->_snapshot.sidecar, plan->_course) ||
         !snapshot_equal(&fresh_snapshot, &plan->_snapshot)) {
         return false;
     }
@@ -582,6 +907,9 @@ bool native_arcade_player_placement_plan_view(
     next.transition = plan->_transition;
     next.target_valid = plan->_target_valid;
     next.requires_layer_side_effect = plan->_requires_layer_side_effect;
+    next.runtime_race = plan->_runtime_race;
+    next.runtime_identity = plan->_runtime_identity;
+    next.tables_identity = plan->_tables_identity;
     *view = next;
     return true;
 }
@@ -638,6 +966,92 @@ static bool target_floor(
     }
     return native_course_arcade_floor_z(
         course, overlay, target->word_x, target->word_y, floor_z);
+}
+
+typedef struct PlacementOverlayContext {
+    const NativeCourseDynamicSnapshot *snapshot;
+    const NativeCourseAsset *course;
+} PlacementOverlayContext;
+
+static NativeCourseCornerOverlayResult placement_overlay_lookup(
+    const void *context, uint32_t patch_id, uint32_t cell_index,
+    uint8_t corner_index, int32_t *delta_q)
+{
+    const PlacementOverlayContext *binding = context;
+    const NativeCourseDynamicSnapshot *snapshot;
+    const NativeCourseDynamicSidecar *sidecar;
+    size_t binding_index;
+    if (binding == NULL || binding->snapshot == NULL || delta_q == NULL) {
+        return NATIVE_COURSE_CORNER_UNRESOLVED;
+    }
+    snapshot = binding->snapshot;
+    sidecar = snapshot->sidecar;
+    for (binding_index = 0; binding_index < sidecar->binding_count;
+         ++binding_index) {
+        const NativeCourseDynamicCornerBinding *corner =
+            &sidecar->bindings[binding_index];
+        size_t variant_index;
+        if (corner->patch_id != patch_id ||
+            corner->cell_index != cell_index ||
+            corner->corner_index != corner_index) {
+            continue;
+        }
+        for (variant_index = 0; variant_index < corner->variant_count;
+             ++variant_index) {
+            const NativeCourseDynamicCornerVariant *variant =
+                &sidecar->variants[corner->variant_offset + variant_index];
+            if (variant->raw_word == snapshot->words[corner->word_index]) {
+                *delta_q = variant->delta_q;
+                return NATIVE_COURSE_CORNER_VALUE;
+            }
+        }
+        return NATIVE_COURSE_CORNER_UNRESOLVED;
+    }
+    return NATIVE_COURSE_CORNER_UNBOUND;
+}
+
+static bool placement_overlay_validate(
+    const NativeCourseCornerOverlay *overlay,
+    const NativeCourseAsset *course)
+{
+    const PlacementOverlayContext *binding;
+    const NativeCourseDynamicSnapshot *snapshot;
+    const NativeCourseDynamicSidecar *sidecar;
+    if (overlay == NULL || overlay->context == NULL ||
+        overlay->lookup != placement_overlay_lookup ||
+        overlay->validate_current != placement_overlay_validate) {
+        return false;
+    }
+    binding = overlay->context;
+    snapshot = binding->snapshot;
+    if (course == NULL || course != binding->course || snapshot == NULL ||
+        snapshot->sidecar == NULL) {
+        return false;
+    }
+    sidecar = snapshot->sidecar;
+    return overlay->identity == snapshot->sidecar_identity &&
+           overlay->generation == snapshot->geometry_epoch &&
+           snapshot->sidecar_identity == sidecar->identity &&
+           course->content_hash == sidecar->asset_content_hash &&
+           course->course_id == sidecar->course_id &&
+           course->version_major == sidecar->asset_version_major &&
+           course->version_minor == sidecar->asset_version_minor;
+}
+
+static NativeCourseCornerOverlay placement_overlay_current(
+    const NativeCourseDynamicSnapshot *snapshot,
+    const NativeCourseAsset *course,
+    PlacementOverlayContext *context)
+{
+    NativeCourseCornerOverlay overlay;
+    context->snapshot = snapshot;
+    context->course = course;
+    overlay.context = context;
+    overlay.lookup = placement_overlay_lookup;
+    overlay.identity = snapshot->sidecar_identity;
+    overlay.generation = snapshot->geometry_epoch;
+    overlay.validate_current = placement_overlay_validate;
+    return overlay;
 }
 
 static bool prepare_placement_prefix(
@@ -701,10 +1115,13 @@ static void fill_plan_binding(
     int16_t scroll_axis)
 {
     plan->_schema = PLACEMENT_PLAN_SCHEMA;
+    plan->_bound = true;
+    plan->_pending = true;
     plan->_operation = operation;
     plan->_transition = transition;
     plan->_requires_layer_side_effect = requires_layer_side_effect;
     plan->_target_valid = requires_layer_side_effect;
+    plan->_busy = false;
     plan->_scroll_axis = scroll_axis;
     plan->_course = course;
     plan->_runtime = runtime;
@@ -737,25 +1154,30 @@ bool native_arcade_player_place_mode4_prepare(
     const NativeArcadeRespawnTable *table;
     NativeArcadeRespawnOccupancy respawn_occupancy;
     NativeArcadePlayerPlacementPlan next;
+    NativeCourseDynamicSnapshot snapshot;
+    PlacementOverlayContext overlay_context;
     NativeCourseCornerOverlay current_overlay;
 
-    memset(&next, 0, sizeof(next));
     if (body == NULL || lifecycle == NULL || progress == NULL ||
         state == NULL || course == NULL || runtime == NULL ||
         dynamic_runtime == NULL || occupancy == NULL || plan == NULL ||
+        plan->_busy ||
         !prepare_storage_disjoint(
             plan, body, lifecycle, progress, state, course, runtime,
             dynamic_runtime, occupancy) ||
         body->layer != progress->live_layer ||
         !lifecycle_placement_input_valid(body, lifecycle) ||
-        !binding_values(course, runtime, dynamic_runtime,
-                        &next._snapshot, &table) ||
+        !authority_binding_valid(
+            plan, course, runtime, dynamic_runtime, &table) ||
+        !bound_snapshot(dynamic_runtime, &snapshot) ||
         !native_arcade_occupancy_respawn_view(
             occupancy, body->index, &respawn_occupancy)) {
         return false;
     }
-    current_overlay =
-        native_course_dynamic_snapshot_overlay_current(&next._snapshot);
+    next = *plan;
+    next._snapshot = snapshot;
+    current_overlay = placement_overlay_current(
+        &next._snapshot, course, &overlay_context);
     next._before_body = *body;
     next._before_lifecycle = *lifecycle;
     next._before_progress = *progress;
@@ -764,6 +1186,7 @@ bool native_arcade_player_place_mode4_prepare(
     next._prepared_lifecycle = *lifecycle;
     next._prepared_progress = *progress;
     next._prepared_state = *state;
+    memset(&next._target, 0, sizeof(next._target));
     if (!prepare_placement_prefix(
             &next._prepared_body, &next._prepared_lifecycle,
             &next._prepared_progress, &next._prepared_state,
@@ -795,15 +1218,17 @@ bool native_arcade_player_placement_hold_prepare(
     const NativeArcadeRespawnTable *table;
     NativeArcadeRespawnOccupancy respawn_occupancy;
     NativeArcadePlayerPlacementPlan next;
+    NativeCourseDynamicSnapshot snapshot;
+    PlacementOverlayContext overlay_context;
     NativeCourseCornerOverlay current_overlay;
     unsigned remaining;
     uint8_t transition;
     bool placement = false;
 
-    memset(&next, 0, sizeof(next));
     if (body == NULL || lifecycle == NULL || progress == NULL ||
         state == NULL || course == NULL || runtime == NULL ||
         dynamic_runtime == NULL || occupancy == NULL || plan == NULL ||
+        plan->_busy ||
         !prepare_storage_disjoint(
             plan, body, lifecycle, progress, state, course, runtime,
             dynamic_runtime, occupancy) ||
@@ -815,8 +1240,9 @@ bool native_arcade_player_placement_hold_prepare(
         body->velocity_z != 0 || body->counter_56 != 0 ||
         body->support != NATIVE_ARCADE_SUPPORT_GROUNDED ||
         body->surface_tag != 0 ||
-        !binding_values(course, runtime, dynamic_runtime,
-                        &next._snapshot, &table) ||
+        !authority_binding_valid(
+            plan, course, runtime, dynamic_runtime, &table) ||
+        !bound_snapshot(dynamic_runtime, &snapshot) ||
         !native_arcade_occupancy_respawn_view(
             occupancy, body->index, &respawn_occupancy)) {
         return false;
@@ -831,8 +1257,10 @@ bool native_arcade_player_placement_hold_prepare(
         return false;
     }
 
-    current_overlay =
-        native_course_dynamic_snapshot_overlay_current(&next._snapshot);
+    next = *plan;
+    next._snapshot = snapshot;
+    current_overlay = placement_overlay_current(
+        &next._snapshot, course, &overlay_context);
     next._before_body = *body;
     next._before_lifecycle = *lifecycle;
     next._before_progress = *progress;
@@ -841,6 +1269,7 @@ bool native_arcade_player_placement_hold_prepare(
     next._prepared_lifecycle = *lifecycle;
     next._prepared_progress = *progress;
     next._prepared_state = *state;
+    memset(&next._target, 0, sizeof(next._target));
     if (remaining != 0) --remaining;
     next._prepared_body.counter_57 = (int8_t)remaining;
     if (remaining != 0) {
@@ -929,6 +1358,30 @@ static void restore_public_inputs(
     *state = plan->_before_state;
 }
 
+static void consume_pending_operation(
+    NativeArcadePlayerPlacementPlan *plan)
+{
+    plan->_operation = 0;
+    plan->_transition = 0;
+    plan->_pending = false;
+    plan->_requires_layer_side_effect = false;
+    plan->_target_valid = false;
+    plan->_busy = false;
+    plan->_scroll_axis = 0;
+    memset(&plan->_snapshot, 0, sizeof(plan->_snapshot));
+    memset(&plan->_before_body, 0, sizeof(plan->_before_body));
+    memset(&plan->_before_lifecycle, 0, sizeof(plan->_before_lifecycle));
+    memset(&plan->_before_progress, 0, sizeof(plan->_before_progress));
+    memset(&plan->_before_state, 0, sizeof(plan->_before_state));
+    memset(&plan->_prepared_body, 0, sizeof(plan->_prepared_body));
+    memset(&plan->_prepared_lifecycle, 0,
+           sizeof(plan->_prepared_lifecycle));
+    memset(&plan->_prepared_progress, 0, sizeof(plan->_prepared_progress));
+    memset(&plan->_prepared_state, 0, sizeof(plan->_prepared_state));
+    memset(&plan->_target, 0, sizeof(plan->_target));
+    plan->_seal = plan_seal(plan);
+}
+
 bool native_arcade_player_placement_finalize(
     NativeArcadePlayerPlacementPlan *plan,
     NativeArcadeBody *body,
@@ -973,6 +1426,9 @@ bool native_arcade_player_placement_finalize(
         view.transition = plan->_transition;
         view.target_valid = true;
         view.requires_layer_side_effect = true;
+        view.runtime_race = plan->_runtime_race;
+        view.runtime_identity = plan->_runtime_identity;
+        view.tables_identity = plan->_tables_identity;
         plan->_busy = true;
         plan->_seal = plan_seal(plan);
         callback_ok = layer_side_effect(layer_side_effect_context, &view);
@@ -1027,6 +1483,6 @@ bool native_arcade_player_placement_finalize(
     *progress = next_progress;
     *state = next_state;
     *result = next_result;
-    native_arcade_player_placement_plan_init(plan);
+    consume_pending_operation(plan);
     return true;
 }

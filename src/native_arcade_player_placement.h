@@ -6,6 +6,7 @@
 #include "native_arcade_runtime.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /*
@@ -21,6 +22,8 @@ enum {
     NATIVE_ARCADE_PLAYER_PLACEMENT_CUE_ORDINARY = 0x3D,
     NATIVE_ARCADE_PLAYER_PLACEMENT_HOLD_ORDINARY = 48,
     NATIVE_ARCADE_PLAYER_PLACEMENT_HOLD_SPECIAL = 24,
+    /* A bound Practice/Beginner graph currently needs fewer than 48 ranges. */
+    NATIVE_ARCADE_PLAYER_PLACEMENT_AUTHORITY_RANGES = 64,
 };
 
 /* Raw player fields reset by FUN_25B40, projection history at +$1E and the
@@ -61,13 +64,17 @@ typedef struct NativeArcadePlayerPlacementPreparedView {
     uint8_t transition;
     bool target_valid;
     bool requires_layer_side_effect;
+    uint8_t runtime_race;
+    uint64_t runtime_identity;
+    uint64_t tables_identity;
 } NativeArcadePlayerPlacementPreparedView;
 
 /*
  * The callback runs synchronously on caller-owned transaction scratch. The
- * prepared view is read-only placement state after projection refresh and
- * before cue/$5A/state-4/$D2. Returning false vetoes publication. Any external
- * scratch changes are the caller's transaction responsibility.
+ * prepared view is read-only placement state plus sealed runtime race/table
+ * evidence after projection refresh and before cue/$5A/state-4/$D2. Returning
+ * false vetoes publication. Any external scratch changes are the caller's
+ * transaction responsibility.
  */
 typedef bool (*NativeArcadePlayerPlacementLayerSideEffect)(
     void *context,
@@ -77,16 +84,21 @@ typedef bool (*NativeArcadePlayerPlacementLayerSideEffect)(
  * Checked, sealed pending plan. Members are exposed for stack allocation and
  * independent audit, but callers must treat every underscore member as
  * private. Semantic value mutation invalidates the seal; operational pointers
- * are revalidated against the stored binding identities and snapshot.
+ * are revalidated against the one-time certified authority graph, stored
+ * binding identities and fresh snapshot.
  */
 typedef struct NativeArcadePlayerPlacementPlan {
     uint64_t _seal;
     uint32_t _schema;
     uint8_t _operation;
     uint8_t _transition;
+    bool _bound;
+    bool _pending;
     bool _requires_layer_side_effect;
     bool _target_valid;
     bool _busy;
+    uint8_t _runtime_race;
+    uint8_t _authority_range_count;
     int16_t _scroll_axis;
     const NativeCourseAsset *_course;
     const NativeArcadeRuntime *_runtime;
@@ -101,6 +113,10 @@ typedef struct NativeArcadePlayerPlacementPlan {
     uint64_t _tables_identity;
     uint64_t _respawn_identity;
     uint32_t _respawn_byte_count;
+    const void *_authority_pointers[
+        NATIVE_ARCADE_PLAYER_PLACEMENT_AUTHORITY_RANGES];
+    size_t _authority_sizes[
+        NATIVE_ARCADE_PLAYER_PLACEMENT_AUTHORITY_RANGES];
     NativeCourseDynamicSnapshot _snapshot;
     NativeArcadeBody _before_body;
     NativeArcadePlayerLifecycle _before_lifecycle;
@@ -117,6 +133,20 @@ void native_arcade_player_placement_state_init(
     NativeArcadePlayerPlacementState *state);
 void native_arcade_player_placement_plan_init(
     NativeArcadePlayerPlacementPlan *plan);
+
+/*
+ * One-time immutable-authority certification for a player-owned plan slot.
+ * Validation covers the complete course/runtime/table/dynamic pointer graph
+ * and proves every retained descriptor/backing range disjoint from plan.
+ * Failure leaves plan and all authorities unchanged. The bound plan is reused
+ * across prepare/finalize bodies; successful finalization consumes only the
+ * pending operation, not this authority capability.
+ */
+bool native_arcade_player_placement_plan_bind(
+    NativeArcadePlayerPlacementPlan *plan,
+    const NativeCourseAsset *course,
+    const NativeArcadeRuntime *runtime,
+    const NativeCourseDynamicRuntime *dynamic_runtime);
 
 /* Placement/retry targets are rechecked against this bound table. */
 bool native_arcade_player_placement_result_valid(
@@ -135,10 +165,9 @@ bool native_arcade_player_placement_plan_view(
 
 /*
  * FUN_25BAE mode-4 prefix through projection refresh. Runtime validation is
- * mandatory for DYNAMIC|RESPAWN, the canonical respawn table is derived from
- * runtime->tables, and the current snapshot is captured internally from the
- * bound dynamic-runtime owner. Failure leaves every public input and plan
- * unchanged.
+ * The supplied authority tuple must equal plan_bind's certified tuple. The
+ * canonical respawn table and current snapshot are derived internally from
+ * that binding. Failure leaves every public input and plan unchanged.
  */
 bool native_arcade_player_place_mode4_prepare(
     const NativeArcadeBody *body,

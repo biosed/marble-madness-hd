@@ -1,4 +1,5 @@
 #include "levels_arcade_preview.h"
+#include "native_arcade_dispatch_tables.h"
 #include "native_arcade_player_placement.h"
 #include "native_arcade_runtime.h"
 #include "native_course_dynamic.h"
@@ -6,9 +7,17 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static int failures;
+
+enum {
+    RELEASE_BENCHMARK_ITERATIONS = 256,
+};
+
+#define RELEASE_PLAYER_BODY_BUDGET_NS UINT64_C(70000)
 
 #define CHECK(condition, ...)                                                \
     do {                                                                     \
@@ -170,6 +179,10 @@ typedef struct LayerEffectProbe {
     uint8_t expected_body_state;
     uint8_t expected_animation;
     uint16_t expected_counter;
+    uint8_t expected_race;
+    uint64_t expected_runtime_identity;
+    uint64_t expected_tables_identity;
+    bool check_binding;
     bool fail;
 } LayerEffectProbe;
 
@@ -202,6 +215,13 @@ static bool layer_effect_probe(
     CHECK(prepared->body->layer == prepared->progress->live_layer &&
               prepared->body->layer == prepared->target->layer,
           "side effect sees the prepared placed layer");
+    if (probe->check_binding) {
+        CHECK(prepared->runtime_race == probe->expected_race &&
+                  prepared->runtime_identity ==
+                      probe->expected_runtime_identity &&
+                  prepared->tables_identity == probe->expected_tables_identity,
+              "side effect sees sealed runtime race/table binding evidence");
+    }
     return !probe->fail;
 }
 
@@ -226,6 +246,15 @@ static bool aliasing_layer_effect_probe(
     return boundary_ok && aliasing->callback_result;
 }
 
+static bool bind_plan(NativeArcadePlayerPlacementPlan *plan,
+                      const CourseFixture *course)
+{
+    native_arcade_player_placement_plan_init(plan);
+    return native_arcade_player_placement_plan_bind(
+        plan, course->level->course, course->level->arcade_runtime,
+        &course->runtime);
+}
+
 static bool commit_mode4(PlayerFixture *player,
                          const CourseFixture *course,
                          int16_t scroll_axis,
@@ -238,9 +267,15 @@ static bool commit_mode4(PlayerFixture *player,
         .expected_body_state = player->body.state,
         .expected_animation = player->lifecycle.animation,
         .expected_counter = player->placement.placement_counter_d2,
+        .expected_race = course->level->arcade_runtime->race,
+        .expected_runtime_identity =
+            course->level->arcade_runtime->identity,
+        .expected_tables_identity =
+            course->level->arcade_runtime->tables_identity,
+        .check_binding = true,
     };
-    native_arcade_player_placement_plan_init(&plan);
-    if (!native_arcade_player_place_mode4_prepare(
+    if (!bind_plan(&plan, course) ||
+        !native_arcade_player_place_mode4_prepare(
             &player->body, &player->lifecycle, &player->progress,
             &player->placement, course->level->course,
             course->level->arcade_runtime, &course->runtime,
@@ -251,7 +286,13 @@ static bool commit_mode4(PlayerFixture *player,
           "prepare leaves every public player input unchanged");
     CHECK(native_arcade_player_placement_plan_view(&plan, &view) &&
               view.transition == NATIVE_ARCADE_PLAYER_PLACEMENT_PLACED &&
-              view.requires_layer_side_effect,
+              view.requires_layer_side_effect &&
+              view.runtime_race ==
+                  course->level->arcade_runtime->race &&
+              view.runtime_identity ==
+                  course->level->arcade_runtime->identity &&
+              view.tables_identity ==
+                  course->level->arcade_runtime->tables_identity,
           "prepared initial placement requires the exact seam");
     if (!native_arcade_player_placement_finalize(
             &plan, &player->body, &player->lifecycle, &player->progress,
@@ -279,8 +320,8 @@ static bool commit_hold_body(PlayerFixture *player,
     };
     NativeArcadePlayerPlacementLayerSideEffect effect = NULL;
     void *effect_context = NULL;
-    native_arcade_player_placement_plan_init(&plan);
-    if (!native_arcade_player_placement_hold_prepare(
+    if (!bind_plan(&plan, course) ||
+        !native_arcade_player_placement_hold_prepare(
             &player->body, &player->lifecycle, &player->progress,
             &player->placement, course->level->course,
             course->level->arcade_runtime, &course->runtime,
@@ -315,13 +356,12 @@ static void expect_prepare_failure(
     PlayerFixture before = *player;
     NativeArcadePlayerPlacementPlan plan;
     NativeArcadePlayerPlacementPlan before_plan;
+    (void)scroll_axis;
     memset(&plan, 0x96, sizeof(plan));
     before_plan = plan;
-    CHECK(!native_arcade_player_place_mode4_prepare(
-              &player->body, &player->lifecycle, &player->progress,
-              &player->placement, course, runtime, dynamic_runtime,
-              &player->occupancy, scroll_axis, &plan),
-          "%s rejects prepare", label);
+    CHECK(!native_arcade_player_placement_plan_bind(
+              &plan, course, runtime, dynamic_runtime),
+          "%s rejects authority binding", label);
     CHECK(memcmp(player, &before, sizeof(*player)) == 0 &&
               memcmp(&plan, &before_plan, sizeof(plan)) == 0,
           "%s rolls back player and pending plan", label);
@@ -715,7 +755,7 @@ static void test_floor_failure_rollback(void)
     memset(&result, 0xA5, sizeof(result));
     result_before = result;
     before = player;
-    memset(&plan, 0xA6, sizeof(plan));
+    CHECK(bind_plan(&plan, &course), "bind unresolved-floor plan");
     plan_before = plan;
     CHECK(!native_arcade_player_place_mode4_prepare(
               &player.body, &player.lifecycle, &player.progress,
@@ -982,8 +1022,8 @@ static void test_runtime_snapshot_sealing(void)
     before = player;
     memset(&result, 0x91, sizeof(result));
     result_before = result;
-    native_arcade_player_placement_plan_init(&plan);
-    CHECK(native_arcade_player_place_mode4_prepare(
+    CHECK(bind_plan(&plan, &course) &&
+              native_arcade_player_place_mode4_prepare(
               &player.body, &player.lifecycle, &player.progress,
               &player.placement, course.level->course,
               course.level->arcade_runtime, &course.runtime,
@@ -1062,6 +1102,28 @@ static void test_runtime_snapshot_sealing(void)
                      sizeof(forged_plan)) == 0,
           "semantic validation rejects a post-prepare dynamic-runtime swap");
 
+    forged_plan = plan;
+    forged_plan._runtime_race ^= UINT8_C(1);
+    forged_before = forged_plan;
+    CHECK(!native_arcade_player_placement_plan_view(&forged_plan, &view) &&
+              memcmp(&forged_plan, &forged_before,
+                     sizeof(forged_plan)) == 0,
+          "sealed prepared race evidence rejects tampering");
+    forged_plan = plan;
+    forged_plan._runtime_identity ^= UINT64_C(1);
+    forged_before = forged_plan;
+    CHECK(!native_arcade_player_placement_plan_view(&forged_plan, &view) &&
+              memcmp(&forged_plan, &forged_before,
+                     sizeof(forged_plan)) == 0,
+          "sealed prepared runtime identity rejects tampering");
+    forged_plan = plan;
+    forged_plan._tables_identity ^= UINT64_C(1);
+    forged_before = forged_plan;
+    CHECK(!native_arcade_player_placement_plan_view(&forged_plan, &view) &&
+              memcmp(&forged_plan, &forged_before,
+                     sizeof(forged_plan)) == 0,
+          "sealed prepared table identity rejects tampering");
+
     probe.calls = 0;
     CHECK(native_arcade_player_placement_finalize(
               &plan, &player.body, &player.lifecycle, &player.progress,
@@ -1093,8 +1155,8 @@ static void test_layer_effect_boundary_atomicity(void)
     before = player;
     memset(&result, 0xE1, sizeof(result));
     before_result = result;
-    native_arcade_player_placement_plan_init(&plan);
-    CHECK(native_arcade_player_place_mode4_prepare(
+    CHECK(bind_plan(&plan, &course) &&
+              native_arcade_player_place_mode4_prepare(
               &player.body, &player.lifecycle, &player.progress,
               &player.placement, course.level->course,
               course.level->arcade_runtime, &course.runtime,
@@ -1197,7 +1259,6 @@ static void test_callback_output_alias_rollback(void)
             PlayerFixture before;
             NativeArcadePlayerPlacementPlan plan;
             NativeArcadePlayerPlacementPlan plan_before;
-            NativeArcadePlayerPlacementPlan empty_plan;
             NativeArcadePlayerPlacementResult result;
             NativeArcadePlayerPlacementResult result_before;
             AliasingLayerEffectProbe aliasing;
@@ -1216,8 +1277,8 @@ static void test_callback_output_alias_rollback(void)
             before = player;
             memset(&result, 0xA5, sizeof(result));
             result_before = result;
-            native_arcade_player_placement_plan_init(&plan);
-            CHECK(native_arcade_player_place_mode4_prepare(
+            CHECK(bind_plan(&plan, &course) &&
+                      native_arcade_player_place_mode4_prepare(
                       &player.body, &player.lifecycle, &player.progress,
                       &player.placement, course.level->course,
                       course.level->arcade_runtime, &course.runtime,
@@ -1244,7 +1305,6 @@ static void test_callback_output_alias_rollback(void)
                 .callback_result = callback_success != 0,
             };
             if (callback_success != 0 && target_index == 5) {
-                native_arcade_player_placement_plan_init(&empty_plan);
                 CHECK(native_arcade_player_placement_finalize(
                           &plan, &player.body, &player.lifecycle,
                           &player.progress, &player.placement,
@@ -1252,7 +1312,9 @@ static void test_callback_output_alias_rollback(void)
                           aliasing.probe.calls == 1 &&
                           result.transition ==
                               NATIVE_ARCADE_PLAYER_PLACEMENT_PLACED &&
-                          memcmp(&plan, &empty_plan, sizeof(plan)) == 0,
+                          !native_arcade_player_placement_plan_view(
+                              &plan, &(NativeArcadePlayerPlacementPreparedView){0}) &&
+                          plan._bound && !plan._pending,
                       "successful callback result alias publishes only final result");
                 continue;
             }
@@ -1352,8 +1414,8 @@ static void test_finalize_overlap_case(
     before = player;
     memset(&result, 0xB6, sizeof(result));
     result_before = result;
-    native_arcade_player_placement_plan_init(&source_plan);
-    CHECK(native_arcade_player_place_mode4_prepare(
+    CHECK(bind_plan(&source_plan, &course) &&
+              native_arcade_player_place_mode4_prepare(
               &player.body, &player.lifecycle, &player.progress,
               &player.placement, course.level->course,
               course.level->arcade_runtime, &course.runtime,
@@ -1474,6 +1536,7 @@ static void test_prepare_overlap_case(
     AdversarialStorage storage_before;
     const void *inputs[PREPARE_INPUT_COUNT];
     NativeArcadePlayerPlacementPlan *plan;
+    NativeArcadePlayerPlacementPlan source_plan;
     bool prepared;
     uint8_t layer;
     int16_t x;
@@ -1485,8 +1548,10 @@ static void test_prepare_overlap_case(
     player_fixture(&player, layer, x, y);
     before = player;
     course_before = course;
+    CHECK(bind_plan(&source_plan, &course), "bind prepare-overlap source");
     memset(&storage, 0xD8, sizeof(storage));
     plan = (NativeArcadePlayerPlacementPlan *)&storage.bytes[plan_offset];
+    memcpy(plan, &source_plan, sizeof(source_plan));
     inputs[PREPARE_BODY] = &player.body;
     inputs[PREPARE_LIFECYCLE] = &player.lifecycle;
     inputs[PREPARE_PROGRESS] = &player.progress;
@@ -1547,6 +1612,592 @@ static void test_prepare_all_storage_overlaps(void)
         test_prepare_overlap_case(
             input_class, plan_alignment, 0, true,
             "plan-offset partial");
+    }
+}
+
+typedef enum AuthorityTarget {
+    AUTHORITY_RACE_TABLES = 0,
+    AUTHORITY_REGION_DESCRIPTOR,
+    AUTHORITY_REGION_BYTES,
+    AUTHORITY_RESPAWN_DESCRIPTOR,
+    AUTHORITY_RESPAWN_BYTES,
+    AUTHORITY_DISPATCHER_DESCRIPTOR,
+    AUTHORITY_DISPATCHER_RECORDS,
+    AUTHORITY_DYNAMIC_SIDECAR,
+    AUTHORITY_DYNAMIC_PROGRAMS,
+    AUTHORITY_DYNAMIC_STATES,
+    AUTHORITY_DYNAMIC_SPANS,
+    AUTHORITY_DYNAMIC_WORDS,
+    AUTHORITY_DYNAMIC_STEPS,
+    AUTHORITY_DYNAMIC_BINDINGS,
+    AUTHORITY_DYNAMIC_VARIANTS,
+    AUTHORITY_COURSE_NAME,
+    AUTHORITY_COURSE_TYPES,
+    AUTHORITY_COURSE_PATCHES,
+    AUTHORITY_COURSE_HEIGHTS,
+    AUTHORITY_COURSE_CELLS,
+    AUTHORITY_COURSE_WALLS,
+    AUTHORITY_COURSE_ROUTE,
+    AUTHORITY_COURSE_EXTENSION,
+    AUTHORITY_COURSE_CORNERS_I32,
+    AUTHORITY_COURSE_RENDER_MASKS,
+    AUTHORITY_COURSE_PATCH_EXTENSIONS,
+    AUTHORITY_COURSE_WALL_BOXES,
+    AUTHORITY_TARGET_COUNT,
+} AuthorityTarget;
+
+static const char *const authority_target_labels[AUTHORITY_TARGET_COUNT] = {
+    "race tables",
+    "region descriptor",
+    "region bytes",
+    "respawn descriptor",
+    "respawn bytes",
+    "dispatcher descriptor",
+    "dispatcher records",
+    "dynamic sidecar",
+    "dynamic programs",
+    "dynamic states",
+    "dynamic spans",
+    "dynamic words",
+    "dynamic steps",
+    "dynamic bindings",
+    "dynamic variants",
+    "course name",
+    "course types",
+    "course patches",
+    "course heights",
+    "course cells",
+    "course walls",
+    "course route",
+    "course extension",
+    "course i32 corners",
+    "course render masks",
+    "course patch extensions",
+    "course wall boxes",
+};
+
+typedef struct AuthorityFixture {
+    CourseFixture base;
+    NativeCourseAsset course;
+    NativeCourseExtension extension;
+    NativeArcadeRuntime runtime;
+    NativeArcadeRaceTables tables;
+    NativeArcadeRegionTable region;
+    NativeArcadeRespawnTable respawn;
+    NativeArcadeDispatcherTable dispatcher;
+    NativeCourseDynamicSidecar sidecar;
+    NativeCourseDynamicProgram programs[NATIVE_COURSE_DYNAMIC_MAX_OWNERS];
+    NativeCourseDynamicStatePatch states[256];
+    NativeCourseDynamicWordSpan spans[NATIVE_COURSE_DYNAMIC_WORD_COUNT];
+    NativeCourseDynamicStep steps[256];
+} AuthorityFixture;
+
+static bool authority_fixture(AuthorityFixture *fixture)
+{
+    memset(fixture, 0, sizeof(*fixture));
+    if (!course_fixture(&fixture->base, NATIVE_ARCADE_PREVIEW_PRACTICE)) {
+        return false;
+    }
+    fixture->course = *fixture->base.level->course;
+    fixture->extension = *fixture->course.extension;
+    fixture->course.extension = &fixture->extension;
+    fixture->runtime = *fixture->base.level->arcade_runtime;
+    fixture->tables = *fixture->runtime.tables;
+    fixture->region = *fixture->tables.region;
+    fixture->respawn = *fixture->tables.respawn;
+    fixture->dispatcher = *fixture->tables.dispatcher;
+    fixture->sidecar = *fixture->runtime.dynamic;
+    fixture->tables.region = &fixture->region;
+    fixture->tables.respawn = &fixture->respawn;
+    fixture->tables.dispatcher = &fixture->dispatcher;
+    fixture->runtime.tables = &fixture->tables;
+    fixture->runtime.dynamic = &fixture->sidecar;
+    fixture->base.runtime.sidecar = &fixture->sidecar;
+    return native_arcade_runtime_validate(
+               &fixture->runtime, &fixture->course,
+               NATIVE_ARCADE_RUNTIME_DYNAMIC |
+                   NATIVE_ARCADE_RUNTIME_RESPAWN) &&
+           native_course_dynamic_snapshot(
+               &fixture->base.runtime, &fixture->base.snapshot);
+}
+
+static bool authority_target_spec(
+    const AuthorityFixture *fixture, AuthorityTarget target,
+    const void **source, size_t *size, size_t *alignment)
+{
+    const NativeCourseDynamicProgram *program =
+        &fixture->sidecar.programs[0];
+    const NativeCourseDynamicStatePatch *state = &program->states[0];
+    const NativeCourseDynamicWordSpan *span = &state->spans[0];
+#define AUTHORITY_SPEC(pointer, count, type)                              \
+    do {                                                                  \
+        *source = (pointer);                                              \
+        *size = (count) * sizeof(type);                                   \
+        *alignment = _Alignof(type);                                      \
+        return *source != NULL && *size != 0;                             \
+    } while (0)
+    switch (target) {
+    case AUTHORITY_RACE_TABLES:
+        AUTHORITY_SPEC(&fixture->tables, 1, NativeArcadeRaceTables);
+    case AUTHORITY_REGION_DESCRIPTOR:
+        AUTHORITY_SPEC(&fixture->region, 1, NativeArcadeRegionTable);
+    case AUTHORITY_REGION_BYTES:
+        AUTHORITY_SPEC(fixture->region.bytes, fixture->region.byte_count,
+                       uint8_t);
+    case AUTHORITY_RESPAWN_DESCRIPTOR:
+        AUTHORITY_SPEC(&fixture->respawn, 1, NativeArcadeRespawnTable);
+    case AUTHORITY_RESPAWN_BYTES:
+        AUTHORITY_SPEC(fixture->respawn.bytes, fixture->respawn.byte_count,
+                       uint8_t);
+    case AUTHORITY_DISPATCHER_DESCRIPTOR:
+        AUTHORITY_SPEC(&fixture->dispatcher, 1,
+                       NativeArcadeDispatcherTable);
+    case AUTHORITY_DISPATCHER_RECORDS:
+        AUTHORITY_SPEC(fixture->dispatcher.records,
+                       fixture->dispatcher.record_count,
+                       NativeArcadeDispatcherRecord);
+    case AUTHORITY_DYNAMIC_SIDECAR:
+        AUTHORITY_SPEC(&fixture->sidecar, 1, NativeCourseDynamicSidecar);
+    case AUTHORITY_DYNAMIC_PROGRAMS:
+        AUTHORITY_SPEC(fixture->sidecar.programs,
+                       fixture->sidecar.program_count,
+                       NativeCourseDynamicProgram);
+    case AUTHORITY_DYNAMIC_STATES:
+        AUTHORITY_SPEC(program->states, program->state_count,
+                       NativeCourseDynamicStatePatch);
+    case AUTHORITY_DYNAMIC_SPANS:
+        AUTHORITY_SPEC(state->spans, state->span_count,
+                       NativeCourseDynamicWordSpan);
+    case AUTHORITY_DYNAMIC_WORDS:
+        AUTHORITY_SPEC(span->words, span->word_count, uint16_t);
+    case AUTHORITY_DYNAMIC_STEPS:
+        AUTHORITY_SPEC(program->steps, program->step_count,
+                       NativeCourseDynamicStep);
+    case AUTHORITY_DYNAMIC_BINDINGS:
+        AUTHORITY_SPEC(fixture->sidecar.bindings,
+                       fixture->sidecar.binding_count,
+                       NativeCourseDynamicCornerBinding);
+    case AUTHORITY_DYNAMIC_VARIANTS:
+        AUTHORITY_SPEC(fixture->sidecar.variants,
+                       fixture->sidecar.variant_count,
+                       NativeCourseDynamicCornerVariant);
+    case AUTHORITY_COURSE_NAME:
+        AUTHORITY_SPEC(fixture->course.name, fixture->course.name_length,
+                       char);
+    case AUTHORITY_COURSE_TYPES:
+        AUTHORITY_SPEC(fixture->course.types, fixture->course.type_count,
+                       NativeCourseType);
+    case AUTHORITY_COURSE_PATCHES:
+        AUTHORITY_SPEC(fixture->course.patches, fixture->course.patch_count,
+                       NativeCoursePatch);
+    case AUTHORITY_COURSE_HEIGHTS:
+        AUTHORITY_SPEC(fixture->course.height_deltas_q,
+                       fixture->course.height_delta_count, int16_t);
+    case AUTHORITY_COURSE_CELLS:
+        AUTHORITY_SPEC(fixture->course.cells, fixture->course.cell_count,
+                       NativeCourseCell);
+    case AUTHORITY_COURSE_WALLS:
+        AUTHORITY_SPEC(fixture->course.walls, fixture->course.wall_count,
+                       NativeCourseWall);
+    case AUTHORITY_COURSE_ROUTE:
+        AUTHORITY_SPEC(fixture->course.route, fixture->course.route_count,
+                       NativeCourseRouteNode);
+    case AUTHORITY_COURSE_EXTENSION:
+        AUTHORITY_SPEC(&fixture->extension, 1, NativeCourseExtension);
+    case AUTHORITY_COURSE_CORNERS_I32:
+        AUTHORITY_SPEC(fixture->extension.cell_corner_deltas_q32,
+                       fixture->extension.cell_corner_delta_q32_count,
+                       int32_t);
+    case AUTHORITY_COURSE_RENDER_MASKS:
+        AUTHORITY_SPEC(fixture->extension.render_triangle_masks,
+                       fixture->extension.render_triangle_mask_count,
+                       uint8_t);
+    case AUTHORITY_COURSE_PATCH_EXTENSIONS:
+        AUTHORITY_SPEC(fixture->extension.patch_extensions,
+                       fixture->extension.patch_extension_count,
+                       NativeCoursePatchExtension);
+    case AUTHORITY_COURSE_WALL_BOXES:
+        AUTHORITY_SPEC(fixture->extension.wall_collision_boxes,
+                       fixture->extension.wall_collision_box_count,
+                       NativeCourseWallCollisionBox);
+    default:
+        return false;
+    }
+#undef AUTHORITY_SPEC
+}
+
+static bool authority_relocate(
+    AuthorityFixture *fixture, AuthorityTarget target, void *storage)
+{
+    const void *source;
+    size_t size;
+    size_t alignment;
+    NativeCourseDynamicProgram *program;
+    NativeCourseDynamicStatePatch *state;
+    NativeCourseDynamicWordSpan *span;
+    if (!authority_target_spec(
+            fixture, target, &source, &size, &alignment)) {
+        return false;
+    }
+    (void)alignment;
+    memcpy(storage, source, size);
+    switch (target) {
+    case AUTHORITY_RACE_TABLES:
+        fixture->runtime.tables = storage;
+        break;
+    case AUTHORITY_REGION_DESCRIPTOR:
+        fixture->tables.region = storage;
+        break;
+    case AUTHORITY_REGION_BYTES:
+        fixture->region.bytes = storage;
+        break;
+    case AUTHORITY_RESPAWN_DESCRIPTOR:
+        fixture->tables.respawn = storage;
+        break;
+    case AUTHORITY_RESPAWN_BYTES:
+        fixture->respawn.bytes = storage;
+        break;
+    case AUTHORITY_DISPATCHER_DESCRIPTOR:
+        fixture->tables.dispatcher = storage;
+        break;
+    case AUTHORITY_DISPATCHER_RECORDS:
+        fixture->dispatcher.records = storage;
+        break;
+    case AUTHORITY_DYNAMIC_SIDECAR:
+        fixture->runtime.dynamic = storage;
+        fixture->base.runtime.sidecar = storage;
+        break;
+    case AUTHORITY_DYNAMIC_PROGRAMS:
+        fixture->sidecar.programs = storage;
+        break;
+    case AUTHORITY_DYNAMIC_STATES:
+    case AUTHORITY_DYNAMIC_SPANS:
+    case AUTHORITY_DYNAMIC_WORDS:
+    case AUTHORITY_DYNAMIC_STEPS:
+        memcpy(fixture->programs, fixture->sidecar.programs,
+               fixture->sidecar.program_count * sizeof(fixture->programs[0]));
+        fixture->sidecar.programs = fixture->programs;
+        program = &fixture->programs[0];
+        if (target == AUTHORITY_DYNAMIC_STATES) {
+            program->states = storage;
+            break;
+        }
+        if (target == AUTHORITY_DYNAMIC_STEPS) {
+            program->steps = storage;
+            break;
+        }
+        memcpy(fixture->states, program->states,
+               program->state_count * sizeof(fixture->states[0]));
+        program->states = fixture->states;
+        state = &fixture->states[0];
+        if (target == AUTHORITY_DYNAMIC_SPANS) {
+            state->spans = storage;
+            break;
+        }
+        memcpy(fixture->spans, state->spans,
+               state->span_count * sizeof(fixture->spans[0]));
+        state->spans = fixture->spans;
+        span = &fixture->spans[0];
+        span->words = storage;
+        break;
+    case AUTHORITY_DYNAMIC_BINDINGS:
+        fixture->sidecar.bindings = storage;
+        break;
+    case AUTHORITY_DYNAMIC_VARIANTS:
+        fixture->sidecar.variants = storage;
+        break;
+    case AUTHORITY_COURSE_NAME:
+        fixture->course.name = storage;
+        break;
+    case AUTHORITY_COURSE_TYPES:
+        fixture->course.types = storage;
+        break;
+    case AUTHORITY_COURSE_PATCHES:
+        fixture->course.patches = storage;
+        break;
+    case AUTHORITY_COURSE_HEIGHTS:
+        fixture->course.height_deltas_q = storage;
+        break;
+    case AUTHORITY_COURSE_CELLS:
+        fixture->course.cells = storage;
+        break;
+    case AUTHORITY_COURSE_WALLS:
+        fixture->course.walls = storage;
+        break;
+    case AUTHORITY_COURSE_ROUTE:
+        fixture->course.route = storage;
+        break;
+    case AUTHORITY_COURSE_EXTENSION:
+        fixture->course.extension = storage;
+        break;
+    case AUTHORITY_COURSE_CORNERS_I32:
+        fixture->extension.cell_corner_deltas_q32 = storage;
+        break;
+    case AUTHORITY_COURSE_RENDER_MASKS:
+        fixture->extension.render_triangle_masks = storage;
+        break;
+    case AUTHORITY_COURSE_PATCH_EXTENSIONS:
+        fixture->extension.patch_extensions = storage;
+        break;
+    case AUTHORITY_COURSE_WALL_BOXES:
+        fixture->extension.wall_collision_boxes = storage;
+        break;
+    default:
+        return false;
+    }
+    return true;
+}
+
+static void test_authority_overlap_case(
+    AuthorityTarget target, bool partial)
+{
+    AuthorityFixture fixture;
+    NativeArcadePlayerPlacementPlan *plan;
+    NativeCourseDynamicSnapshot snapshot;
+    const void *source;
+    unsigned char *arena;
+    unsigned char *before;
+    size_t target_size;
+    size_t target_alignment;
+    size_t common_alignment;
+    size_t target_offset;
+    size_t arena_size;
+
+    CHECK(authority_fixture(&fixture), "authority fixture %s",
+          authority_target_labels[target]);
+    CHECK(authority_target_spec(
+              &fixture, target, &source, &target_size, &target_alignment),
+          "authority target spec %s", authority_target_labels[target]);
+    common_alignment = target_alignment >
+                               _Alignof(NativeArcadePlayerPlacementPlan)
+                           ? target_alignment
+                           : _Alignof(NativeArcadePlayerPlacementPlan);
+    target_offset = partial ? common_alignment : 0;
+    arena_size = target_offset + target_size +
+                 sizeof(NativeArcadePlayerPlacementPlan) + common_alignment;
+    arena = malloc(arena_size);
+    before = malloc(arena_size);
+    CHECK(arena != NULL && before != NULL, "allocate authority arena %s",
+          authority_target_labels[target]);
+    if (arena == NULL || before == NULL) {
+        free(arena);
+        free(before);
+        return;
+    }
+    memset(arena, 0xE7, arena_size);
+    CHECK(authority_relocate(&fixture, target, arena + target_offset),
+          "relocate authority %s", authority_target_labels[target]);
+    plan = (NativeArcadePlayerPlacementPlan *)arena;
+    memcpy(before, arena, arena_size);
+    CHECK(!native_arcade_player_placement_plan_bind(
+              plan, &fixture.course, &fixture.runtime,
+              &fixture.base.runtime) &&
+              memcmp(arena, before, arena_size) == 0 &&
+              native_arcade_runtime_validate(
+                  &fixture.runtime, &fixture.course,
+                  NATIVE_ARCADE_RUNTIME_DYNAMIC |
+                      NATIVE_ARCADE_RUNTIME_RESPAWN) &&
+              native_course_dynamic_snapshot(
+                  &fixture.base.runtime, &snapshot),
+          "bind rejects %s %s overlap without authority mutation",
+          authority_target_labels[target], partial ? "partial" : "exact");
+    free(before);
+    free(arena);
+}
+
+static void test_transitive_authority_overlaps(void)
+{
+    AuthorityTarget target;
+    for (target = 0; target < AUTHORITY_TARGET_COUNT; ++target) {
+        test_authority_overlap_case(target, false);
+        test_authority_overlap_case(target, true);
+    }
+}
+
+static void test_authority_adjacency(void)
+{
+    AuthorityFixture fixture;
+    NativeArcadePlayerPlacementPlan *plan;
+    NativeArcadeRaceTables *tables;
+    unsigned char *arena;
+    size_t arena_size = sizeof(*plan) + sizeof(*tables);
+    CHECK(authority_fixture(&fixture), "authority adjacency fixture");
+    arena = malloc(arena_size);
+    CHECK(arena != NULL, "allocate authority adjacency arena");
+    if (arena == NULL) return;
+    memset(arena, 0, arena_size);
+    plan = (NativeArcadePlayerPlacementPlan *)arena;
+    tables = (NativeArcadeRaceTables *)(arena + sizeof(*plan));
+    *tables = fixture.tables;
+    fixture.runtime.tables = tables;
+    CHECK(native_arcade_player_placement_plan_bind(
+              plan, &fixture.course, &fixture.runtime,
+              &fixture.base.runtime) &&
+              native_arcade_runtime_validate(
+                  &fixture.runtime, &fixture.course,
+                  NATIVE_ARCADE_RUNTIME_DYNAMIC |
+                      NATIVE_ARCADE_RUNTIME_RESPAWN),
+          "plan ending at authority start is disjoint");
+    free(arena);
+
+    CHECK(authority_fixture(&fixture), "reverse authority adjacency fixture");
+    arena = malloc(arena_size);
+    CHECK(arena != NULL, "allocate reverse authority adjacency arena");
+    if (arena == NULL) return;
+    memset(arena, 0, arena_size);
+    tables = (NativeArcadeRaceTables *)arena;
+    plan = (NativeArcadePlayerPlacementPlan *)(arena + sizeof(*tables));
+    *tables = fixture.tables;
+    fixture.runtime.tables = tables;
+    CHECK(native_arcade_player_placement_plan_bind(
+              plan, &fixture.course, &fixture.runtime,
+              &fixture.base.runtime) &&
+              native_arcade_runtime_validate(
+                  &fixture.runtime, &fixture.course,
+                  NATIVE_ARCADE_RUNTIME_DYNAMIC |
+                      NATIVE_ARCADE_RUNTIME_RESPAWN),
+          "authority ending at plan start is disjoint");
+    free(arena);
+}
+
+static uint64_t wall_time_ns(void)
+{
+    struct timespec value;
+    if (timespec_get(&value, TIME_UTC) != TIME_UTC) return 0;
+    return (uint64_t)value.tv_sec * UINT64_C(1000000000) +
+           (uint64_t)value.tv_nsec;
+}
+
+static bool benchmark_pb_noop(
+    void *context, const NativeArcadePlayerPlacementPreparedView *prepared)
+{
+    const NativeArcadeRuntime *runtime = context;
+    return runtime != NULL && prepared != NULL &&
+           prepared->requires_layer_side_effect &&
+           prepared->runtime_race == runtime->race &&
+           prepared->runtime_race <= NATIVE_ARCADE_RACE_BEGINNER &&
+           prepared->runtime_identity == runtime->identity &&
+           prepared->tables_identity == runtime->tables_identity;
+}
+
+static uint64_t benchmark_prepare(bool hold, int8_t raw_hold,
+                                  uint8_t player_count)
+{
+    CourseFixture course;
+    PlayerFixture player;
+    NativeArcadePlayerPlacementPlan plan;
+    NativeArcadePlayerPlacementResult result;
+    PlayerFixture body_input;
+    uint8_t layer;
+    int16_t x;
+    int16_t y;
+    uint64_t start;
+    uint64_t end;
+    unsigned iteration;
+    bool ok = true;
+
+    if (!course_fixture(&course, NATIVE_ARCADE_PREVIEW_PRACTICE)) {
+        return UINT64_MAX;
+    }
+    first_query(course.table, &layer, &x, &y);
+    player_fixture(&player, layer, x, y);
+    if (hold) {
+        if (!commit_mode4(&player, &course, -16144, &result)) {
+            return UINT64_MAX;
+        }
+        player.body.counter_57 = raw_hold;
+    }
+    player.occupancy.player_count = player_count;
+    if (player_count == 2) {
+        player.occupancy.players[1].present = true;
+        player.occupancy.players[1].word_x = INT16_MAX;
+        player.occupancy.players[1].word_y = INT16_MIN;
+    }
+    if (!bind_plan(&plan, &course)) return UINT64_MAX;
+    body_input = player;
+    for (iteration = 0; iteration < 8; ++iteration) {
+        player = body_input;
+        if (hold) {
+            ok = ok && native_arcade_player_placement_hold_prepare(
+                &player.body, &player.lifecycle, &player.progress,
+                &player.placement, course.level->course,
+                course.level->arcade_runtime, &course.runtime,
+                &player.occupancy, -16144, &plan) &&
+                 native_arcade_player_placement_finalize(
+                     &plan, &player.body, &player.lifecycle,
+                     &player.progress, &player.placement, NULL, NULL,
+                     &result);
+        } else {
+            ok = ok && native_arcade_player_place_mode4_prepare(
+                &player.body, &player.lifecycle, &player.progress,
+                &player.placement, course.level->course,
+                course.level->arcade_runtime, &course.runtime,
+                &player.occupancy, -16144, &plan) &&
+                 native_arcade_player_placement_finalize(
+                     &plan, &player.body, &player.lifecycle,
+                     &player.progress, &player.placement,
+                     benchmark_pb_noop,
+                     (void *)course.level->arcade_runtime, &result);
+        }
+    }
+    start = wall_time_ns();
+    for (iteration = 0; iteration < RELEASE_BENCHMARK_ITERATIONS;
+         ++iteration) {
+        player = body_input;
+        if (hold) {
+            ok = ok && native_arcade_player_placement_hold_prepare(
+                &player.body, &player.lifecycle, &player.progress,
+                &player.placement, course.level->course,
+                course.level->arcade_runtime, &course.runtime,
+                &player.occupancy, -16144, &plan) &&
+                 native_arcade_player_placement_finalize(
+                     &plan, &player.body, &player.lifecycle,
+                     &player.progress, &player.placement, NULL, NULL,
+                     &result);
+        } else {
+            ok = ok && native_arcade_player_place_mode4_prepare(
+                &player.body, &player.lifecycle, &player.progress,
+                &player.placement, course.level->course,
+                course.level->arcade_runtime, &course.runtime,
+                &player.occupancy, -16144, &plan) &&
+                 native_arcade_player_placement_finalize(
+                     &plan, &player.body, &player.lifecycle,
+                     &player.progress, &player.placement,
+                     benchmark_pb_noop,
+                     (void *)course.level->arcade_runtime, &result);
+        }
+    }
+    end = wall_time_ns();
+    if (!ok || start == 0 || end < start) return UINT64_MAX;
+    return (end - start) / RELEASE_BENCHMARK_ITERATIONS;
+}
+
+static void test_release_hot_path_bound(void)
+{
+    uint64_t mode4_one = benchmark_prepare(false, 0, 1);
+    uint64_t mode4_two = benchmark_prepare(false, 0, 2);
+    uint64_t hold48_one = benchmark_prepare(true, 0x64, 1);
+    uint64_t hold48_two = benchmark_prepare(true, 0x64, 2);
+    uint64_t hold24_one = benchmark_prepare(true, 0x65, 1);
+    uint64_t hold24_two = benchmark_prepare(true, 0x65, 2);
+    uint64_t samples[] = {
+        mode4_one, mode4_two, hold48_one,
+        hold48_two, hold24_one, hold24_two,
+    };
+    size_t sample;
+    printf("release placement body ns/player: mode4=%llu/%llu "
+           "hold48=%llu/%llu hold24=%llu/%llu (one/two players)\n",
+           (unsigned long long)mode4_one,
+           (unsigned long long)mode4_two,
+           (unsigned long long)hold48_one,
+           (unsigned long long)hold48_two,
+           (unsigned long long)hold24_one,
+           (unsigned long long)hold24_two);
+    for (sample = 0; sample < sizeof(samples) / sizeof(samples[0]); ++sample) {
+        CHECK(samples[sample] < RELEASE_PLAYER_BODY_BUDGET_NS,
+              "release placement hot path sample %zu is %llu ns, bound %llu",
+              sample, (unsigned long long)samples[sample],
+              (unsigned long long)RELEASE_PLAYER_BODY_BUDGET_NS);
     }
 }
 
@@ -1612,8 +2263,8 @@ static void test_hold_release_and_retry(void)
           "special hold lasts through body 23");
     before_retry = special;
     before_result = result;
-    native_arcade_player_placement_plan_init(&retry_plan);
-    CHECK(native_arcade_player_placement_hold_prepare(
+    CHECK(bind_plan(&retry_plan, &course) &&
+              native_arcade_player_placement_hold_prepare(
               &special.body, &special.lifecycle, &special.progress,
               &special.placement, course.level->course,
               course.level->arcade_runtime, &course.runtime,
@@ -1686,7 +2337,7 @@ static void test_swallowed_entry_and_malformed_rollback(void)
     before = player;
     memset(&result, 0xC3, sizeof(result));
     before_result = result;
-    memset(&plan, 0xC4, sizeof(plan));
+    CHECK(bind_plan(&plan, &course), "bind incoherent-layer plan");
     before_plan = plan;
     CHECK(!native_arcade_player_place_mode4_prepare(
               &player.body, &player.lifecycle, &player.progress,
@@ -1705,7 +2356,7 @@ static void test_swallowed_entry_and_malformed_rollback(void)
     before = player;
     memset(&result, 0x3C, sizeof(result));
     before_result = result;
-    memset(&plan, 0x3D, sizeof(plan));
+    CHECK(bind_plan(&plan, &course), "bind malformed-hold plan");
     before_plan = plan;
     CHECK(!native_arcade_player_placement_hold_prepare(
               &player.body, &player.lifecycle, &player.progress,
@@ -1722,7 +2373,7 @@ static void test_swallowed_entry_and_malformed_rollback(void)
     before = player;
     memset(&result, 0x4D, sizeof(result));
     before_result = result;
-    memset(&plan, 0x4E, sizeof(plan));
+    CHECK(bind_plan(&plan, &course), "bind malformed-occupancy plan");
     before_plan = plan;
     CHECK(!native_arcade_player_place_mode4_prepare(
               &player.body, &player.lifecycle, &player.progress,
@@ -1761,10 +2412,14 @@ int main(void)
     puts("prepare/finalize storage disjointness");
     test_prepare_all_storage_overlaps();
     test_finalize_all_storage_overlaps();
+    test_transitive_authority_overlaps();
+    test_authority_adjacency();
     puts("48/24-body hold, release and occupied retry");
     test_hold_release_and_retry();
     puts("state-7 entry and malformed rollback");
     test_swallowed_entry_and_malformed_rollback();
+    puts("release placement hot-path bound");
+    test_release_hot_path_bound();
     if (failures != 0) {
         fprintf(stderr, "%d native arcade player placement test(s) failed\n",
                 failures);

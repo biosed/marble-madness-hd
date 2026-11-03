@@ -255,6 +255,7 @@ $(BUILD)/native_arcade_player_placement.o: \
 		src/native_arcade_player_lifecycle.h \
 		src/native_arcade_occupancy.h src/native_arcade_progress.h \
 		src/native_arcade_respawn.h src/native_arcade_runtime.h \
+		src/native_arcade_dispatch_tables.h \
 		src/native_course.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
@@ -452,7 +453,8 @@ $(BUILD)/native_arcade_player_placement_test.o: \
 		src/native_arcade_player_lifecycle.h \
 		src/native_arcade_occupancy.h src/native_arcade_progress.h \
 		src/native_arcade_respawn.h src/native_course_dynamic.h \
-		src/native_arcade_runtime.h src/levels_arcade_preview.h \
+		src/native_arcade_runtime.h src/native_arcade_dispatch_tables.h \
+		src/levels_arcade_preview.h \
 		$(ARCADE_DYNAMIC_H) | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) -c $< -o $@
 

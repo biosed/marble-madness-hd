@@ -11,15 +11,30 @@ at the exact `FUN_13966` layer-side-effect position.
 
 ## One bound race authority
 
-Preparation accepts a course and `NativeArcadeRuntime`, not an independently
-supplied respawn table. It calls `native_arcade_runtime_validate()` with required
-`DYNAMIC | RESPAWN`, derives the table only from
+`native_arcade_player_placement_plan_bind()` is the one-time authority gate for
+one player-owned plan slot. It calls `native_arcade_runtime_validate()` with
+required `DYNAMIC | RESPAWN`, derives the table only from
 `runtime->tables->respawn`, and accepts the live `NativeCourseDynamicRuntime`
 owner rather than a caller-supplied overlay. The owner's sidecar pointer and
-identity must equal the validated arcade runtime's dynamic sidecar. Preparation
-calls `native_course_dynamic_snapshot()` itself and derives the only floor
-overlay from `native_course_dynamic_snapshot_overlay_current()` on that owned
-copy. A forged lookup or `validate_current` function is therefore not an
+identity must equal the validated arcade runtime's dynamic sidecar. The bound
+course/runtime/table/sidecar objects and all of their backing arrays are
+immutable for the capability lifetime.
+
+Binding walks and records the complete authority pointer graph: the course
+descriptor, name, all ordinary arrays, extension and extension arrays; race
+tables, region/respawn/dispatcher descriptors and their bytes/records; the
+dynamic sidecar, programs, states, spans, state words, steps, bindings and
+variants; and the live dynamic owner. Every retained range must be disjoint
+from the destination plan before the capability is written. A fixed 64-range
+capacity bounds this proof and fails closed; current canonical Practice and
+Beginner need fewer than 48. Preparation then requires the exact same recorded
+pointer/size graph and semantic binding values. This moves the exhaustive
+immutable-data validation and large-range overlap proof out of the player-body
+hot path without weakening atomic publication.
+
+Each prepare still copies a fresh current/previous dynamic snapshot internally.
+Its exact floor overlay is constructed only from the sealed capability and
+owned snapshot, so a forged lookup or `validate_current` function is never an
 authority. This proves the canonical course/runtime/dynamic/table pair and
 rejects Practice/Beginner cross-wires, mutated-and-resealed descriptors,
 malformed courses, sidecar/token swaps and a NULL dynamic owner.
@@ -55,9 +70,10 @@ Practice/Beginner corners or dynamic words. The prepared target retains source
 `NATIVE_ARCADE_RESPAWN_TOTAL_FAILURE`, record `-1`, X/Y/Z zero and layer
 `0xFF`.
 
-The zero-fill consequence does not bypass infrastructure. Runtime, course and
-runtime-snapshot validation must succeed before the total-failure target is
-accepted, and finalization revalidates them before publication. This remains
+The zero-fill consequence does not bypass infrastructure. Full runtime, course
+and runtime-snapshot validation must succeed when the plan capability is bound;
+preparation and finalization recheck that capability plus a fresh live snapshot
+before publication. This remains
 different from an unresolved ordinary target floor, which aborts preparation.
 
 ## Checked layer-side-effect seam
@@ -79,33 +95,53 @@ result untouched while it performs the proved prefix:
 lifecycle, progress and placement state for the separately owned side effect in
 the caller's transaction scratch. At this point the cue has not been selected,
 the semantic `$5A` cursor has not been cleared, state 4 has not been entered and
-`$D2` has not advanced.
+`$D2` has not advanced. The view also exposes the sealed canonical runtime race,
+runtime identity and race-table identity. The current `FUN_13966` audit proves
+that Practice race 0 and Beginner race 1 fail its race-4/race-3 gates and have
+no side effects. An exact P/B no-op callback can therefore validate these three
+view values without trusting caller-supplied race claims. The callback remains
+mandatory: later races are not no-ops and this module does not skip the seam.
 
 `native_arcade_player_placement_finalize()` requires a non-NULL side-effect
 callback for `PLACED` and `RETRIED`. It marks the plan busy against reentry,
 invokes the callback synchronously, restores/rejects callback mutation of the
 plan or placement inputs, restores the result on every veto or later failure,
-and revalidates the seal, unchanged inputs and bound full runtime snapshot. Only
+and revalidates the seal, unchanged inputs, authority capability and full live
+snapshot. Only
 a successful callback permits the tail: select
 cue `0x3C` for `$57 == 0x65` or `0x3D` otherwise, clear semantic `$5A` and
 recovery activity, enter state 4, wrap-increment `$D2`, and publish all values
 plus the result together. `$5F/$60` remain preserved. Callback failure leaves
-the pending plan reusable and publishes no cue, field or result prefix.
+the pending plan reusable and publishes no cue, field or result prefix. Success
+consumes the pending operation but retains the bound authority capability for
+the next player body.
 
-Before either prepare writes its plan, the plan's storage must be disjoint from
-body, lifecycle, progress, placement state, course, arcade runtime, dynamic
-runtime and occupancy input storage. Before finalization reads or writes public
-values, plan, body, lifecycle, progress, placement state and result ranges must
-all be pairwise disjoint. Exact aliases and partial overlaps are rejected. The
-portable check compares addresses byte by byte and does not order unrelated C
-pointers. Thus consuming a successful plan cannot erase an aliased output.
+At capability binding, plan storage must be disjoint from every direct and
+transitively reachable authority range described above. Before either prepare
+writes its pending operation, the plan must also be disjoint from body,
+lifecycle, progress, placement state and occupancy input storage. Before
+finalization reads or writes public values, plan, body, lifecycle, progress,
+placement state and result ranges must all be pairwise disjoint. Exact aliases
+and partial overlaps are rejected; adjacent ranges are accepted. The portable
+overlap check is O(n+m): it compares the right start with each non-one-past left
+byte and the left start with each non-one-past right byte. It never orders
+unrelated C pointers. Thus binding or consuming a plan cannot erase an aliased
+authority or public output.
+
+The optimized test pins complete prepare/finalize body latency for ordinary
+placement and both 48/24-body holds with one- and two-player occupancy below
+70 microseconds per player, comfortably below one percent of an 8.33 ms body
+budget. Exhaustive graph certification is intentionally outside that body-time
+measurement.
 
 The plan seal contains only explicit fixed-width semantic fields: binding
-identities, every snapshot scalar/word and every owned value field. It does not
+identities, authority range sizes, every snapshot scalar/word and every owned
+value field. It does not
 hash raw data-pointer or function-pointer object representations, padding, or
-operational addresses. Live pointers are instead checked through their
-validated semantic bindings and exact sidecar/table relationships. Guarantees
-therefore concern semantic mutation, not incidental byte representations.
+operational addresses. Live pointers are instead checked for exact equality to
+the certified graph and through their semantic sidecar/table relationships.
+Guarantees therefore concern semantic mutation, not incidental byte
+representations.
 
 The callback's external changes must target caller-owned transaction scratch.
 If later publication fails, the enclosing transaction discards that scratch;
