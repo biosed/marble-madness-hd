@@ -17,6 +17,7 @@ enum {
     NATIVE_COURSE_MAGIC = 0x4d435253,
     NATIVE_COURSE_VERSION_MAJOR = 1,
     NATIVE_COURSE_VERSION_MINOR = 0,
+    NATIVE_COURSE_VERSION_MINOR_EXTENDED = 1,
     NATIVE_COURSE_Q_SHIFT = 8,
     NATIVE_COURSE_Q_ONE = 1 << NATIVE_COURSE_Q_SHIFT,
     NATIVE_COURSE_V1_CELL_SIZE_Q = 64,
@@ -43,13 +44,19 @@ typedef enum NativeCourseFeature {
     NATIVE_COURSE_FEATURE_EXPLICIT_WALLS  = UINT32_C(1) << 1,
     NATIVE_COURSE_FEATURE_SOLID_UNDERSIDE = UINT32_C(1) << 2,
     NATIVE_COURSE_FEATURE_CELL_CORNERS    = UINT32_C(1) << 3,
+    NATIVE_COURSE_FEATURE_CELL_CORNERS_I32 = UINT32_C(1) << 4,
+    NATIVE_COURSE_FEATURE_RENDER_MASKS     = UINT32_C(1) << 5,
+    NATIVE_COURSE_FEATURE_ZERO_SENTINEL    = UINT32_C(1) << 6,
 } NativeCourseFeature;
 
 #define NATIVE_COURSE_SUPPORTED_FEATURES                                 \
     (NATIVE_COURSE_FEATURE_LAYERED_PATCHES |                              \
      NATIVE_COURSE_FEATURE_EXPLICIT_WALLS |                               \
      NATIVE_COURSE_FEATURE_SOLID_UNDERSIDE |                              \
-     NATIVE_COURSE_FEATURE_CELL_CORNERS)
+     NATIVE_COURSE_FEATURE_CELL_CORNERS |                               \
+     NATIVE_COURSE_FEATURE_CELL_CORNERS_I32 |                           \
+     NATIVE_COURSE_FEATURE_RENDER_MASKS |                               \
+     NATIVE_COURSE_FEATURE_ZERO_SENTINEL)
 
 typedef enum NativeCourseTypeFlag {
     NATIVE_COURSE_TYPE_RENDER_TOP     = UINT32_C(1) << 0,
@@ -88,11 +95,14 @@ typedef enum NativeCoursePatchFlag {
     NATIVE_COURSE_PATCH_NO_FASCIA       = UINT16_C(1) << 1,
     /* Four independent int16 deltas per cell override the shared grid. */
     NATIVE_COURSE_PATCH_CELL_CORNERS    = UINT16_C(1) << 2,
+    /* Four independent int32 deltas per cell; mutually exclusive with i16. */
+    NATIVE_COURSE_PATCH_CELL_CORNERS_I32 = UINT16_C(1) << 3,
 } NativeCoursePatchFlag;
 
 #define NATIVE_COURSE_PATCH_FLAG_MASK                                    \
     (NATIVE_COURSE_PATCH_SOLID_UNDERSIDE |                                \
-     NATIVE_COURSE_PATCH_NO_FASCIA | NATIVE_COURSE_PATCH_CELL_CORNERS)
+     NATIVE_COURSE_PATCH_NO_FASCIA | NATIVE_COURSE_PATCH_CELL_CORNERS | \
+     NATIVE_COURSE_PATCH_CELL_CORNERS_I32)
 
 typedef enum NativeCourseWallFlag {
     NATIVE_COURSE_WALL_TWO_SIDED = UINT16_C(1) << 0,
@@ -236,6 +246,27 @@ typedef struct NativeCourseRouteNode {
     int32_t z_q;
 } NativeCourseRouteNode;
 
+typedef enum NativeCoursePatchExtensionFlag {
+    NATIVE_COURSE_PATCH_EXT_ZERO_SENTINEL = UINT16_C(1) << 0,
+} NativeCoursePatchExtensionFlag;
+
+typedef struct NativeCoursePatchExtension {
+    int32_t zero_sentinel_delta_q;
+    uint16_t flags;
+    uint16_t reserved;
+} NativeCoursePatchExtension;
+
+typedef struct NativeCourseExtension {
+    uint32_t byte_size;
+    uint32_t reserved;
+    const int32_t *cell_corner_deltas_q32;
+    size_t cell_corner_delta_q32_count;
+    const uint8_t *render_triangle_masks;
+    size_t render_triangle_mask_count;
+    const NativeCoursePatchExtension *patch_extensions;
+    size_t patch_extension_count;
+} NativeCourseExtension;
+
 typedef struct NativeCourseAsset {
     uint32_t magic;
     uint16_t version_major;
@@ -271,6 +302,8 @@ typedef struct NativeCourseAsset {
     size_t anchor_count;
     const NativeCourseRouteNode *route;
     size_t route_count;
+    /* Optional v1.1 tail; absent for byte/hash-compatible v1.0 assets. */
+    const NativeCourseExtension *extension;
 } NativeCourseAsset;
 
 typedef struct NativeCoursePointQ {
@@ -369,6 +402,9 @@ bool native_course_double_to_q(double value, int32_t *value_q);
 NativeFaceRef native_course_invalid_face_ref(void);
 bool native_course_face_ref_valid(NativeFaceRef ref);
 int native_course_face_ref_compare(NativeFaceRef a, NativeFaceRef b);
+uint8_t native_course_effective_render_mask(const NativeCourseAsset *asset,
+                                            const NativeCoursePatch *patch,
+                                            uint32_t cell_index);
 
 /*
  * Standard semantic FNV-1a-64 (offset basis 14695981039346656037). Integers

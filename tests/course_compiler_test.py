@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,7 @@ def require_rejected(source: Path, output: Path, label: str) -> None:
 
 def main() -> int:
     original = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    extra_cflags = shlex.split(os.environ.get("COURSE_TEST_CFLAGS", ""))
     with tempfile.TemporaryDirectory(prefix="marble-course-test-") as temp_text:
         temp = Path(temp_text)
         first = temp / "first"
@@ -115,6 +117,7 @@ def main() -> int:
         exact_compile = subprocess.run(
             [
                 os.environ.get("CC", "cc"),
+                *extra_cflags,
                 "-std=c11",
                 "-Wall",
                 "-Wextra",
@@ -133,6 +136,108 @@ def main() -> int:
         )
         require(exact_compile.returncode == 0,
                 "exact-corner generated C passes strict compilation")
+
+        extended = json.loads(json.dumps(original))
+        extended["schema_minor"] = 1
+        extended["feature_flags"] |= 16 | 32 | 64
+        extended_patch = extended["patches"][0]
+        extended_patch["flags"] |= 8
+        shared = extended_patch["height_rows_q"]
+        origin_z_q = 131072
+        extended_patch["origin_q"][2] = origin_z_q
+        extended_patch["cell_height_rows_q32"] = [
+            [
+                [
+                    shared[row][column] - origin_z_q,
+                    shared[row][column + 1] - origin_z_q,
+                    shared[row + 1][column] - origin_z_q,
+                    shared[row + 1][column + 1] - origin_z_q,
+                ]
+                for column in range(extended_patch["columns"])
+            ]
+            for row in range(extended_patch["rows"])
+        ]
+        extended_patch["height_rows_q"] = [
+            [0] * (extended_patch["columns"] + 1)
+            for _ in range(extended_patch["rows"] + 1)
+        ]
+        # Keep the route start visibly supported while a separate full-physics
+        # cell contains the arcade raw-zero sentinel on both collision planes.
+        extended_patch["cell_height_rows_q32"][0][0] = [
+            8 - origin_z_q,
+            8 - origin_z_q,
+            8 - origin_z_q,
+            8 - origin_z_q,
+        ]
+        extended_patch["cell_height_rows_q32"][1][1] = [
+            -131072,
+            8 - origin_z_q,
+            8 - origin_z_q,
+            8 - origin_z_q,
+        ]
+        extended_patch["render_triangle_rows"] = [
+            [cell[2] & 3 for cell in row]
+            for row in extended_patch["cell_rows"]
+        ]
+        extended_patch["zero_sentinel_delta_q"] = -131072
+        extended_path = temp / "extended-corners.json"
+        extended_output = temp / "extended-corners-output"
+        write_json(extended_path, extended)
+        require(run(extended_path, extended_output).returncode == 0,
+                "v1.1 accepts literal -131072q independent corners")
+        extended_c = (extended_output / "native_course_fixture.c").read_text(
+            encoding="utf-8"
+        )
+        require("static const int32_t" in extended_c and
+                "_render_triangle_masks[]" in extended_c and
+                "-131072" in extended_c,
+                "generated C keeps int32 corners and separate render masks")
+        verifier = temp / "extended_verify.c"
+        verifier.write_text(
+            """
+#include "native_course_fixture.h"
+#include <math.h>
+#include <stdint.h>
+int main(void) {
+    NativeCourseValidationResult result;
+    NativeCourseTopSample a, b;
+    NativeFaceRef r0 = {10u, 5u, NATIVE_COURSE_FACE_TOP, 0u};
+    NativeFaceRef r1 = {10u, 5u, NATIVE_COURSE_FACE_TOP, 1u};
+    const NativeCoursePatch *patch = &native_course_fixture.patches[0];
+    if (!native_course_validate(&native_course_fixture, &result)) return 1;
+    if (native_course_content_hash(&native_course_fixture) !=
+        native_course_fixture.content_hash) return 2;
+    if (!native_course_sample_top(&native_course_fixture, r0, .375, .375, &a) ||
+        !native_course_sample_top(&native_course_fixture, r1, .375, .375, &b)) return 3;
+    if (fabs(a.height - (4.0 / 256.0)) > 1e-9 ||
+        fabs(b.height - (4.0 / 256.0)) > 1e-9) return 4;
+    if (native_course_effective_render_mask(&native_course_fixture, patch, 5u) != 0)
+        return 5;
+    return 0;
+}
+""",
+            encoding="utf-8",
+        )
+        extended_verify = subprocess.run(
+            [
+                os.environ.get("CC", "cc"), *extra_cflags,
+                "-std=c11", "-Wall", "-Wextra",
+                "-Wpedantic", "-Werror", f"-I{ROOT / 'src'}",
+                f"-I{extended_output}", str(verifier),
+                str(extended_output / "native_course_fixture.c"),
+                str(ROOT / "src" / "native_course.c"), "-lm", "-o",
+                str(temp / "extended-verify"),
+            ],
+            text=True, capture_output=True, check=False,
+        )
+        require(extended_verify.returncode == 0,
+                "v1.1 generated C passes strict compilation")
+        verifier_run = subprocess.run(
+            [str(temp / "extended-verify")], text=True,
+            capture_output=True, check=False,
+        )
+        require(verifier_run.returncode == 0,
+                "Python/C hashes match while hidden tops remain collidable")
 
         print("strict malformed source rejection")
         duplicate = temp / "duplicate.json"
@@ -194,6 +299,36 @@ def main() -> int:
             missing_corner_feature_path,
             temp / "missing-corner-feature-output",
             "independent cell corners require their declared feature bit",
+        )
+
+        missing_i32_feature = json.loads(json.dumps(extended))
+        missing_i32_feature["feature_flags"] &= ~16
+        missing_i32_feature_path = temp / "missing-i32-feature.json"
+        write_json(missing_i32_feature_path, missing_i32_feature)
+        require_rejected(
+            missing_i32_feature_path,
+            temp / "missing-i32-feature-output",
+            "int32 corners require their declared feature bit",
+        )
+
+        overflow_i32 = json.loads(json.dumps(extended))
+        overflow_i32["patches"][0]["cell_height_rows_q32"][1][1][0] = 0x7FFFFFFF
+        overflow_i32_path = temp / "overflow-i32.json"
+        write_json(overflow_i32_path, overflow_i32)
+        require_rejected(
+            overflow_i32_path,
+            temp / "overflow-i32-output",
+            "int32 corner origin addition overflow is rejected",
+        )
+
+        bad_render_mask = json.loads(json.dumps(extended))
+        bad_render_mask["patches"][0]["render_triangle_rows"][0][2] = 3
+        bad_render_mask_path = temp / "bad-render-mask.json"
+        write_json(bad_render_mask_path, bad_render_mask)
+        require_rejected(
+            bad_render_mask_path,
+            temp / "bad-render-mask-output",
+            "render masks cannot expose non-colliding triangles",
         )
 
     print("course compiler tests passed")

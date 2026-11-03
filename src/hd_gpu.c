@@ -1242,11 +1242,12 @@ static void mb_add_edge_hull_segment(MeshBuilder *mb, Vec3 a, Vec3 b,
 
 /* Cardinal direction: 0=South(-Y, corners 0->1), 1=East(+X, corners 1->3),
  * 2=North(+Y, corners 3->2), 3=West(-X, corners 2->0) */
-static bool course_cell_has_cardinal_edge(const NativeCourseCell *cell, int dir)
+static bool course_cell_has_cardinal_edge(const NativeCourseCell *cell,
+                                          uint8_t render_mask, int dir)
 {
     uint8_t m;
     if (cell == NULL || cell->type_id == 0) return false;
-    m = cell->triangle_mask & 3u;
+    m = render_mask & 3u;
     if (m == 0) return false;
     if (m == 3u) return true;
     if (cell->diagonal == 0) {
@@ -1315,7 +1316,20 @@ static bool course_patch_cell_corners(const NativeCourseAsset *asset,
 
     for (i = 0; i < 4; ++i) {
         int32_t z_q;
-        if ((patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS) != 0) {
+        if ((patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS_I32) != 0) {
+            const NativeCourseExtension *extension = asset->extension;
+            uint64_t local = (uint64_t)cell_idx * 4u + (uint64_t)i;
+            uint64_t global = (uint64_t)patch->corner_height_offset + local;
+            int64_t sum;
+            if (extension == NULL || local >= patch->corner_height_count ||
+                global >= extension->cell_corner_delta_q32_count) {
+                return false;
+            }
+            sum = (int64_t)patch->origin_z_q +
+                  extension->cell_corner_deltas_q32[global];
+            if (sum < INT32_MIN || sum > INT32_MAX) return false;
+            z_q = (int32_t)sum;
+        } else if ((patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS) != 0) {
             uint64_t local = (uint64_t)cell_idx * 4u + (uint64_t)i;
             uint64_t global = (uint64_t)patch->corner_height_offset + local;
             if (local >= patch->corner_height_count ||
@@ -1372,7 +1386,11 @@ static Vec3 course_smooth_vertex_normal(const NativeCourseAsset *asset,
                 continue;
             }
             if (!course_patch_cell_corners(asset, patch, (uint32_t)col, (uint32_t)row,
-                                           bc, tc, NULL, NULL)) {
+                                           bc, tc, NULL, NULL) ||
+                native_course_effective_render_mask(
+                    asset, patch,
+                    (uint32_t)row * (uint32_t)patch->columns +
+                        (uint32_t)col) == 0) {
                 continue;
             }
             dz_dx = ((tc[1].z - tc[0].z) + (tc[3].z - tc[2].z)) / (2.0f * pitch);
@@ -1433,6 +1451,12 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
         course_style_linear_rgb(type, patch, face.region_id, &r, &g, &b, &mat);
 
         if (face.ref.face_kind == NATIVE_COURSE_FACE_TOP) {
+            if (patch == NULL ||
+                (native_course_effective_render_mask(
+                     asset, patch, face.ref.cell_index) &
+                 (uint8_t)(1u << face.ref.subindex)) == 0) {
+                continue;
+            }
             Vec3 n0 = course_smooth_vertex_normal(asset, patch, p0, n);
             Vec3 n1 = course_smooth_vertex_normal(asset, patch, p1, n);
             Vec3 n2 = course_smooth_vertex_normal(asset, patch, p2, n);
@@ -1506,12 +1530,16 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                 const NativeCourseType *type = NULL;
                 float r, g, b, mat;
                 bool is_wall_col;
+                uint8_t render_mask;
                 int dir;
 
                 if (!course_patch_cell_corners(asset, patch, col, row,
                                                base_c, top_c, &cell, &type)) {
                     continue;
                 }
+                render_mask = native_course_effective_render_mask(
+                    asset, patch, row * (uint32_t)patch->columns + col);
+                if (render_mask == 0) continue;
                 course_style_linear_rgb(type, patch, cell->region_id, &r, &g, &b, &mat);
                 is_wall_col = (type->flags & NATIVE_COURSE_TYPE_WALL_COLUMN) != 0 &&
                               type->wall_height_q > 0;
@@ -1547,14 +1575,20 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                     const NativeCourseType *n_type = NULL;
                     bool neighbor_shared = false;
 
-                    if (!course_cell_has_cardinal_edge(cell, dir)) {
+                    if (!course_cell_has_cardinal_edge(cell, render_mask, dir)) {
                         continue;
                     }
                     if (ncol >= 0 && ncol < (int)patch->columns &&
                         nrow >= 0 && nrow < (int)patch->rows &&
                         course_patch_cell_corners(asset, patch, (uint32_t)ncol, (uint32_t)nrow,
                                                   n_base, n_top, &n_cell, &n_type) &&
-                        course_cell_has_cardinal_edge(n_cell, opp[dir])) {
+                        course_cell_has_cardinal_edge(
+                            n_cell,
+                            native_course_effective_render_mask(
+                                asset, patch,
+                                (uint32_t)nrow * (uint32_t)patch->columns +
+                                    (uint32_t)ncol),
+                            opp[dir])) {
                         neighbor_shared = true;
                     }
 
@@ -1587,13 +1621,13 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                     }
                 }
 
-                /* Half-cell diagonal boundary (triangle_mask == 1 or 2) */
-                if ((cell->triangle_mask & 3u) == 1u || (cell->triangle_mask & 3u) == 2u) {
+                /* Half-cell diagonal boundary in the visible topology. */
+                if (render_mask == 1u || render_mask == 2u) {
                     Vec3 da, db;
                     float dx, dy, len, nx, ny;
                     if (cell->diagonal == 0) {
                         /* Diagonal connects corners 0 and 3 */
-                        if ((cell->triangle_mask & 1u) != 0) {
+                        if ((render_mask & 1u) != 0) {
                             /* Sub 0 (0,1,3) kept -> outward points toward corner 2 (-X, +Y) */
                             da = top_c[3]; db = top_c[0];
                         } else {
@@ -1602,7 +1636,7 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                         }
                     } else {
                         /* Diagonal connects corners 1 and 2 */
-                        if ((cell->triangle_mask & 1u) != 0) {
+                        if ((render_mask & 1u) != 0) {
                             /* Sub 0 (0,1,2) kept -> outward points toward corner 3 (+X, +Y) */
                             da = top_c[1]; db = top_c[2];
                         } else {

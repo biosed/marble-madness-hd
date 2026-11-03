@@ -22,6 +22,7 @@ from typing import Any, Iterable, NoReturn, Sequence
 FORMAT_NAME = "marble-course"
 SCHEMA_MAJOR = 1
 SCHEMA_MINOR = 0
+SCHEMA_MINOR_EXTENDED = 1
 Q_SHIFT = 8
 CELL_SIZE_Q = 64
 COURSE_MAGIC = 0x4D435253
@@ -32,9 +33,14 @@ FEATURE_LAYERED_PATCHES = 1 << 0
 FEATURE_EXPLICIT_WALLS = 1 << 1
 FEATURE_SOLID_UNDERSIDE = 1 << 2
 FEATURE_CELL_CORNERS = 1 << 3
+FEATURE_CELL_CORNERS_I32 = 1 << 4
+FEATURE_RENDER_MASKS = 1 << 5
+FEATURE_ZERO_SENTINEL = 1 << 6
 KNOWN_FEATURES = (
     FEATURE_LAYERED_PATCHES | FEATURE_EXPLICIT_WALLS |
-    FEATURE_SOLID_UNDERSIDE | FEATURE_CELL_CORNERS
+    FEATURE_SOLID_UNDERSIDE | FEATURE_CELL_CORNERS |
+    FEATURE_CELL_CORNERS_I32 | FEATURE_RENDER_MASKS |
+    FEATURE_ZERO_SENTINEL
 )
 
 TYPE_RENDER_TOP = 1 << 0
@@ -74,7 +80,11 @@ KNOWN_CELL_FLAGS = (
 PATCH_SOLID_UNDERSIDE = 1 << 0
 PATCH_NO_FASCIA = 1 << 1
 PATCH_CELL_CORNERS = 1 << 2
-KNOWN_PATCH_FLAGS = PATCH_SOLID_UNDERSIDE | PATCH_NO_FASCIA | PATCH_CELL_CORNERS
+PATCH_CELL_CORNERS_I32 = 1 << 3
+KNOWN_PATCH_FLAGS = (
+    PATCH_SOLID_UNDERSIDE | PATCH_NO_FASCIA | PATCH_CELL_CORNERS |
+    PATCH_CELL_CORNERS_I32
+)
 
 WALL_TWO_SIDED = 1 << 0
 WALL_COLLIDABLE = 1 << 1
@@ -258,6 +268,7 @@ class TypeRecord:
 @dataclass
 class PatchRecord:
     cell_height_rows_q: list[list[tuple[int, int, int, int]]] | None
+    cell_height_rows_q32: list[list[tuple[int, int, int, int]]] | None
     cell_rows: list[list[tuple[int, int, int, int]]]
     cell_size_q: int
     columns: int
@@ -268,7 +279,9 @@ class PatchRecord:
     layer: int
     origin_q: tuple[int, int, int]
     rows: int
+    render_triangle_rows: list[list[int]] | None
     style_id: int
+    zero_sentinel_delta_q: int | None
     height_offset: int = 0
     corner_height_offset: int = 0
     cell_offset: int = 0
@@ -338,6 +351,7 @@ class Course:
     symbol: str
     types: list[TypeRecord]
     walls: list[WallRecord]
+    schema_minor: int
     content_hash: int = 0
 
 
@@ -449,6 +463,8 @@ def validate_triangle_slope(
 def patch_cell_heights(
     patch: PatchRecord, row: int, column: int
 ) -> tuple[int, int, int, int]:
+    if patch.cell_height_rows_q32 is not None:
+        return patch.cell_height_rows_q32[row][column]
     if patch.cell_height_rows_q is not None:
         return patch.cell_height_rows_q[row][column]
     return (
@@ -457,6 +473,24 @@ def patch_cell_heights(
         patch.height_rows_q[row + 1][column],
         patch.height_rows_q[row + 1][column + 1],
     )
+
+
+def patch_render_mask(patch: PatchRecord, row: int, column: int) -> int:
+    cell = patch.cell_rows[row][column]
+    mask = (
+        patch.render_triangle_rows[row][column]
+        if patch.render_triangle_rows is not None else cell[2] & 3
+    )
+    if patch.zero_sentinel_delta_q is not None:
+        heights = patch_cell_heights(patch, row, column)
+        diagonal = 1 if cell[2] & TOPO_DIAGONAL_1 else 0
+        for subindex in range(2):
+            if mask & (1 << subindex):
+                indices = triangle_indices(diagonal, subindex)
+                if any(heights[index] == patch.zero_sentinel_delta_q
+                       for index in indices):
+                    mask &= ~(1 << subindex)
+    return mask
 
 
 def parse_patches(
@@ -472,36 +506,29 @@ def parse_patches(
     for index, raw in enumerate(expect_list(values, "$.patches", MAX_PATCHES)):
         path = f"$.patches[{index}]"
         has_cell_heights = isinstance(raw, dict) and "cell_height_rows_q" in raw
-        keys = (
-            (
-                "cell_height_rows_q",
-                "cell_rows",
-                "cell_size_q",
-                "columns",
-                "deck_thickness_q",
-                "flags",
-                "height_rows_q",
-                "id",
-                "layer",
-                "origin_q",
-                "rows",
-                "style_id",
-            )
-            if has_cell_heights
-            else (
-                "cell_rows",
-                "cell_size_q",
-                "columns",
-                "deck_thickness_q",
-                "flags",
-                "height_rows_q",
-                "id",
-                "layer",
-                "origin_q",
-                "rows",
-                "style_id",
-            )
+        has_cell_heights_i32 = (
+            isinstance(raw, dict) and "cell_height_rows_q32" in raw
         )
+        has_render_masks = (
+            isinstance(raw, dict) and "render_triangle_rows" in raw
+        )
+        has_zero_sentinel = (
+            isinstance(raw, dict) and "zero_sentinel_delta_q" in raw
+        )
+        keys = [
+            "cell_rows", "cell_size_q", "columns", "deck_thickness_q",
+            "flags", "height_rows_q", "id", "layer", "origin_q", "rows",
+            "style_id",
+        ]
+        if has_cell_heights:
+            keys.append("cell_height_rows_q")
+        if has_cell_heights_i32:
+            keys.append("cell_height_rows_q32")
+        if has_render_masks:
+            keys.append("render_triangle_rows")
+        if has_zero_sentinel:
+            keys.append("zero_sentinel_delta_q")
+        keys = sorted(keys)
         item = expect_keys(
             raw,
             keys,
@@ -519,11 +546,18 @@ def parse_patches(
         flags = expect_int(item["flags"], f"{path}.flags", 0, 0xFFFF)
         if flags & ~KNOWN_PATCH_FLAGS:
             fail(f"{path}.flags", "contains unknown v1 patch flag bits")
-        if bool(flags & PATCH_CELL_CORNERS) != has_cell_heights:
+        if has_cell_heights and has_cell_heights_i32:
+            fail(path, "int16 and int32 independent corners are mutually exclusive")
+        if bool(flags & PATCH_CELL_CORNERS) != has_cell_heights or \
+                bool(flags & PATCH_CELL_CORNERS_I32) != has_cell_heights_i32:
             fail(
                 path,
-                "PATCH_CELL_CORNERS must exactly match cell_height_rows_q presence",
+                "corner patch flags must exactly match their corner arrays",
             )
+        if has_zero_sentinel != has_cell_heights_i32:
+            fail(path, "zero_sentinel_delta_q is required exactly for int32 corners")
+        if has_render_masks != has_cell_heights_i32:
+            fail(path, "render_triangle_rows is required exactly for int32 corners")
         thickness = expect_int(
             item["deck_thickness_q"], f"{path}.deck_thickness_q", 0, 0xFFFF
         )
@@ -593,8 +627,54 @@ def parse_patches(
                     ]
                 )
 
+        cell_height_rows_i32: list[list[tuple[int, int, int, int]]] | None = None
+        if has_cell_heights_i32:
+            raw_corner_rows = expect_list(
+                item["cell_height_rows_q32"], f"{path}.cell_height_rows_q32"
+            )
+            if len(raw_corner_rows) != rows:
+                fail(f"{path}.cell_height_rows_q32", f"expected {rows} rows")
+            cell_height_rows_i32 = []
+            for row_index, raw_row in enumerate(raw_corner_rows):
+                row_path = f"{path}.cell_height_rows_q32[{row_index}]"
+                values_row = expect_list(raw_row, row_path)
+                if len(values_row) != columns:
+                    fail(row_path, f"expected {columns} cells")
+                cell_height_rows_i32.append(
+                    [
+                        int_vector(value, 4, f"{row_path}[{column}]",
+                                   -0x80000000, 0x7FFFFFFF)
+                        for column, value in enumerate(values_row)
+                    ]
+                )
+
+        render_triangle_rows: list[list[int]] | None = None
+        if has_render_masks:
+            raw_render_rows = expect_list(
+                item["render_triangle_rows"], f"{path}.render_triangle_rows"
+            )
+            if len(raw_render_rows) != rows:
+                fail(f"{path}.render_triangle_rows", f"expected {rows} rows")
+            render_triangle_rows = []
+            for row_index, raw_row in enumerate(raw_render_rows):
+                row_path = f"{path}.render_triangle_rows[{row_index}]"
+                values_row = expect_list(raw_row, row_path)
+                if len(values_row) != columns:
+                    fail(row_path, f"expected {columns} masks")
+                render_triangle_rows.append([
+                    expect_int(value, f"{row_path}[{column}]", 0, 3)
+                    for column, value in enumerate(values_row)
+                ])
+            for row_index, row_values in enumerate(render_triangle_rows):
+                for column, render_mask in enumerate(row_values):
+                    physics_mask = cell_rows[row_index][column][2] & 3
+                    if render_mask & ~physics_mask:
+                        fail(f"{path}.render_triangle_rows[{row_index}][{column}]",
+                             "render mask must be a subset of the physics mask")
+
         patch = PatchRecord(
             cell_height_rows_q=cell_height_rows,
+            cell_height_rows_q32=cell_height_rows_i32,
             cell_rows=cell_rows,
             cell_size_q=cell_size_q,
             columns=columns,
@@ -605,12 +685,21 @@ def parse_patches(
             layer=expect_int(item["layer"], f"{path}.layer", -32768, 32767),
             origin_q=(origin[0], origin[1], origin[2]),
             rows=rows,
+            render_triangle_rows=render_triangle_rows,
             style_id=expect_int(item["style_id"], f"{path}.style_id", 0, 0xFFFF),
+            zero_sentinel_delta_q=(
+                expect_int(item["zero_sentinel_delta_q"],
+                           f"{path}.zero_sentinel_delta_q",
+                           -0x80000000, 0x7FFFFFFF)
+                if has_zero_sentinel else None
+            ),
         )
         if patch.x0 < bounds[0] or patch.y0 < bounds[1] or patch.x1 > bounds[3] or patch.y1 > bounds[4]:
             fail(path, "patch XY extent lies outside course bounds")
         for row_index, row_values in enumerate(height_rows):
             for column, delta_q in enumerate(row_values):
+                if flags & PATCH_CELL_CORNERS_I32:
+                    continue
                 top_z = origin[2] + delta_q
                 if top_z < bounds[2] or top_z > bounds[5]:
                     fail(f"{path}.height_rows_q[{row_index}][{column}]", "top lies outside Z bounds")
@@ -636,7 +725,8 @@ def parse_patches(
                 diagonal = 1 if cell[2] & TOPO_DIAGONAL_1 else 0
                 for subindex in range(2):
                     if (triangles & (1 << subindex) and
-                            cell_height_rows is None):
+                            cell_height_rows is None and
+                            cell_height_rows_i32 is None):
                         validate_triangle_slope(
                             corners,
                             diagonal,
@@ -648,7 +738,9 @@ def parse_patches(
                     fail(f"{path}.cell_rows[{row_index}][{column}]", "wall-column top exceeds Z bounds")
         cell_count = columns * rows
         height_count = (columns + 1) * (rows + 1)
-        corner_height_count = cell_count * 4 if has_cell_heights else 0
+        corner_height_count = (
+            cell_count * 4 if has_cell_heights or has_cell_heights_i32 else 0
+        )
         total_cells += cell_count
         total_heights += height_count
         total_corner_heights += corner_height_count
@@ -666,14 +758,21 @@ def parse_patches(
         fail("$.patches", "at least one sparse patch is required")
     height_offset = 0
     corner_height_offset = 0
+    corner_height_offset_i32 = 0
     cell_offset = 0
     for patch in patches:
         patch.height_offset = height_offset
-        patch.corner_height_offset = corner_height_offset
+        patch.corner_height_offset = (
+            corner_height_offset_i32
+            if patch.cell_height_rows_q32 is not None
+            else corner_height_offset
+        )
         patch.cell_offset = cell_offset
         height_offset += (patch.columns + 1) * (patch.rows + 1)
         if patch.cell_height_rows_q is not None:
             corner_height_offset += patch.columns * patch.rows * 4
+        if patch.cell_height_rows_q32 is not None:
+            corner_height_offset_i32 += patch.columns * patch.rows * 4
         cell_offset += patch.columns * patch.rows
     return patches
 
@@ -968,6 +1067,9 @@ def parse_route(
             fail(f"{path}.position_q", "route node XY lies outside its patch")
         cell, row, column, local_x, local_y = hit
         subindices = point_subindices(cell[2], local_x, local_y)
+        render_mask = patch_render_mask(patch, row, column)
+        if not any(render_mask & (1 << subindex) for subindex in subindices):
+            fail(f"{path}.position_q", "route node is not on visible support")
         type_record = types[cell[1]]
         unsafe = TYPE_LETHAL_ACID | TYPE_FALL_RESET | TYPE_WALL_COLUMN
         if not subindices or not type_record.flags & TYPE_TOP_COLLISION or type_record.flags & unsafe:
@@ -1006,10 +1108,10 @@ def validate_goal(types: list[TypeRecord], patches: list[PatchRecord]) -> None:
     if not goal_types:
         fail("$.types", "at least one goal type is required")
     if not any(
-        cell[1] in goal_types and cell[2] & 3
+        cell[1] in goal_types and patch_render_mask(patch, row_index, column)
         for patch in patches
-        for row in patch.cell_rows
-        for cell in row
+        for row_index, row in enumerate(patch.cell_rows)
+        for column, cell in enumerate(row)
     ):
         fail("$.patches", "at least one enabled cell must use a goal type")
 
@@ -1033,8 +1135,9 @@ def parse_course(source: dict[str, Any]) -> Course:
         fail("$.format", f"expected {FORMAT_NAME!r}")
     if expect_int(root["schema_major"], "$.schema_major") != SCHEMA_MAJOR:
         fail("$.schema_major", f"unsupported major version; expected {SCHEMA_MAJOR}")
-    if expect_int(root["schema_minor"], "$.schema_minor") != SCHEMA_MINOR:
-        fail("$.schema_minor", f"unsupported minor version; expected {SCHEMA_MINOR}")
+    schema_minor = expect_int(root["schema_minor"], "$.schema_minor")
+    if schema_minor not in (SCHEMA_MINOR, SCHEMA_MINOR_EXTENDED):
+        fail("$.schema_minor", "supported v1 minor versions are 0 and 1")
     if expect_int(root["q_shift"], "$.q_shift") != Q_SHIFT:
         fail("$.q_shift", f"v1 requires Q shift {Q_SHIFT}")
     bounds = int_vector(root["bounds_q"], 6, "$.bounds_q", -MAX_ABS_COORD_Q, MAX_ABS_COORD_Q)
@@ -1060,8 +1163,17 @@ def parse_course(source: dict[str, Any]) -> Course:
         required |= FEATURE_SOLID_UNDERSIDE
     if any(patch.flags & PATCH_CELL_CORNERS for patch in patches):
         required |= FEATURE_CELL_CORNERS
+    if any(patch.flags & PATCH_CELL_CORNERS_I32 for patch in patches):
+        required |= FEATURE_CELL_CORNERS_I32 | FEATURE_ZERO_SENTINEL
+    if any(patch.render_triangle_rows is not None for patch in patches):
+        required |= FEATURE_RENDER_MASKS
     if feature_flags != required:
         fail("$.feature_flags", f"must be the exact required feature mask {required}")
+    if (schema_minor == SCHEMA_MINOR) != (
+        (required & (FEATURE_CELL_CORNERS_I32 | FEATURE_RENDER_MASKS |
+                     FEATURE_ZERO_SENTINEL)) == 0
+    ):
+        fail("$.schema_minor", "v1.1 is required exactly when extended features are used")
     name = expect_ascii(root["name"], "$.name")
     if len(name) > 127:
         fail("$.name", "must contain at most 127 ASCII bytes")
@@ -1077,6 +1189,7 @@ def parse_course(source: dict[str, Any]) -> Course:
         symbol=expect_ascii(root["symbol"], "$.symbol", identifier=True),
         types=types,
         walls=walls,
+        schema_minor=schema_minor,
     )
     course.region_count = max(all_region_ids(course), default=0) + 1
     if course.region_count > 0xFFFF:
@@ -1107,7 +1220,7 @@ def native_content_hash(course: Course) -> int:
     for item, width in (
         (COURSE_MAGIC, 4),
         (SCHEMA_MAJOR, 2),
-        (SCHEMA_MINOR, 2),
+        (course.schema_minor, 2),
         (Q_SHIFT, 2),
         (course.region_count, 2),
         (course.feature_flags, 4),
@@ -1138,6 +1251,22 @@ def native_content_hash(course: Course) -> int:
             ),
             8,
         )
+    if course.feature_flags & FEATURE_CELL_CORNERS_I32:
+        value = hash_unsigned(
+            value,
+            sum(
+                patch.columns * patch.rows * 4
+                for patch in course.patches
+                if patch.cell_height_rows_q32 is not None
+            ),
+            8,
+        )
+    if course.feature_flags & FEATURE_RENDER_MASKS:
+        value = hash_unsigned(value, sum(
+            patch.columns * patch.rows for patch in course.patches
+        ), 8)
+    if course.feature_flags & FEATURE_ZERO_SENTINEL:
+        value = hash_unsigned(value, len(course.patches), 8)
     for record in course.types:
         for item, width in (
             (record.id, 2),
@@ -1164,11 +1293,12 @@ def native_content_hash(course: Course) -> int:
             ((patch.columns + 1) * (patch.rows + 1), 4),
         ):
             value = hash_unsigned(value, item, width)
-        if course.feature_flags & FEATURE_CELL_CORNERS:
+        if course.feature_flags & (FEATURE_CELL_CORNERS | FEATURE_CELL_CORNERS_I32):
             for item, width in (
                 (patch.corner_height_offset, 4),
                 (patch.columns * patch.rows * 4
-                 if patch.cell_height_rows_q is not None else 0, 4),
+                 if (patch.cell_height_rows_q is not None or
+                     patch.cell_height_rows_q32 is not None) else 0, 4),
             ):
                 value = hash_unsigned(value, item, width)
         for item, width in (
@@ -1188,6 +1318,14 @@ def native_content_hash(course: Course) -> int:
                 for corners in row:
                     for height in corners:
                         value = hash_unsigned(value, height & 0xFFFF, 2)
+    if course.feature_flags & FEATURE_CELL_CORNERS_I32:
+        for patch in course.patches:
+            if patch.cell_height_rows_q32 is None:
+                continue
+            for row in patch.cell_height_rows_q32:
+                for corners in row:
+                    for height in corners:
+                        value = hash_unsigned(value, height & 0xFFFFFFFF, 4)
     for patch in course.patches:
         for row in patch.cell_rows:
             for region_id, type_id, topology, flags in row:
@@ -1199,6 +1337,26 @@ def native_content_hash(course: Course) -> int:
                     (1 if topology & TOPO_DIAGONAL_1 else 0, 1),
                 ):
                     value = hash_unsigned(value, item, width)
+    if course.feature_flags & FEATURE_RENDER_MASKS:
+        for patch in course.patches:
+            for row_index, row in enumerate(patch.cell_rows):
+                for column, cell in enumerate(row):
+                    render_mask = (
+                        patch.render_triangle_rows[row_index][column]
+                        if patch.render_triangle_rows is not None
+                        else cell[2] & 3
+                    )
+                    value = hash_unsigned(value, render_mask, 1)
+    if course.feature_flags & FEATURE_ZERO_SENTINEL:
+        for patch in course.patches:
+            value = hash_unsigned(
+                value,
+                (patch.zero_sentinel_delta_q or 0) & 0xFFFFFFFF,
+                4,
+            )
+            value = hash_unsigned(
+                value, 1 if patch.zero_sentinel_delta_q is not None else 0, 2
+            )
     for wall in course.walls:
         for item, width in (
             (wall.id, 4),
@@ -1285,6 +1443,21 @@ def generated_source(course: Course, header_name: str) -> str:
         for corners in row
         for value in corners
     ]
+    corner_heights_i32 = [
+        value
+        for patch in course.patches
+        if patch.cell_height_rows_q32 is not None
+        for row in patch.cell_height_rows_q32
+        for corners in row
+        for value in corners
+    ]
+    render_masks = [
+        (patch.render_triangle_rows[row_index][column]
+         if patch.render_triangle_rows is not None else cell[2] & 3)
+        for patch in course.patches
+        for row_index, row in enumerate(patch.cell_rows)
+        for column, cell in enumerate(row)
+    ] if course.feature_flags & FEATURE_RENDER_MASKS else []
     cells = [v for patch in course.patches for row in patch.cell_rows for v in row]
     lines = [
         "/* Generated by tools/compile_courses.py; do not edit. */",
@@ -1309,6 +1482,14 @@ def generated_source(course: Course, header_name: str) -> str:
         lines.append(f"static const int16_t {prefix}_cell_corner_heights[] = {{")
         lines.extend(format_int_rows(corner_heights))
         lines.extend(("};", ""))
+    if corner_heights_i32:
+        lines.append(f"static const int32_t {prefix}_cell_corner_heights_i32[] = {{")
+        lines.extend(format_int_rows(corner_heights_i32))
+        lines.extend(("};", ""))
+    if render_masks:
+        lines.append(f"static const uint8_t {prefix}_render_triangle_masks[] = {{")
+        lines.extend(format_int_rows(render_masks))
+        lines.extend(("};", ""))
     lines.append(f"static const NativeCourseCell {prefix}_cells[] = {{")
     for region_id, type_id, topology, flags in cells:
         lines.append(
@@ -1327,12 +1508,33 @@ def generated_source(course: Course, header_name: str) -> str:
                 f"        .deck_thickness_q = {patch.deck_thickness_q}, .style_id = {patch.style_id}, .flags = {patch.flags},",
                 f"        .origin_x_q = {patch.origin_q[0]}, .origin_y_q = {patch.origin_q[1]}, .origin_z_q = {patch.origin_q[2]},",
                 f"        .height_offset = {patch.height_offset}u, .height_count = {(patch.columns + 1) * (patch.rows + 1)}u,",
-                f"        .corner_height_offset = {patch.corner_height_offset}u, .corner_height_count = {patch.columns * patch.rows * 4 if patch.cell_height_rows_q is not None else 0}u,",
+                f"        .corner_height_offset = {patch.corner_height_offset}u, .corner_height_count = {patch.columns * patch.rows * 4 if (patch.cell_height_rows_q is not None or patch.cell_height_rows_q32 is not None) else 0}u,",
                 f"        .cell_offset = {patch.cell_offset}u, .cell_count = {patch.columns * patch.rows}u,",
                 "    },",
             )
         )
     lines.extend(("};", ""))
+    if course.feature_flags & FEATURE_ZERO_SENTINEL:
+        lines.append(f"static const NativeCoursePatchExtension {prefix}_patch_extensions[] = {{")
+        for patch in course.patches:
+            sentinel = patch.zero_sentinel_delta_q or 0
+            flags = 1 if patch.zero_sentinel_delta_q is not None else 0
+            lines.append(
+                "    {"
+                f".zero_sentinel_delta_q = {sentinel}, .flags = {flags}, .reserved = 0"
+                "},"
+            )
+        lines.extend(("};", ""))
+    if course.schema_minor == SCHEMA_MINOR_EXTENDED:
+        lines.extend((
+            f"static const NativeCourseExtension {prefix}_extension = {{",
+            "    .byte_size = sizeof(NativeCourseExtension), .reserved = 0,",
+            f"    .cell_corner_deltas_q32 = {pointer_or_null(prefix + '_cell_corner_heights_i32', len(corner_heights_i32))}, .cell_corner_delta_q32_count = {len(corner_heights_i32)}u,",
+            f"    .render_triangle_masks = {pointer_or_null(prefix + '_render_triangle_masks', len(render_masks))}, .render_triangle_mask_count = {len(render_masks)}u,",
+            f"    .patch_extensions = {pointer_or_null(prefix + '_patch_extensions', len(course.patches) if course.feature_flags & FEATURE_ZERO_SENTINEL else 0)}, .patch_extension_count = {len(course.patches) if course.feature_flags & FEATURE_ZERO_SENTINEL else 0}u,",
+            "};",
+            "",
+        ))
     if course.walls:
         lines.append(f"static const NativeCourseWall {prefix}_walls[] = {{")
         for wall in course.walls:
@@ -1380,7 +1582,7 @@ def generated_source(course: Course, header_name: str) -> str:
         (
             f"const NativeCourseAsset {prefix} = {{",
             "    .magic = NATIVE_COURSE_MAGIC,",
-            f"    .version_major = {SCHEMA_MAJOR}, .version_minor = {SCHEMA_MINOR}, .q_shift = {Q_SHIFT},",
+            f"    .version_major = {SCHEMA_MAJOR}, .version_minor = {course.schema_minor}, .q_shift = {Q_SHIFT},",
             f"    .region_count = {course.region_count}, .required_features = {course.feature_flags}u,",
             f"    .course_id = {course.course_id}u,",
             f"    .content_hash = UINT64_C({course.content_hash}),",
@@ -1395,6 +1597,8 @@ def generated_source(course: Course, header_name: str) -> str:
             f"    .walls = {pointer_or_null(prefix + '_walls', len(course.walls))}, .wall_count = {len(course.walls)}u,",
             f"    .anchors = {pointer_or_null(prefix + '_anchors', len(course.anchors))}, .anchor_count = {len(course.anchors)}u,",
             f"    .route = {prefix}_route, .route_count = {len(course.route)}u,",
+            *( (f"    .extension = &{prefix}_extension,",)
+               if course.schema_minor == SCHEMA_MINOR_EXTENDED else () ),
             "};",
             "",
         )

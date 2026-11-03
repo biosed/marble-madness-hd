@@ -45,6 +45,14 @@ static bool add_i32_i16(int32_t base, int16_t delta, int32_t *result)
     return true;
 }
 
+static bool add_i32_i32(int32_t base, int32_t delta, int32_t *result)
+{
+    int64_t value = (int64_t)base + (int64_t)delta;
+    if (value < INT32_MIN || value > INT32_MAX) return false;
+    *result = (int32_t)value;
+    return true;
+}
+
 static bool add_i32_u32(int32_t base, uint64_t delta, int32_t *result)
 {
     int64_t value;
@@ -168,6 +176,85 @@ static bool patch_cell(const NativeCourseAsset *asset,
     return true;
 }
 
+static bool patch_corner_delta_i32(const NativeCourseAsset *asset,
+                                   const NativeCoursePatch *patch,
+                                   uint32_t cell_index, int corner,
+                                   int32_t *delta_q)
+{
+    const NativeCourseExtension *extension;
+    uint64_t local;
+    uint64_t global;
+    if (asset == NULL || patch == NULL || delta_q == NULL ||
+        corner < 0 || corner >= 4 || cell_index >= patch->cell_count ||
+        (patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS_I32) == 0) {
+        return false;
+    }
+    extension = asset->extension;
+    if (extension == NULL) return false;
+    local = (uint64_t)cell_index * 4 + (uint64_t)corner;
+    global = (uint64_t)patch->corner_height_offset + local;
+    if (local >= patch->corner_height_count ||
+        global >= extension->cell_corner_delta_q32_count) {
+        return false;
+    }
+    *delta_q = extension->cell_corner_deltas_q32[global];
+    return true;
+}
+
+uint8_t native_course_effective_render_mask(const NativeCourseAsset *asset,
+                                            const NativeCoursePatch *patch,
+                                            uint32_t cell_index)
+{
+    const NativeCourseCell *cell;
+    const NativeCourseExtension *extension;
+    size_t patch_index;
+    uint8_t mask;
+    if (asset == NULL || patch == NULL ||
+        find_patch(asset, patch->id, &patch_index) != patch ||
+        !patch_cell(asset, patch, cell_index, &cell)) {
+        return 0;
+    }
+    mask = cell->triangle_mask;
+    extension = asset->extension;
+    if ((asset->required_features & NATIVE_COURSE_FEATURE_RENDER_MASKS) != 0) {
+        uint64_t global = (uint64_t)patch->cell_offset + cell_index;
+        if (extension == NULL ||
+            global >= extension->render_triangle_mask_count) {
+            return 0;
+        }
+        mask = extension->render_triangle_masks[global];
+    }
+    if ((asset->required_features & NATIVE_COURSE_FEATURE_ZERO_SENTINEL) != 0 &&
+        extension != NULL &&
+        extension->patch_extensions != NULL) {
+        if (patch_index < extension->patch_extension_count) {
+            const NativeCoursePatchExtension *patch_extension =
+                &extension->patch_extensions[patch_index];
+            if ((patch_extension->flags &
+                 NATIVE_COURSE_PATCH_EXT_ZERO_SENTINEL) != 0) {
+                static const int diagonal_indices[2][2][3] = {
+                    {{0, 1, 3}, {0, 3, 2}},
+                    {{0, 1, 2}, {1, 3, 2}},
+                };
+                for (int sub = 0; sub < 2; ++sub) {
+                    if ((mask & (uint8_t)(1u << sub)) == 0) continue;
+                    for (int vertex = 0; vertex < 3; ++vertex) {
+                        int32_t delta_q;
+                        int corner = diagonal_indices[cell->diagonal][sub][vertex];
+                        if (!patch_corner_delta_i32(asset, patch, cell_index,
+                                                    corner, &delta_q) ||
+                            delta_q == patch_extension->zero_sentinel_delta_q) {
+                            mask &= (uint8_t)~(1u << sub);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return mask;
+}
+
 static bool patch_height(const NativeCourseAsset *asset,
                          const NativeCoursePatch *patch, uint32_t local_index,
                          int32_t *height_q)
@@ -196,7 +283,20 @@ static bool patch_cell_heights(const NativeCourseAsset *asset,
         cell_index >= patch->cell_count) {
         return false;
     }
-    if ((patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS) != 0) {
+    if ((patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS_I32) != 0) {
+        for (int i = 0; i < 4; ++i) {
+            int32_t delta_q;
+            if (!patch_corner_delta_i32(asset, patch, cell_index, i,
+                                        &delta_q) ||
+                !add_i32_i32(patch->origin_z_q, delta_q,
+                             &heights_q[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if ((patch->flags & (NATIVE_COURSE_PATCH_CELL_CORNERS |
+                         NATIVE_COURSE_PATCH_CELL_CORNERS_I32)) != 0) {
         uint64_t local = (uint64_t)cell_index * 4;
         uint64_t global = (uint64_t)patch->corner_height_offset + local;
         if (local + 4 > patch->corner_height_count ||
@@ -792,6 +892,21 @@ uint64_t native_course_content_hash(const NativeCourseAsset *asset)
     if ((asset->required_features & NATIVE_COURSE_FEATURE_CELL_CORNERS) != 0) {
         hash_count(&hash, asset->cell_corner_delta_count);
     }
+    if ((asset->required_features & NATIVE_COURSE_FEATURE_CELL_CORNERS_I32) != 0) {
+        hash_count(&hash, asset->extension != NULL
+                              ? asset->extension->cell_corner_delta_q32_count
+                              : 0);
+    }
+    if ((asset->required_features & NATIVE_COURSE_FEATURE_RENDER_MASKS) != 0) {
+        hash_count(&hash, asset->extension != NULL
+                              ? asset->extension->render_triangle_mask_count
+                              : 0);
+    }
+    if ((asset->required_features & NATIVE_COURSE_FEATURE_ZERO_SENTINEL) != 0) {
+        hash_count(&hash, asset->extension != NULL
+                              ? asset->extension->patch_extension_count
+                              : 0);
+    }
     for (size_t i = 0; i < asset->type_count; ++i) {
         const NativeCourseType *value = &asset->types[i];
         hash_u16(&hash, value->id);
@@ -816,7 +931,8 @@ uint64_t native_course_content_hash(const NativeCourseAsset *asset)
         hash_u32(&hash, value->height_offset);
         hash_u32(&hash, value->height_count);
         if ((asset->required_features &
-             NATIVE_COURSE_FEATURE_CELL_CORNERS) != 0) {
+             (NATIVE_COURSE_FEATURE_CELL_CORNERS |
+              NATIVE_COURSE_FEATURE_CELL_CORNERS_I32)) != 0) {
             hash_u32(&hash, value->corner_height_offset);
             hash_u32(&hash, value->corner_height_count);
         }
@@ -831,6 +947,14 @@ uint64_t native_course_content_hash(const NativeCourseAsset *asset)
             hash_u16(&hash, (uint16_t)asset->cell_corner_deltas_q[i]);
         }
     }
+    if ((asset->required_features & NATIVE_COURSE_FEATURE_CELL_CORNERS_I32) != 0 &&
+        asset->extension != NULL) {
+        for (size_t i = 0;
+             i < asset->extension->cell_corner_delta_q32_count; ++i) {
+            hash_u32(&hash,
+                     (uint32_t)asset->extension->cell_corner_deltas_q32[i]);
+        }
+    }
     for (size_t i = 0; i < asset->cell_count; ++i) {
         const NativeCourseCell *value = &asset->cells[i];
         hash_u16(&hash, value->region_id);
@@ -838,6 +962,23 @@ uint64_t native_course_content_hash(const NativeCourseAsset *asset)
         hash_u16(&hash, value->flags);
         hash_byte(&hash, value->triangle_mask);
         hash_byte(&hash, value->diagonal);
+    }
+    if ((asset->required_features & NATIVE_COURSE_FEATURE_RENDER_MASKS) != 0 &&
+        asset->extension != NULL) {
+        for (size_t i = 0;
+             i < asset->extension->render_triangle_mask_count; ++i) {
+            hash_byte(&hash, asset->extension->render_triangle_masks[i]);
+        }
+    }
+    if ((asset->required_features & NATIVE_COURSE_FEATURE_ZERO_SENTINEL) != 0 &&
+        asset->extension != NULL) {
+        for (size_t i = 0;
+             i < asset->extension->patch_extension_count; ++i) {
+            const NativeCoursePatchExtension *value =
+                &asset->extension->patch_extensions[i];
+            hash_u32(&hash, (uint32_t)value->zero_sentinel_delta_q);
+            hash_u16(&hash, value->flags);
+        }
     }
     for (size_t i = 0; i < asset->wall_count; ++i) {
         const NativeCourseWall *value = &asset->walls[i];
@@ -1054,7 +1195,8 @@ static bool validate_face_slope(const NativeCourseAsset *asset,
     if (!top_face(asset, patch, cell_index, subindex, &face)) return true;
     normal = normalized_cross(&face);
     if (!(normal.z > 0)) return false;
-    if ((patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS) != 0) {
+    if ((patch->flags & (NATIVE_COURSE_PATCH_CELL_CORNERS |
+                         NATIVE_COURSE_PATCH_CELL_CORNERS_I32)) != 0) {
         /* Arcade FUN_1CC62 accepts both fixed-diagonal planes at any slope. */
         return true;
     }
@@ -1067,6 +1209,7 @@ bool native_course_validate(const NativeCourseAsset *asset,
 {
     bool found_goal = false;
     bool found_cell_corners = false;
+    bool found_cell_corners_i32 = false;
     if (result != NULL) *result = (NativeCourseValidationResult){0, 0, 0};
     if (asset == NULL) {
         validation_result(result, NATIVE_COURSE_INVALID_NULL, 0, 0);
@@ -1074,7 +1217,7 @@ bool native_course_validate(const NativeCourseAsset *asset,
     }
     if (asset->magic != NATIVE_COURSE_MAGIC ||
         asset->version_major != NATIVE_COURSE_VERSION_MAJOR ||
-        asset->version_minor != NATIVE_COURSE_VERSION_MINOR) {
+        asset->version_minor > NATIVE_COURSE_VERSION_MINOR_EXTENDED) {
         validation_result(result, NATIVE_COURSE_INVALID_VERSION,
                           asset->version_major, asset->version_minor);
         return false;
@@ -1083,6 +1226,30 @@ bool native_course_validate(const NativeCourseAsset *asset,
         validation_result(result, NATIVE_COURSE_INVALID_FEATURES, 0,
                           asset->required_features &
                               ~NATIVE_COURSE_SUPPORTED_FEATURES);
+        return false;
+    }
+    if ((((asset->required_features &
+           NATIVE_COURSE_FEATURE_CELL_CORNERS_I32) != 0) !=
+         ((asset->required_features &
+           NATIVE_COURSE_FEATURE_ZERO_SENTINEL) != 0)) ||
+        ((asset->required_features &
+          NATIVE_COURSE_FEATURE_CELL_CORNERS_I32) != 0 &&
+         (asset->required_features &
+          NATIVE_COURSE_FEATURE_RENDER_MASKS) == 0)) {
+        validation_result(result, NATIVE_COURSE_INVALID_FEATURES, 0,
+                          asset->required_features);
+        return false;
+    }
+    if ((asset->version_minor == NATIVE_COURSE_VERSION_MINOR &&
+         (asset->extension != NULL ||
+          (asset->required_features &
+           (NATIVE_COURSE_FEATURE_CELL_CORNERS_I32 |
+            NATIVE_COURSE_FEATURE_RENDER_MASKS |
+            NATIVE_COURSE_FEATURE_ZERO_SENTINEL)) != 0)) ||
+        (asset->version_minor == NATIVE_COURSE_VERSION_MINOR_EXTENDED &&
+         asset->extension == NULL)) {
+        validation_result(result, NATIVE_COURSE_INVALID_FEATURES, 0,
+                          asset->required_features);
         return false;
     }
     if (asset->q_shift != NATIVE_COURSE_Q_SHIFT ||
@@ -1123,6 +1290,35 @@ bool native_course_validate(const NativeCourseAsset *asset,
         validation_result(result, NATIVE_COURSE_INVALID_ARRAY, 0, 0);
         return false;
     }
+    if (asset->extension != NULL) {
+        const NativeCourseExtension *extension = asset->extension;
+        if (extension->byte_size != sizeof(*extension) ||
+            extension->reserved != 0 ||
+            !array_present(extension->cell_corner_deltas_q32,
+                           extension->cell_corner_delta_q32_count) ||
+            !array_present(extension->render_triangle_masks,
+                           extension->render_triangle_mask_count) ||
+            !array_present(extension->patch_extensions,
+                           extension->patch_extension_count) ||
+            (((asset->required_features &
+               NATIVE_COURSE_FEATURE_CELL_CORNERS_I32) != 0) !=
+             (extension->cell_corner_delta_q32_count != 0)) ||
+            (((asset->required_features &
+               NATIVE_COURSE_FEATURE_RENDER_MASKS) != 0) !=
+             (extension->render_triangle_mask_count != 0)) ||
+            (((asset->required_features &
+               NATIVE_COURSE_FEATURE_ZERO_SENTINEL) != 0) !=
+             (extension->patch_extension_count != 0)) ||
+            (((asset->required_features &
+               NATIVE_COURSE_FEATURE_RENDER_MASKS) != 0) &&
+             extension->render_triangle_mask_count != asset->cell_count) ||
+            (((asset->required_features &
+               NATIVE_COURSE_FEATURE_ZERO_SENTINEL) != 0) &&
+             extension->patch_extension_count != asset->patch_count)) {
+            validation_result(result, NATIVE_COURSE_INVALID_ARRAY, 0, 1);
+            return false;
+        }
+    }
     for (size_t i = 0; i < asset->type_count; ++i) {
         const NativeCourseType *type = &asset->types[i];
         if (type->id != i ||
@@ -1147,8 +1343,12 @@ bool native_course_validate(const NativeCourseAsset *asset,
         uint64_t expected_heights =
             ((uint64_t)patch->columns + 1) * ((uint64_t)patch->rows + 1);
         uint64_t expected_cells = (uint64_t)patch->columns * patch->rows;
+        bool corners_i16 =
+            (patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS) != 0;
+        bool corners_i32 =
+            (patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS_I32) != 0;
         uint64_t expected_corner_heights =
-            (patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS) != 0
+            (corners_i16 || corners_i32)
                 ? expected_cells * 4
                 : 0;
         int32_t max_x;
@@ -1163,14 +1363,22 @@ bool native_course_validate(const NativeCourseAsset *asset,
             (patch->flags & ~NATIVE_COURSE_PATCH_FLAG_MASK) != 0 ||
             expected_heights > UINT32_MAX || expected_cells > UINT32_MAX ||
             expected_corner_heights > UINT32_MAX ||
+            (corners_i16 && corners_i32) ||
             patch->height_count != expected_heights ||
             patch->corner_height_count != expected_corner_heights ||
             patch->cell_count != expected_cells ||
             !range_present(patch->height_offset, patch->height_count,
                            asset->height_delta_count) ||
-            !range_present(patch->corner_height_offset,
-                           patch->corner_height_count,
-                           asset->cell_corner_delta_count) ||
+            (corners_i16 &&
+             !range_present(patch->corner_height_offset,
+                            patch->corner_height_count,
+                            asset->cell_corner_delta_count)) ||
+            (corners_i32 &&
+             (asset->extension == NULL ||
+              !range_present(
+                  patch->corner_height_offset,
+                  patch->corner_height_count,
+                  asset->extension->cell_corner_delta_q32_count))) ||
             !range_present(patch->cell_offset, patch->cell_count,
                            asset->cell_count) ||
             !patch_bounds(patch, &max_x, &max_y) ||
@@ -1190,12 +1398,32 @@ bool native_course_validate(const NativeCourseAsset *asset,
               NATIVE_COURSE_FEATURE_SOLID_UNDERSIDE) == 0) ||
             ((patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS) != 0 &&
              (asset->required_features &
-              NATIVE_COURSE_FEATURE_CELL_CORNERS) == 0)) {
+              NATIVE_COURSE_FEATURE_CELL_CORNERS) == 0) ||
+            ((patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS_I32) != 0 &&
+             (asset->required_features &
+              NATIVE_COURSE_FEATURE_CELL_CORNERS_I32) == 0)) {
             validation_result(result, NATIVE_COURSE_INVALID_FEATURES, i, 0);
             return false;
         }
         found_cell_corners = found_cell_corners ||
             (patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS) != 0;
+        found_cell_corners_i32 = found_cell_corners_i32 ||
+            (patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS_I32) != 0;
+        if ((asset->required_features &
+             NATIVE_COURSE_FEATURE_ZERO_SENTINEL) != 0) {
+            const NativeCoursePatchExtension *patch_extension =
+                &asset->extension->patch_extensions[i];
+            if (patch_extension->reserved != 0 ||
+                (patch_extension->flags &
+                 ~NATIVE_COURSE_PATCH_EXT_ZERO_SENTINEL) != 0 ||
+                (((patch_extension->flags &
+                   NATIVE_COURSE_PATCH_EXT_ZERO_SENTINEL) != 0) !=
+                 corners_i32)) {
+                validation_result(result, NATIVE_COURSE_INVALID_FEATURES,
+                                  i, patch_extension->flags);
+                return false;
+            }
+        }
         for (size_t j = 0; j < i; ++j) {
             int32_t other_max_x;
             int32_t other_max_y;
@@ -1206,6 +1434,12 @@ bool native_course_validate(const NativeCourseAsset *asset,
                                other->height_offset, other->height_count) ||
                 (patch->corner_height_count != 0 &&
                  other->corner_height_count != 0 &&
+                 (((patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS) != 0 &&
+                   (other->flags & NATIVE_COURSE_PATCH_CELL_CORNERS) != 0) ||
+                  ((patch->flags &
+                    NATIVE_COURSE_PATCH_CELL_CORNERS_I32) != 0 &&
+                   (other->flags &
+                    NATIVE_COURSE_PATCH_CELL_CORNERS_I32) != 0)) &&
                  ranges_overlap(patch->corner_height_offset,
                                 patch->corner_height_count,
                                 other->corner_height_offset,
@@ -1228,6 +1462,10 @@ bool native_course_validate(const NativeCourseAsset *asset,
         }
         for (uint32_t h = 0; h < patch->height_count; ++h) {
             int32_t height;
+            if ((patch->flags &
+                 NATIVE_COURSE_PATCH_CELL_CORNERS_I32) != 0) {
+                break;
+            }
             if (!patch_height(asset, patch, h, &height) ||
                 height < asset->bounds_min_z_q ||
                 height > asset->bounds_max_z_q ||
@@ -1242,6 +1480,7 @@ bool native_course_validate(const NativeCourseAsset *asset,
             const NativeCourseCell *cell;
             const NativeCourseType *type;
             int32_t corner_heights[4];
+            uint8_t render_mask;
             if (!patch_cell(asset, patch, c, &cell) ||
                 !patch_cell_heights(asset, patch, c, corner_heights) ||
                 cell->region_id >= asset->region_count ||
@@ -1250,6 +1489,13 @@ bool native_course_validate(const NativeCourseAsset *asset,
                 (cell->triangle_mask & ~UINT8_C(3)) != 0 ||
                 cell->diagonal > 1) {
                 validation_result(result, NATIVE_COURSE_INVALID_CELL, i, c);
+                return false;
+            }
+            render_mask = native_course_effective_render_mask(asset, patch, c);
+            if ((render_mask & ~UINT8_C(3)) != 0 ||
+                (render_mask & ~cell->triangle_mask) != 0) {
+                validation_result(result, NATIVE_COURSE_INVALID_CELL,
+                                  i, c);
                 return false;
             }
             for (int corner = 0; corner < 4; ++corner) {
@@ -1286,7 +1532,7 @@ bool native_course_validate(const NativeCourseAsset *asset,
                 return false;
             }
             if ((type->flags & NATIVE_COURSE_TYPE_GOAL) != 0 &&
-                cell->triangle_mask != 0) {
+                render_mask != 0) {
                 found_goal = true;
             }
             for (uint16_t sub = 0; sub < 2; ++sub) {
@@ -1303,6 +1549,13 @@ bool native_course_validate(const NativeCourseAsset *asset,
         ((asset->required_features & NATIVE_COURSE_FEATURE_CELL_CORNERS) != 0)) {
         validation_result(result, NATIVE_COURSE_INVALID_FEATURES, 0,
                           NATIVE_COURSE_FEATURE_CELL_CORNERS);
+        return false;
+    }
+    if (found_cell_corners_i32 !=
+        ((asset->required_features &
+          NATIVE_COURSE_FEATURE_CELL_CORNERS_I32) != 0)) {
+        validation_result(result, NATIVE_COURSE_INVALID_FEATURES, 0,
+                          NATIVE_COURSE_FEATURE_CELL_CORNERS_I32);
         return false;
     }
     for (size_t i = 0; i < asset->wall_count; ++i) {
@@ -1412,6 +1665,10 @@ bool native_course_validate(const NativeCourseAsset *asset,
         if (!native_course_find_support(asset, &query, &route_sample) ||
             route_sample.ref.patch_id != node->patch_id ||
             route_sample.region_id != node->region_id ||
+            (native_course_effective_render_mask(
+                 asset, find_patch(asset, route_sample.ref.patch_id, NULL),
+                 route_sample.ref.cell_index) &
+             (uint8_t)(1u << route_sample.ref.subindex)) == 0 ||
             (i + 1 == asset->route_count &&
              (route_sample.type_flags & NATIVE_COURSE_TYPE_GOAL) == 0)) {
             validation_result(result, NATIVE_COURSE_INVALID_ROUTE, i, 1);
