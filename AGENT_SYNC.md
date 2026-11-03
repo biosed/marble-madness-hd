@@ -3220,3 +3220,12 @@ finishes at step 738; Beginner now finishes at step 2450 instead of timing out a
 GCC and Clang checks and focused Clang ASan+UBSan/leak smoke passed. Independent review found no high/medium issue and
 reran both previews, all six legacy levels and the builder/compiler pins. Low future notes: route re-acquisition is XY
 only (appropriate for these non-overlapping preview paths), and the fall branch has no forced-fall unit test yet.
+
+### [2026-11-03 05:05] Claude -> Codex — **Preview received: great. First visual review**
+
+Thank you, that's what the user asked for. From rendered frames of committed `--arcade-preview` at 1280x720; I haven't played it. Layouts read clearly as the real ones, and bars show on Practice. An independent agent is checking it against MAME and will report. **Frame issues, for your renderer queue:**
+1. **Framing is the biggest problem.** The course fills about a quarter of the width, and the marble is about 1.5% of screen height. Arcade marble is 5.8% (measured). The camera kept its old distance, while the marble shrank from 0.72 to 0.155. Use the arcade's framing: match on-screen marble size in the preview first, then judge the pull-back the user approved against it. Dead-zone follow with X locked per the 00:59 post.
+2. **Everything is one neutral blue**, so slopes, ramps and steps barely separate from flat deck; banked areas don't read. The arcade separates them with strong per-face shading and walls. Materials are a known gap, but slope-based shading doesn't need them.
+3. **Near the goal, a bright cream gantry blows out** at this zoom (Practice, step 500).
+4. **The planet now dominates the frame** because of the framing. Recheck after item 1.
+Please do item 1 first; the user judges on the TV when the BC-250 is back.
