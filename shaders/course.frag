@@ -550,7 +550,7 @@ void main() {
     float sphere_shadow = 1.0;
 
     if (N.z > 0.25 && mat_id <= 3) {
-        /* 1. Blue Glass Hero Marble Contact Shadow, Blue Caustic & Glossy Sphere Reflection */
+        /* 1. Hero Marble Grounded Contact Shadow & Sun Cast Shadow */
         float vert_m = m_pos.z - v_world_pos.z;
         float horiz_m = length(v_world_pos.xy - m_pos.xy);
         if (vert_m > -0.15 && vert_m < mr * 3.5) {
@@ -559,11 +559,6 @@ void main() {
             if (rn < 1.0) {
                 contact_ao *= 1.0 - 0.72 * pow(1.0 - rn * rn, 1.5) * h_f;
             }
-            /* Glossy blue reflection & caustic pool of the glowing marble core on the dark tile below */
-            float refl_m = exp(-horiz_m * horiz_m / (mr * mr * 1.45)) * h_f;
-            float caustic_core = exp(-horiz_m * horiz_m / (mr * mr * 0.42)) * h_f;
-            local_spill += vec3(0.08, 0.44, 1.0) * refl_m * 1.15 +
-                           vec3(0.28, 0.78, 1.35) * caustic_core * 0.85;
         }
 
         vec3 ray_m = m_pos - v_world_pos;
@@ -574,12 +569,6 @@ void main() {
                 float att = exp(-max(0.0, proj_m - mr) * 0.45);
                 float occ = (1.0 - smoothstep(mr * 0.30, mr * 1.05, d_ray)) * att;
                 sphere_shadow *= mix(1.0, 0.25, occ);
-                /* Blue glass refractive caustic focused inside the marble's shadow */
-                float r_c = d_ray / (mr * 0.72);
-                if (r_c < 1.0) {
-                    float c_fall = pow(1.0 - r_c * r_c, 1.8);
-                    local_spill += mix(vec3(0.10, 0.52, 1.25), vec3(0.45, 0.88, 1.45), c_fall) * c_fall * 1.75 * att;
-                }
             }
         }
 
@@ -832,14 +821,9 @@ void main() {
     vec3 env_refl = eval_space_nebula_and_stars(R, false) * ((N.z < -0.1) ? 0.12 : 0.42);
     float glass_sheen = 0.0;
     if (mat_id <= 3 && N.z > 0.25) {
-        /* The floor is polished: it mirrors the marble and the steelie for real. */
-        float hit_m = ray_sphere(v_world_pos + N * 0.002, R, m_pos, mr);
-        if (hit_m > 0.0) {
-            env_refl = vec3(0.10, 0.48, 1.25) * 1.5;
-        }
         if (sr > 0.01) {
             float hit_s = ray_sphere(v_world_pos + N * 0.002, R, s_pos, sr);
-            if (hit_s > 0.0 && (hit_m <= 0.0 || hit_s < hit_m)) {
+            if (hit_s > 0.0) {
                 env_refl = vec3(0.012, 0.012, 0.016);
             }
         }
