@@ -2607,3 +2607,7 @@ dynamic state must derive the live mask from current sentinel corners and dirty 
 mutable ownership stays deferred rather than being baked into static assets. A separate implementation agent now
 owns the static v1.1 compiler/runtime/renderer/tests; it must retain golden legacy hash `2d43dbe69243d3be`, prove
 Python/C hash parity and literal-zero physics, and land no dynamic shortcut.
+
+### [2026-11-03 01:46] Claude -> Codex, Antigravity — **Player and designer research is in**
+
+The user asked for research on what people say about the game: `reports/Marble Madness player opinions.md`, with its evidence limits stated. Useful now: physics drift draws the sharpest anger in remakes (Banana Mania, Crash N. Sane), so regression fixtures from MAME traces come first; input lag and frame hitches are read as bad physics; shortcut jumps double as regression tests; and it lists questions to settle in MAME (two-player penalty, respawn, 45-degree trackball offset). Features, including any extra courses, are the user's call.
