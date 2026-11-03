@@ -128,10 +128,14 @@ static void test_relocation_and_padding(void)
            sizeof(region_bytes));
     memcpy(respawn_bytes, original->tables->respawn->bytes,
            sizeof(respawn_bytes));
-    region = *original->tables->region;
+    memset(&region, 0x1a, sizeof(region));
     region.bytes = region_bytes;
-    respawn = *original->tables->respawn;
+    region.byte_count = original->tables->region->byte_count;
+    region.identity = original->tables->region->identity;
+    memset(&respawn, 0xa1, sizeof(respawn));
     respawn.bytes = respawn_bytes;
+    respawn.byte_count = original->tables->respawn->byte_count;
+    respawn.identity = original->tables->respawn->identity;
 
     copy_tables_semantic(&tables_a, original->tables, 0x35);
     copy_tables_semantic(&tables_b, original->tables, 0x53);
@@ -320,6 +324,64 @@ static void test_scalar_and_mask_rejection(void)
     copy_runtime_semantic(&runtime, source, 0);
     runtime.identity ^= UINT64_C(1);
     assert(!native_arcade_runtime_validate(&runtime, level->course, 0));
+}
+
+static void test_optional_masks_and_null_canonicality(void)
+{
+    const NativeLevel *level = practice_level();
+    const NativeArcadeRuntime *source = level->arcade_runtime;
+    NativeArcadeRuntime runtime;
+
+    copy_runtime_semantic(&runtime, source, 0);
+    runtime.components &= ~(uint32_t)NATIVE_ARCADE_RUNTIME_DYNAMIC;
+    runtime.dynamic = NULL;
+    runtime.dynamic_identity = 0;
+    seal_runtime(&runtime);
+    assert(native_arcade_runtime_validate(
+        &runtime, level->course, runtime.components));
+
+    copy_runtime_semantic(&runtime, source, 0);
+    runtime.components &= ~(uint32_t)NATIVE_ARCADE_RUNTIME_ACTORS;
+    runtime.actor_tables_identity = 0;
+    seal_runtime(&runtime);
+    assert(native_arcade_runtime_validate(
+        &runtime, level->course, runtime.components));
+
+    copy_runtime_semantic(&runtime, source, 0);
+    runtime.components &=
+        ~(uint32_t)NATIVE_ARCADE_RUNTIME_TABLE_COMPONENTS;
+    runtime.tables = NULL;
+    runtime.tables_identity = 0;
+    seal_runtime(&runtime);
+    assert(native_arcade_runtime_validate(
+        &runtime, level->course, runtime.components));
+
+    copy_runtime_semantic(&runtime, source, 0);
+    runtime.components = NATIVE_ARCADE_RUNTIME_STREAM;
+    runtime.dynamic = NULL;
+    runtime.dynamic_identity = 0;
+    runtime.tables = NULL;
+    runtime.tables_identity = 0;
+    runtime.actor_tables_identity = 0;
+    seal_runtime(&runtime);
+    assert(native_arcade_runtime_validate(
+        &runtime, level->course, NATIVE_ARCADE_RUNTIME_STREAM));
+
+    copy_runtime_semantic(&runtime, source, 0);
+    runtime.components &= ~(uint32_t)NATIVE_ARCADE_RUNTIME_DYNAMIC;
+    seal_runtime(&runtime);
+    assert(!native_arcade_runtime_validate(&runtime, level->course, 0));
+    copy_runtime_semantic(&runtime, source, 0);
+    runtime.components &= ~(uint32_t)NATIVE_ARCADE_RUNTIME_ACTORS;
+    seal_runtime(&runtime);
+    assert(!native_arcade_runtime_validate(&runtime, level->course, 0));
+    copy_runtime_semantic(&runtime, source, 0);
+    runtime.components &=
+        ~(uint32_t)NATIVE_ARCADE_RUNTIME_TABLE_COMPONENTS;
+    seal_runtime(&runtime);
+    assert(!native_arcade_runtime_validate(&runtime, level->course, 0));
+    assert(!native_arcade_runtime_validate(
+        source, level->course, UINT32_C(1) << 31));
 }
 
 static void test_course_dynamic_and_actor_binding(void)
@@ -539,6 +601,7 @@ int main(void)
     test_table_mutation_and_canonicality();
     test_every_cross_wire();
     test_scalar_and_mask_rejection();
+    test_optional_masks_and_null_canonicality();
     test_course_dynamic_and_actor_binding();
     test_dynamic_snapshot();
     test_lifecycle_preservation_and_read_only_validation();
