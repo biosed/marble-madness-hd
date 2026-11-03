@@ -170,6 +170,8 @@ typedef struct NativeLevel {
     float marble_radius;
     /* Opt in to the fixed-point 30 Hz arcade planar handling adapter. */
     bool arcade_physics_enabled;
+    /* Keep a one-cell-lagged static course anchor for local respawn. */
+    bool local_respawn_enabled;
 } NativeLevel;
 
 typedef enum GameMode {
@@ -245,6 +247,7 @@ typedef struct NativeGame {
     Quaternion previous_marble_orientation;
     Quaternion marble_orientation;
     Vec3 checkpoint;
+    Vec3 local_respawn_candidate;
     float marble_radius;
     float time_remaining;
     float time_carried;
@@ -288,6 +291,7 @@ typedef struct NativeGame {
     unsigned current_surface;
     NativeFaceRef current_course_face;
     NativeFaceRef checkpoint_course_face;
+    NativeFaceRef local_respawn_candidate_face;
     unsigned steelie_surface;
     unsigned falls;
     uint32_t previous_input;

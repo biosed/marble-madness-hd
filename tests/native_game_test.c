@@ -64,6 +64,7 @@ static const NativeLevel test_level = {
     NULL,
     0.0f,
     false,
+    false,
 };
 
 static void test_arcade_planar_adapter(void)
@@ -363,6 +364,7 @@ static const NativeLevel next_test_level = {
     NULL,
     0.0f,
     false,
+    false,
 };
 
 static const NativeHazardSpec test_muncher = {
@@ -401,6 +403,7 @@ static const NativeLevel muncher_test_level = {
     NULL,
     0.0f,
     false,
+    false,
 };
 
 static const NativeHazardSpec acid_test_spec = {
@@ -438,6 +441,7 @@ static const NativeLevel acid_test_level = {
     0,
     NULL,
     0.0f,
+    false,
     false,
 };
 
@@ -481,6 +485,7 @@ static const NativeLevel popup_test_level = {
     NULL,
     0.0f,
     false,
+    false,
 };
 
 static const CourseSurface wave_test_surface = {
@@ -518,6 +523,7 @@ static const NativeLevel wave_test_level = {
     1,
     NULL,
     0.0f,
+    false,
     false,
 };
 
@@ -2300,6 +2306,46 @@ static void test_course_v1_gameplay_support(void)
               game.current_course_face.patch_id == 10 &&
               game.current_course_face.cell_index == 1,
           "respawn keeps the checkpoint on its authored face and lower layer");
+    {
+        NativeLevel local_level = course_test_level;
+        NativeGame local_game;
+        const Vec3 fall_position = {0.51f, 0.125f, -20.0f};
+        float respawn_cells;
+
+        local_level.marble_radius = 0.155f;
+        local_level.local_respawn_enabled = true;
+        native_game_init(&local_game, &local_level);
+        native_game_start(&local_game);
+        local_game.countdown_time = 0;
+        local_game.marble_position = (Vec3){0.375f, 0.125f, 0.155f};
+        local_game.previous_marble_position = local_game.marble_position;
+        local_game.marble_velocity = (Vec3){0, 0, 0};
+        native_game_update_controls(&local_game, 1.0f / 120.0f,
+                                    (NativeControls){0});
+        CHECK(local_game.checkpoint_course_face.cell_index == 0 &&
+                  local_game.local_respawn_candidate_face.cell_index == 1 &&
+                  (fabsf(local_game.checkpoint.x - local_level.spawn.x) >
+                       0.0001f ||
+                   fabsf(local_game.checkpoint.y - local_level.spawn.y) >
+                       0.0001f),
+              "local respawn lags the live marble by one static course cell");
+
+        local_game.marble_position = fall_position;
+        local_game.previous_marble_position = fall_position;
+        local_game.marble_velocity = (Vec3){0, 0, 0};
+        local_game.grounded = false;
+        local_game.fall_time = 1.11f;
+        native_game_update_controls(&local_game, 1.0f / 120.0f,
+                                    (NativeControls){0});
+        respawn_cells = hypotf(
+            fall_position.x - local_game.marble_position.x,
+            fall_position.y - local_game.marble_position.y) / 0.25f;
+        CHECK(local_game.falls == 1 && respawn_cells >= 1.0f &&
+                  respawn_cells <= 3.0f &&
+                  local_game.current_course_face.cell_index == 0,
+              "course fall respawns %.2f source cells away on the lagged face",
+              respawn_cells);
+    }
     {
         NativeCourseAsset alternate_asset = course_level_asset;
         NativeLevel alternate_level = course_test_level;

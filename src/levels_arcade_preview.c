@@ -17,6 +17,7 @@ static const NativeLevel arcade_preview_practice = {
     .course = &native_course_arcade_preview_practice,
     .marble_radius = 0.155f,
     .arcade_physics_enabled = true,
+    .local_respawn_enabled = true,
 };
 
 static const NativeLevel arcade_preview_beginner = {
@@ -28,6 +29,7 @@ static const NativeLevel arcade_preview_beginner = {
     .course = &native_course_arcade_preview_beginner,
     .marble_radius = 0.155f,
     .arcade_physics_enabled = false,
+    .local_respawn_enabled = true,
 };
 
 static const NativeLevel *const preview_levels[NATIVE_ARCADE_PREVIEW_COUNT] = {
@@ -44,13 +46,13 @@ static const char *const preview_gaps[NATIVE_ARCADE_PREVIEW_COUNT] = {
     "terrain dynamics frozen at reviewed Practice state 0; route/goal, "
     "materials/fascia and 0.155 radius are estimates; 10 corroborated "
     "Practice bars use approximate visuals and the current native wall "
-    "solver; MAME-verified 30 Hz planar handling is active; no live arcade "
-    "objects, stream controller or dynamic scheduling",
+    "solver; MAME-verified 30 Hz planar handling and local respawn are active; "
+    "no live arcade objects, stream controller or dynamic scheduling",
     "terrain dynamics frozen at sequential-arrival stale-Practice-P0 "
     "snapshot (not direct-load state); route/goal, materials/fascia and "
     "0.155 radius are estimates; legacy planar handling remains until the "
-    "ranked dynamic-state repair; Beginner has no proxy bars; no live arcade "
-    "objects, stream controller or dynamic scheduling",
+    "ranked dynamic-state repair; local respawn is active; Beginner has no "
+    "proxy bars; no live arcade objects, stream controller or dynamic scheduling",
 };
 
 const NativeLevel *native_arcade_preview_level(size_t index)

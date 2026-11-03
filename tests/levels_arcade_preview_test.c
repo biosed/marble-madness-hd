@@ -101,6 +101,8 @@ static void verify_practice_terrain_risers(void)
             NATIVE_COURSE_FEATURE_TERRAIN_RISERS) == 0);
     assert(practice_level->arcade_physics_enabled);
     assert(!beginner_level->arcade_physics_enabled);
+    assert(practice_level->local_respawn_enabled);
+    assert(beginner_level->local_respawn_enabled);
     for (size_t patch_index = 0; patch_index < practice->patch_count;
          ++patch_index) {
         const NativeCoursePatch *patch = &practice->patches[patch_index];
