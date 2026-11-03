@@ -2605,35 +2605,13 @@ static void update_playing(NativeGame *game, float dt, float input_x,
         float normal_speed = vec3_dot(relative_velocity, normal);
         float dynamic_skin = contact_skin +
                              fabsf(sample.surface_velocity.z) * dt;
-        int32_t arcade_landing_z_q16 = 0;
-        bool arcade_state2_body = false;
-        bool arcade_state2_landing = false;
         if (game->level->arcade_physics_enabled) {
             dynamic_skin = fmaxf(
                 dynamic_skin,
                 (arcade_support_drop_raw / 32.0f) * normal.z);
-            /* The adapter intentionally keys this branch from body-start
-             * state 2.  ROM also permits same-body state-2 promotion through
-             * FUN_160F6 edge/plane resolution and a later saved-body-start-Z,
-             * $58 and vertical-velocity gate; do not infer either predicate
-             * from the resolved landing plane alone. */
-            if (arcade_previous_support == ARCADE_SUPPORT_AIRBORNE) {
-                float landing_center_z =
-                    sample.height + game->marble_radius / normal.z;
-                arcade_landing_z_q16 = rounded_i32(
-                    (double)landing_center_z * arcade_z_units_per_world);
-                /* ROM 0x1249A..0x124A2: state 2 keeps falling while the
-                 * resolved plane d4 is below the integrated Q16 Z at $14. */
-                arcade_state2_body = true;
-                arcade_state2_landing =
-                    arcade_landing_z_q16 >=
-                    game->arcade_vertical_body.position_z;
-            }
         }
-        if ((arcade_state2_body && arcade_state2_landing) ||
-            (!arcade_state2_body &&
-             distance <= game->marble_radius + dynamic_skin &&
-             distance >= -game->marble_radius && normal_speed <= 1.0f)) {
+        if (distance <= game->marble_radius + dynamic_skin &&
+            distance >= -game->marble_radius && normal_speed <= 1.0f) {
             float impact_speed = fmaxf(0, -normal_speed);
             float downward_speed = fmaxf(
                 0, -(game->marble_velocity.z - sample.surface_velocity.z));
@@ -2644,9 +2622,12 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             uint8_t arcade_severity = 0;
             if (game->level->arcade_physics_enabled &&
                 arcade_previous_support == ARCADE_SUPPORT_AIRBORNE) {
+                float landing_center_z =
+                    sample.height + game->marble_radius / normal.z;
+                int32_t landing_z_q16 = rounded_i32(
+                    (double)landing_center_z * arcade_z_units_per_world);
                 arcade_severity = arcade_physics_landing_severity(
-                    game->arcade_grounded_z_q16,
-                    arcade_landing_z_q16);
+                    game->arcade_grounded_z_q16, landing_z_q16);
                 arcade_stun_added = true;
                 will_shatter = !arcade_physics_add_stun(
                     &game->arcade_stun, arcade_severity);
