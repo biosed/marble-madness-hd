@@ -1053,6 +1053,10 @@ static bool validate_face_slope(const NativeCourseAsset *asset,
     if (!top_face(asset, patch, cell_index, subindex, &face)) return true;
     normal = normalized_cross(&face);
     if (!(normal.z > 0)) return false;
+    if ((patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS) != 0) {
+        /* Arcade FUN_1CC62 accepts both fixed-diagonal planes at any slope. */
+        return true;
+    }
     return hypot((double)normal.x, (double)normal.y) /
                (double)normal.z <= maximum_walkable_slope;
 }

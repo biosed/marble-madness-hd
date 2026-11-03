@@ -100,11 +100,12 @@ def main() -> int:
             for row in range(exact_patch["rows"])
         ]
         exact_patch["cell_height_rows_q"][0][1][3] += 8
+        exact_patch["cell_height_rows_q"][0][2] = [0, 512, 0, 512]
         exact_path = temp / "exact-corners.json"
         exact_output = temp / "exact-corners-output"
         write_json(exact_path, exact)
         require(run(exact_path, exact_output).returncode == 0,
-                "independent per-cell corner heights compile")
+                "independent per-cell corners preserve arcade-steep planes")
         exact_c = (exact_output / "native_course_fixture.c").read_text(
             encoding="utf-8"
         )

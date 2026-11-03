@@ -635,7 +635,8 @@ def parse_patches(
                 triangles = cell[2] & 3
                 diagonal = 1 if cell[2] & TOPO_DIAGONAL_1 else 0
                 for subindex in range(2):
-                    if triangles & (1 << subindex):
+                    if (triangles & (1 << subindex) and
+                            cell_height_rows is None):
                         validate_triangle_slope(
                             corners,
                             diagonal,

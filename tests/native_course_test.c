@@ -277,6 +277,10 @@ static void test_independent_cell_corners(void)
         }
     }
     for (int corner = 0; corner < 4; ++corner) corners[4 + corner] += 8;
+    corners[8] = 0;
+    corners[9] = 512;
+    corners[10] = 0;
+    corners[11] = 512;
     patches[0].flags |= NATIVE_COURSE_PATCH_CELL_CORNERS;
     patches[0].corner_height_offset = 0;
     patches[0].corner_height_count = 48;
@@ -287,7 +291,8 @@ static void test_independent_cell_corners(void)
     exact.content_hash = native_course_content_hash(&exact);
 
     CHECK(native_course_validate(&exact, &result),
-          "an exact-corner asset validates (code %u)", result.code);
+          "an exact-corner asset keeps arcade-steep planes (code %u)",
+          result.code);
     CHECK(native_course_sample_top(
               &native_course_fixture,
               (NativeFaceRef){10, 1, NATIVE_COURSE_FACE_TOP, 0},
