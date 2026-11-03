@@ -1,4 +1,5 @@
 #include "levels.h"
+#include "native_course.h"
 #include "native_game.h"
 #include "render_view.h"
 
@@ -41,6 +42,86 @@ static const NativeLevel test_level = {
     NULL,
     0,
     NULL,
+};
+
+/* Two overlapping course-v1 decks exercise the z-aware production path. */
+static const NativeCourseType course_level_types[] = {
+    {.id = 0, .material_id = 0, .render_style_id = 0, .wall_height_q = 0,
+     .flags = 0},
+    {.id = 1, .material_id = 0, .render_style_id = 1, .wall_height_q = 0,
+     .flags = NATIVE_COURSE_TYPE_RENDER_TOP |
+              NATIVE_COURSE_TYPE_TOP_COLLISION},
+};
+
+static const int16_t course_level_heights[] = {
+    0, 0, 0, 0,
+    0, 0, 0, 0,
+};
+
+static const NativeCourseCell course_level_cells[] = {
+    {.region_id = 1, .type_id = 1,
+     .flags = NATIVE_COURSE_CELL_CHECKPOINT_SAFE,
+     .triangle_mask = 3, .diagonal = 0},
+    {.region_id = 2, .type_id = 1, .flags = 0,
+     .triangle_mask = 3, .diagonal = 0},
+};
+
+static const NativeCoursePatch course_level_patches[] = {
+    {
+        .id = 10, .layer = 0, .columns = 1, .rows = 1,
+        .cell_size_q = 64, .deck_thickness_q = 32,
+        .style_id = 1, .flags = 0,
+        .origin_x_q = 0, .origin_y_q = 0, .origin_z_q = 0,
+        .height_offset = 0, .height_count = 4,
+        .cell_offset = 0, .cell_count = 1,
+    },
+    {
+        .id = 20, .layer = 1, .columns = 1, .rows = 1,
+        .cell_size_q = 64, .deck_thickness_q = 32,
+        .style_id = 1, .flags = 0,
+        .origin_x_q = 0, .origin_y_q = 0, .origin_z_q = 512,
+        .height_offset = 4, .height_count = 4,
+        .cell_offset = 1, .cell_count = 1,
+    },
+};
+
+static const NativeCourseAsset course_level_asset = {
+    .magic = NATIVE_COURSE_MAGIC,
+    .version_major = NATIVE_COURSE_VERSION_MAJOR,
+    .version_minor = NATIVE_COURSE_VERSION_MINOR,
+    .q_shift = NATIVE_COURSE_Q_SHIFT,
+    .region_count = 2,
+    .required_features = NATIVE_COURSE_FEATURE_LAYERED_PATCHES,
+    .course_id = NATIVE_COURSE_ID_PRACTICE,
+    .content_hash = 0,
+    .name = "COURSE GAME TEST",
+    .name_length = 16,
+    .bounds_min_x_q = 0, .bounds_min_y_q = 0, .bounds_min_z_q = 0,
+    .bounds_max_x_q = 64, .bounds_max_y_q = 64, .bounds_max_z_q = 512,
+    .types = course_level_types, .type_count = 2,
+    .patches = course_level_patches, .patch_count = 2,
+    .height_deltas_q = course_level_heights, .height_delta_count = 8,
+    .cells = course_level_cells, .cell_count = 2,
+    .walls = NULL, .wall_count = 0,
+    .anchors = NULL, .anchor_count = 0,
+    .route = NULL, .route_count = 0,
+};
+
+static const NativeLevel course_test_level = {
+    .name = "COURSE-V1 GAME TEST",
+    .surfaces = NULL,
+    .surface_count = 0,
+    .bumpers = NULL,
+    .bumper_count = 0,
+    .spawn = {0.125f, 0.125f, 0.72f},
+    .goal = {0.20f, 0.20f, 0.72f},
+    .goal_radius = 0.02f,
+    .time_limit = 60.0f,
+    .hazards = NULL,
+    .hazard_count = 0,
+    .wave_ramps = NULL,
+    .wave_ramp_count = 0,
+    .course = &course_level_asset,
 };
 
 static const NativeLevel next_test_level = {
@@ -1850,6 +1931,58 @@ static void test_wave_ramp(void)
     }
 }
 
+static void test_course_v1_gameplay_support(void)
+{
+    NativeGame game;
+    NativeGame twin;
+    float highest = -1.0f;
+    unsigned surface = 0;
+    unsigned step;
+
+    puts("course-v1 gameplay support");
+    CHECK(native_level_height(&course_test_level, 0.125f, 0.125f,
+                              &highest, &surface) &&
+              fabsf(highest - 2.0f) < 0.0001f && surface == 2,
+          "generic height lookup selects the upper layered deck (%.3f, region %u)",
+          highest, surface);
+
+    native_game_init(&game, &course_test_level);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    CHECK(game.grounded && game.current_surface == 1 &&
+              fabsf(game.marble_position.z - game.marble_radius) < 0.0001f,
+          "spawn probe preserves the authored lower deck under an overpass");
+
+    for (step = 0; step < 10; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0.05f, 0, 0});
+    }
+    CHECK(game.grounded && game.current_surface == 1,
+          "rolling remains on the z-aware lower course triangle");
+    CHECK(game.marble_position.z < 1.0f,
+          "course physics never snaps the marble to the overlapping upper deck (z %.3f)",
+          game.marble_position.z);
+    CHECK(game.checkpoint.z < 1.0f,
+          "course cell checkpoint flags preserve a lower-layer respawn");
+    game.current_surface = 2;
+    game.marble_position.z = -20.0f;
+    game.fall_time = 1.11f;
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0, 0, 0});
+    CHECK(game.current_surface == 1 && game.marble_position.z < 1.0f,
+          "respawn keeps the checkpoint on its authored lower layer");
+    {
+        NativeCourseAsset alternate_asset = course_level_asset;
+        NativeLevel alternate_level = course_test_level;
+        alternate_asset.content_hash = UINT64_C(1);
+        alternate_level.course = &alternate_asset;
+        native_game_init(&game, &course_test_level);
+        native_game_init(&twin, &alternate_level);
+        CHECK(native_game_state_hash(&game) != native_game_state_hash(&twin),
+              "gameplay state identity includes the immutable course hash");
+    }
+}
+
 int main(void)
 {
     test_landing_threshold();
@@ -1866,6 +1999,7 @@ int main(void)
     test_acid_ooze();
     test_popup_bumper();
     test_wave_ramp();
+    test_course_v1_gameplay_support();
     if (failures != 0) {
         fprintf(stderr, "%d native game test(s) failed\n", failures);
         return 1;

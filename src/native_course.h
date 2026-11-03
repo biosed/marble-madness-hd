@@ -390,4 +390,10 @@ bool native_course_find_support(const NativeCourseAsset *asset,
                                 const NativeCourseSupportQuery *query,
                                 NativeCourseTopSample *sample);
 
+/* Resolve a moving sphere against authored explicit walls in stable ID order. */
+bool native_course_resolve_sphere_walls(const NativeCourseAsset *asset,
+                                        NativeCourseVec3 *position,
+                                        NativeCourseVec3 *velocity,
+                                        float radius);
+
 #endif

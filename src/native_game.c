@@ -1,4 +1,5 @@
 #include "native_game.h"
+#include "native_course.h"
 
 #include <math.h>
 #include <string.h>
@@ -260,12 +261,114 @@ static float surface_height(const CourseSurface *surface, float x, float y)
            surface->slope_y * (y - surface->y0);
 }
 
+static const NativeCourseType *course_type_by_id(
+    const NativeCourseAsset *course, uint16_t type_id)
+{
+    size_t i;
+    if (course == NULL) return NULL;
+    for (i = 0; i < course->type_count; ++i) {
+        if (course->types[i].id == type_id) return &course->types[i];
+    }
+    return NULL;
+}
+
+static SurfaceMaterial course_sample_material(
+    const NativeCourseAsset *course, const NativeCourseTopSample *top)
+{
+    const NativeCourseType *type = course_type_by_id(course, top->type_id);
+    if ((top->type_flags & NATIVE_COURSE_TYPE_GOAL) != 0) {
+        return SURFACE_GOAL;
+    }
+    if (type != NULL && type->material_id == 1) return SURFACE_ICE;
+    if (type != NULL && type->material_id == 2) return SURFACE_RUBBER;
+    return SURFACE_STONE;
+}
+
+static bool course_surface_sample(const NativeLevel *level, float x, float y,
+                                  float probe_z, float max_above,
+                                  float max_below, NativeSurfaceSample *sample)
+{
+    NativeCourseSupportQuery query;
+    NativeCourseTopSample top;
+    if (level == NULL || level->course == NULL || sample == NULL) return false;
+    query = (NativeCourseSupportQuery){
+        .x = x,
+        .y = y,
+        .probe_z = probe_z,
+        .max_above = max_above,
+        .max_below = max_below,
+        .preferred_skin = 0.0,
+        .preferred = native_course_invalid_face_ref(),
+        .forbidden_type_flags = 0,
+    };
+    if (!native_course_find_support(level->course, &query, &top)) return false;
+    *sample = (NativeSurfaceSample){
+        .height = (float)top.height,
+        .normal = {top.normal.x, top.normal.y, top.normal.z},
+        .surface_velocity = {0, 0, 0},
+        .surface_index = top.region_id,
+        .wave_ramp_index = NATIVE_GAME_MAX_WAVE_RAMPS,
+        .material = course_sample_material(level->course, &top),
+        .type_flags = top.type_flags,
+        .cell_flags = top.cell_flags,
+        .region_id = top.region_id,
+        .dynamic = false,
+        .course_asset = true,
+    };
+    return true;
+}
+
+static bool sample_is_safe_checkpoint(const NativeLevel *level,
+                                      const NativeSurfaceSample *sample)
+{
+    if (sample->course_asset) {
+        return (sample->cell_flags &
+                (NATIVE_COURSE_CELL_CHECKPOINT_SAFE |
+                 NATIVE_COURSE_CELL_RESPAWN_SAFE)) != 0;
+    }
+    return sample->surface_index < level->surface_count &&
+           surface_is_safe_checkpoint(&level->surfaces[sample->surface_index]);
+}
+
+static SurfaceMaterial game_surface_material(const NativeGame *game)
+{
+    NativeSurfaceSample sample;
+    if (game->level->course != NULL &&
+        course_surface_sample(game->level,
+                              game->marble_position.x,
+                              game->marble_position.y,
+                              game->marble_position.z - game->marble_radius,
+                              game->marble_radius + 0.12f, 256.0f,
+                              &sample)) {
+        return sample.material;
+    }
+    if (game->level->surfaces != NULL &&
+        game->current_surface < game->level->surface_count) {
+        return game->level->surfaces[game->current_surface].material;
+    }
+    return SURFACE_STONE;
+}
+
 bool native_level_height(const NativeLevel *level, float x, float y,
                          float *height, unsigned *surface_index)
 {
     bool found = false;
     float best = -1000000.0f;
     size_t i;
+    if (level != NULL && level->course != NULL) {
+        NativeSurfaceSample sample;
+        float top = native_course_q_to_float(level->course->bounds_max_z_q);
+        float bottom = native_course_q_to_float(level->course->bounds_min_z_q);
+        if (!course_surface_sample(level, x, y, top + 1.0f, 0.0f,
+                                   fmaxf(1.0f, top - bottom + 2.0f),
+                                   &sample)) {
+            return false;
+        }
+        if (height != NULL) *height = sample.height;
+        if (surface_index != NULL) *surface_index = sample.surface_index;
+        return true;
+    }
+    if (level == NULL || level->surfaces == NULL) return false;
     for (i = 0; i < level->surface_count; ++i) {
         const CourseSurface *surface = &level->surfaces[i];
         float candidate;
@@ -466,6 +569,14 @@ bool native_level_surface_sample(const NativeLevel *level,
     float height;
     unsigned surface_index;
     size_t count;
+    if (sample == NULL || level == NULL) return false;
+    if (level->course != NULL) {
+        float top = native_course_q_to_float(level->course->bounds_max_z_q);
+        float bottom = native_course_q_to_float(level->course->bounds_min_z_q);
+        return course_surface_sample(level, x, y, top + 1.0f, 0.0f,
+                                     fmaxf(1.0f, top - bottom + 2.0f),
+                                     sample);
+    }
     if (sample == NULL ||
         !native_level_height(level, x, y, &height, &surface_index)) {
         return false;
@@ -502,6 +613,16 @@ static bool native_game_surface_sample(const NativeGame *game,
                                        NativeSurfaceSample *sample)
 {
     NativeWaveRampState states[NATIVE_GAME_MAX_WAVE_RAMPS];
+    if (game->level->course != NULL) {
+        float probe_z = game->marble_position.z - game->marble_radius;
+        float top = native_course_q_to_float(game->level->course->bounds_max_z_q);
+        float bottom = native_course_q_to_float(game->level->course->bounds_min_z_q);
+        (void)previous_tick;
+        return course_surface_sample(game->level, x, y, probe_z,
+                                     game->marble_radius + 0.12f,
+                                     fmaxf(2.0f, top - bottom + 2.0f),
+                                     sample);
+    }
     if (!previous_tick) {
         return native_level_surface_sample(
             game->level, game->wave_ramps, game->wave_ramp_count, x, y, sample);
@@ -708,6 +829,8 @@ void native_game_start_with_carry(NativeGame *game, float carried_time)
 {
     float ground;
     unsigned surface = 0;
+    NativeSurfaceSample start_sample;
+    bool has_start_sample;
     if (!isfinite(carried_time) || carried_time < 0) carried_time = 0;
     game->mode = GAME_PLAYING;
     game->marble_position = game->level->spawn;
@@ -732,11 +855,29 @@ void native_game_start_with_carry(NativeGame *game, float carried_time)
     game->falls = 0;
     game->event_count = 0;
     game->grounded = true;
-    if (native_level_height(game->level, game->marble_position.x,
-                            game->marble_position.y, &ground, &surface)) {
-        Vec3 normal = surface_normal(&game->level->surfaces[surface]);
-        game->marble_position.z = ground + game->marble_radius / normal.z;
+    if (game->level->course != NULL) {
+        float top = native_course_q_to_float(
+            game->level->course->bounds_max_z_q);
+        float bottom = native_course_q_to_float(
+            game->level->course->bounds_min_z_q);
+        has_start_sample = course_surface_sample(
+            game->level, game->marble_position.x, game->marble_position.y,
+            game->marble_position.z - game->marble_radius,
+            game->marble_radius + 0.12f,
+            fmaxf(2.0f, top - bottom + 2.0f), &start_sample);
+    } else {
+        has_start_sample = native_level_surface_sample(
+            game->level, NULL, 0, game->marble_position.x,
+            game->marble_position.y, &start_sample);
+    }
+    if (has_start_sample) {
+        ground = start_sample.height;
+        surface = start_sample.surface_index;
+        game->marble_position.z = ground +
+                                  game->marble_radius / start_sample.normal.z;
         game->current_surface = surface;
+    } else {
+        game->grounded = false;
     }
     game->camera_x = game->marble_position.x;
     game->camera_y = game->marble_position.y;
@@ -780,17 +921,30 @@ bool native_game_advance_level(NativeGame *game, const NativeLevel *next_level)
 
 static void respawn(NativeGame *game, bool emit_fall)
 {
-    const CourseSurface *surface = &game->level->surfaces[game->current_surface];
     unsigned checkpoint_surface = game->current_surface;
+    NativeSurfaceSample checkpoint_sample;
     if (emit_fall) {
         emit_event(game, GAME_EVENT_FALL, game->marble_position,
                    (Vec3){0, 0, 1}, game->fall_time,
-                   game->current_surface, surface->material);
+                   game->current_surface, game_surface_material(game));
     }
     game->marble_position = game->checkpoint;
     game->previous_marble_position = game->checkpoint;
-    if (native_level_height(game->level, game->checkpoint.x, game->checkpoint.y,
-                            NULL, &checkpoint_surface)) {
+    if (game->level->course != NULL &&
+        course_surface_sample(game->level,
+                              game->checkpoint.x,
+                              game->checkpoint.y,
+                              game->checkpoint.z - game->marble_radius,
+                              game->marble_radius + 0.12f,
+                              256.0f,
+                              &checkpoint_sample)) {
+        game->current_surface = checkpoint_sample.surface_index;
+    } else if (game->level->course == NULL &&
+               native_level_height(game->level,
+                                   game->checkpoint.x,
+                                   game->checkpoint.y,
+                                   NULL,
+                                   &checkpoint_surface)) {
         game->current_surface = checkpoint_surface;
     }
     game->marble_velocity = (Vec3){0, 0, 0};
@@ -1287,7 +1441,7 @@ static void update_bumpers(NativeGame *game)
             emit_event(game, GAME_EVENT_BUMPER_HIT, game->marble_position,
                        (Vec3){nx, ny, 0}, impulse,
                        game->current_surface,
-                       game->level->surfaces[game->current_surface].material);
+                       game_surface_material(game));
         }
     }
 }
@@ -1421,7 +1575,7 @@ static void update_steelie_player_collision(NativeGame *game)
                 emit_event(game, GAME_EVENT_BUMPER_HIT, midpoint, normal,
                            impulse * player_inverse_mass,
                            game->current_surface,
-                           game->level->surfaces[game->current_surface].material);
+                           game_surface_material(game));
             }
             game->steelie_touching_player = true;
         }
@@ -1608,6 +1762,10 @@ static void resolve_edge_contacts(NativeGame *game)
 {
     const float radius = game->marble_radius;
     size_t i;
+    if (game->level->course != NULL) {
+        /* Course-v1 support is triangle-exact; unsupported centres roll free. */
+        return;
+    }
     for (i = 0; i < game->level->surface_count; ++i) {
         const CourseSurface *surface = &game->level->surfaces[i];
         const Vec3 p = game->marble_position;
@@ -1659,7 +1817,7 @@ static void update_playing(NativeGame *game, float dt, float input_x,
         game, true, game->marble_position.x, game->marble_position.y, &sample);
     if (on_surface) {
         surface_index = sample.surface_index;
-        const CourseSurface *surface = &game->level->surfaces[surface_index];
+        SurfaceMaterial material = sample.material;
         Vec3 normal = sample.normal;
         Vec3 relative_velocity = vec3_sub(
             game->marble_velocity, sample.surface_velocity);
@@ -1672,8 +1830,8 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                     distance <= game->marble_radius + dynamic_skin &&
                     distance >= -game->marble_radius && normal_speed < 1.0f;
         if (supported) {
-            Vec3 control = {input_x * material_acceleration(surface->material),
-                            input_y * material_acceleration(surface->material), 0};
+            Vec3 control = {input_x * material_acceleration(material),
+                            input_y * material_acceleration(material), 0};
             Vec3 acceleration = vec3_add(gravity, control);
             Vec3 tangent_velocity;
             Vec3 rolling_target;
@@ -1709,7 +1867,7 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                     vec3_scale(normal, vec3_dot(relative_velocity, normal)));
                 tangent_velocity = vec3_scale(
                     relative_velocity,
-                    expf(-material_rolling_drag(surface->material) * dt));
+                    expf(-material_rolling_drag(material) * dt));
                 game->marble_velocity = vec3_add(
                     tangent_velocity, sample.surface_velocity);
 
@@ -1717,7 +1875,7 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                     vec3_cross(normal, tangent_velocity),
                     1.0f / game->marble_radius);
                 rolling_blend =
-                    1.0f - expf(-material_grip(surface->material) * dt);
+                    1.0f - expf(-material_grip(material) * dt);
                 game->marble_angular_velocity = vec3_add(
                     game->marble_angular_velocity,
                     vec3_scale(vec3_sub(rolling_target,
@@ -1741,12 +1899,31 @@ static void update_playing(NativeGame *game, float dt, float input_x,
     game->marble_position = vec3_add(game->marble_position,
                                      vec3_scale(game->marble_velocity, dt));
 
-    on_surface = native_level_surface_sample(
-        game->level, game->wave_ramps, game->wave_ramp_count,
-        game->marble_position.x, game->marble_position.y, &sample);
+    if (game->level->course != NULL) {
+        NativeCourseVec3 position = {
+            game->marble_position.x,
+            game->marble_position.y,
+            game->marble_position.z,
+        };
+        NativeCourseVec3 velocity = {
+            game->marble_velocity.x,
+            game->marble_velocity.y,
+            game->marble_velocity.z,
+        };
+        if (native_course_resolve_sphere_walls(game->level->course,
+                                               &position, &velocity,
+                                               game->marble_radius)) {
+            game->marble_position = (Vec3){position.x, position.y, position.z};
+            game->marble_velocity = (Vec3){velocity.x, velocity.y, velocity.z};
+        }
+    }
+
+    on_surface = native_game_surface_sample(
+        game, false, game->marble_position.x,
+        game->marble_position.y, &sample);
     if (on_surface) {
         surface_index = sample.surface_index;
-        const CourseSurface *surface = &game->level->surfaces[surface_index];
+        SurfaceMaterial material = sample.material;
         Vec3 normal = sample.normal;
         Vec3 relative_velocity = vec3_sub(
             game->marble_velocity, sample.surface_velocity);
@@ -1771,7 +1948,7 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                 downward_speed >= shatter_min_downward_speed &&
                 air_time >= shatter_min_air_time;
             float restitution = impact_speed > 0.9f
-                                    ? material_restitution(surface->material) : 0;
+                                    ? material_restitution(material) : 0;
             if (penetration > 0) {
                 game->marble_position = vec3_add(
                     game->marble_position, vec3_scale(normal, penetration));
@@ -1789,7 +1966,7 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             game->current_surface = surface_index;
             if (!will_shatter && impact_speed > 1.25f) {
                 emit_event(game, GAME_EVENT_IMPACT, game->marble_position,
-                           normal, impact_speed, surface_index, surface->material);
+                           normal, impact_speed, surface_index, material);
             }
             if (will_shatter) {
                 game->dizzy_time = 0;
@@ -1801,7 +1978,7 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                 game->grounded = false;
                 shattered = true;
                 emit_event(game, GAME_EVENT_SHATTER, game->marble_position,
-                           normal, impact_speed, surface_index, surface->material);
+                           normal, impact_speed, surface_index, material);
             } else if (!was_grounded && real_fall &&
                        game->air_start_z - game->marble_position.z >= dizzy_min_drop) {
                 const bool already_dizzy = game->dizzy_time > 0;
@@ -1812,16 +1989,17 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                 game->dizzy_time = game->dizzy_severity / 30.0f;
                 if (!already_dizzy) {
                     emit_event(game, GAME_EVENT_DIZZY, game->marble_position,
-                               normal, impact_speed, surface_index, surface->material);
+                               normal, impact_speed, surface_index, material);
                 }
             }
             if (!shattered && surface_index != previous_surface) {
                 emit_event(game, GAME_EVENT_SURFACE_CHANGE, game->marble_position,
-                           normal, impact_speed, surface_index, surface->material);
-                if (!sample.dynamic && surface_is_safe_checkpoint(surface)) {
+                           normal, impact_speed, surface_index, material);
+                if (!sample.dynamic &&
+                    sample_is_safe_checkpoint(game->level, &sample)) {
                     game->checkpoint = game->marble_position;
                     emit_event(game, GAME_EVENT_CHECKPOINT, game->marble_position,
-                               normal, 0, surface_index, surface->material);
+                               normal, 0, surface_index, material);
                 }
             }
         }
@@ -1877,7 +2055,7 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             emit_event(game, GAME_EVENT_FINISH, game->marble_position,
                        (Vec3){0, 0, 1}, game->time_remaining,
                        game->current_surface,
-                       game->level->surfaces[game->current_surface].material);
+                       game_surface_material(game));
         }
     }
 }
@@ -1988,6 +2166,10 @@ static uint64_t hash_bytes(uint64_t hash, const void *data, size_t size)
 uint64_t native_game_state_hash(const NativeGame *game)
 {
     uint64_t hash = UINT64_C(1469598103934665603);
+    uint64_t course_hash = game->level->course != NULL
+                               ? game->level->course->content_hash
+                               : 0;
+    hash = hash_bytes(hash, &course_hash, sizeof(course_hash));
     hash = hash_bytes(hash, &game->mode, sizeof(game->mode));
     hash = hash_bytes(hash, &game->marble_position, sizeof(game->marble_position));
     hash = hash_bytes(hash, &game->marble_velocity, sizeof(game->marble_velocity));

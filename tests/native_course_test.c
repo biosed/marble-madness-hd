@@ -249,6 +249,31 @@ static void test_layered_support(void)
     }
 }
 
+static void test_explicit_wall_collision(void)
+{
+    NativeCourseVec3 position = {0.625f, 0.15f, 0.65f};
+    NativeCourseVec3 velocity = {0, 1, 0};
+
+    puts("explicit wall sphere collision");
+    CHECK(native_course_resolve_sphere_walls(&native_course_fixture,
+                                              &position, &velocity, 0.20f),
+          "a sphere overlapping the authored wall is resolved");
+    CHECK(position.y < 0.051f && fabsf(velocity.y) < 0.0001f,
+          "wall contact separates the sphere and removes inward speed");
+    {
+        NativeCourseWall wall = native_course_fixture.walls[0];
+        NativeCourseAsset no_collision = native_course_fixture;
+        NativeCourseVec3 untouched_position = {0.625f, 0.15f, 0.65f};
+        NativeCourseVec3 untouched_velocity = {0, 1, 0};
+        wall.flags &= (uint16_t)~NATIVE_COURSE_WALL_COLLIDABLE;
+        no_collision.walls = &wall;
+        CHECK(!native_course_resolve_sphere_walls(
+                  &no_collision, &untouched_position, &untouched_velocity,
+                  0.20f) && near(untouched_position.y, 0.15, 0.0001),
+              "non-collidable wall records never affect gameplay");
+    }
+}
+
 static void test_malformed_data(void)
 {
     NativeCourseAsset malformed;
@@ -311,6 +336,7 @@ int main(void)
     test_face_iteration();
     test_triangle_sampling();
     test_layered_support();
+    test_explicit_wall_collision();
     test_malformed_data();
     if (failures != 0) {
         printf("native course tests failed: %u\n", failures);

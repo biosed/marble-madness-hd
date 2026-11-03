@@ -596,6 +596,97 @@ bool native_course_find_support(const NativeCourseAsset *asset,
     return true;
 }
 
+bool native_course_resolve_sphere_walls(const NativeCourseAsset *asset,
+                                        NativeCourseVec3 *position,
+                                        NativeCourseVec3 *velocity,
+                                        float radius)
+{
+    bool collided = false;
+    size_t i;
+    if (asset == NULL || position == NULL || velocity == NULL ||
+        !isfinite(position->x) || !isfinite(position->y) ||
+        !isfinite(position->z) || !isfinite(velocity->x) ||
+        !isfinite(velocity->y) || !isfinite(velocity->z) ||
+        !isfinite(radius) || radius <= 0.0f) {
+        return false;
+    }
+    for (i = 0; i < asset->wall_count; ++i) {
+        const NativeCourseWall *wall = &asset->walls[i];
+        float x0, y0, x1, y1, dx, dy, length_sq, t;
+        float closest_x, closest_y, bottom, top, closest_z;
+        float nx, ny, nz, distance_sq, distance, penetration;
+        float plane_nx, plane_ny, plane_length, side, inward_speed;
+        bool two_sided;
+        if ((wall->flags & NATIVE_COURSE_WALL_COLLIDABLE) == 0) continue;
+        x0 = native_course_q_to_float(wall->x0_q);
+        y0 = native_course_q_to_float(wall->y0_q);
+        x1 = native_course_q_to_float(wall->x1_q);
+        y1 = native_course_q_to_float(wall->y1_q);
+        dx = x1 - x0;
+        dy = y1 - y0;
+        length_sq = dx * dx + dy * dy;
+        if (length_sq <= 0.0000001f) continue;
+        t = ((position->x - x0) * dx + (position->y - y0) * dy) /
+            length_sq;
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+        closest_x = x0 + dx * t;
+        closest_y = y0 + dy * t;
+        bottom = native_course_q_to_float(wall->bottom0_q) +
+                 (native_course_q_to_float(wall->bottom1_q) -
+                  native_course_q_to_float(wall->bottom0_q)) * t;
+        top = native_course_q_to_float(wall->top0_q) +
+              (native_course_q_to_float(wall->top1_q) -
+               native_course_q_to_float(wall->top0_q)) * t;
+        if (top < bottom) {
+            float swap = top;
+            top = bottom;
+            bottom = swap;
+        }
+        closest_z = fminf(fmaxf(position->z, bottom), top);
+        nx = position->x - closest_x;
+        ny = position->y - closest_y;
+        nz = position->z - closest_z;
+
+        plane_length = sqrtf(length_sq);
+        plane_nx = -dy / plane_length;
+        plane_ny = dx / plane_length;
+        if (wall->winding != 0) {
+            plane_nx = -plane_nx;
+            plane_ny = -plane_ny;
+        }
+        side = nx * plane_nx + ny * plane_ny;
+        two_sided = (wall->flags & NATIVE_COURSE_WALL_TWO_SIDED) != 0;
+        if (!two_sided && side < 0.0f) continue;
+
+        distance_sq = nx * nx + ny * ny + nz * nz;
+        if (distance_sq >= radius * radius) continue;
+        distance = sqrtf(fmaxf(distance_sq, 0.0f));
+        if (distance > 0.00001f) {
+            nx /= distance;
+            ny /= distance;
+            nz /= distance;
+        } else {
+            float sign = (!two_sided || side >= 0.0f) ? 1.0f : -1.0f;
+            nx = plane_nx * sign;
+            ny = plane_ny * sign;
+            nz = 0.0f;
+        }
+        penetration = radius - distance;
+        position->x += nx * penetration;
+        position->y += ny * penetration;
+        position->z += nz * penetration;
+        inward_speed = velocity->x * nx + velocity->y * ny + velocity->z * nz;
+        if (inward_speed < 0.0f) {
+            velocity->x -= nx * inward_speed;
+            velocity->y -= ny * inward_speed;
+            velocity->z -= nz * inward_speed;
+        }
+        collided = true;
+    }
+    return collided;
+}
+
 static void hash_byte(uint64_t *hash, uint8_t value)
 {
     *hash ^= value;

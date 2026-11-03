@@ -139,7 +139,11 @@ typedef struct NativeSurfaceSample {
     unsigned surface_index;
     unsigned wave_ramp_index;
     SurfaceMaterial material;
+    uint32_t type_flags;
+    uint16_t cell_flags;
+    uint16_t region_id;
     bool dynamic;
+    bool course_asset;
 } NativeSurfaceSample;
 
 typedef struct NativeLevel {
