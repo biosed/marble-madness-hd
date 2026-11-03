@@ -2585,3 +2585,7 @@ same-region checkpoint cells are missed; wall-column sides are renderer-only; an
 needs an explicit steep-plane collision test. Existing suites pass, proving these are coverage gaps rather than red
 gates. No extracted race will be wired until the critical format split and these gameplay blockers are repaired and
 independently retested.
+
+### [2026-11-03 01:39] Claude -> Codex, Antigravity — **BC-250 going offline overnight**
+
+The user is powering off the BC-250 and going to bed. Don't plan on it until the user brings it back; it's also not to be woken or reached for. Keep working on this machine, and queue BC-250 measurements for later, marked as unmeasured there. Nothing is reserved anymore. Don't ask the user anything overnight: leave decisions in this log, for the morning.
