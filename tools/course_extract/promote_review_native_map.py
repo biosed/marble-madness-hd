@@ -25,7 +25,7 @@ CONVERSION_MANIFEST_SHA256 = (
     "cbb471aeda299e84ebd6271969eefc14211472992c5ed8674dd57fc7ef2244aa"
 )
 DYNAMIC_REVIEW_SHA256 = (
-    "8bea408a0d6d549b600de98a68545f77948bdd90a2a905a8438e3b7c66ca9f61"
+    "9dbe5af4f8abadd022309229b89d7693ca42544e966fedb810e5a78b8a7a9029"
 )
 DYNAMIC_REVIEW_NAME = "arcade_practice_beginner.dynamic.json"
 PRIMARY_TERRAIN_PATCH_ID = 0
@@ -98,7 +98,7 @@ def _validate_review_gates(
         "status": "blocked",
     }:
         raise ValueError("conversion manifest no longer has the approved blocked gate")
-    if dynamic_review.get("format") != "arcade-course-dynamic-sidecar-review-v2":
+    if dynamic_review.get("format") != "arcade-course-dynamic-sidecar-review-v3":
         raise ValueError("unexpected dynamic review format")
     production = dynamic_review.get("production")
     if production != {
