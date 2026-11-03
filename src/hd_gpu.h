@@ -56,6 +56,7 @@ typedef struct HdGpuCourseMeshProbe {
     bool all_vertices_finite;
     bool indices_in_bounds;
     uint32_t explicit_wall_count;
+    uint32_t terrain_step_riser_count;
     float explicit_wall_endpoints[10][6];
     float explicit_wall_aabb_min[10][3];
     float explicit_wall_aabb_max[10][3];

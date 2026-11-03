@@ -1119,12 +1119,16 @@ static const NativeCourseType *course_find_type_by_id(const NativeCourseAsset *a
 }
 
 static const NativeCourseWall *course_find_wall_by_id(const NativeCourseAsset *asset,
-                                                      uint32_t wall_id)
+                                                      uint32_t wall_id,
+                                                      size_t *out_wall_index)
 {
     size_t i;
     if (asset == NULL || asset->walls == NULL) return NULL;
     for (i = 0; i < asset->wall_count; ++i) {
-        if (asset->walls[i].id == wall_id) return &asset->walls[i];
+        if (asset->walls[i].id == wall_id) {
+            if (out_wall_index != NULL) *out_wall_index = i;
+            return &asset->walls[i];
+        }
     }
     return NULL;
 }
@@ -1550,32 +1554,32 @@ static void mb_add_bar_end_post(MeshBuilder *mb, float px, float py,
 
 static void mb_add_explicit_wall_tubular_bar(MeshBuilder *mb,
                                              const NativeCourseAsset *asset,
-                                             const NativeCourseWall *wall)
+                                             const NativeCourseWall *wall,
+                                             size_t wall_index)
 {
     /*
-     * Presentation-only inferred visual centerlines (in 0.25-world-unit source
-     * cells) and sloped-deck base heights for the 10 Practice proxy bars
-     * (ROM scripts 0x1DA22..0x1DAFA).
-     *
-     * IMPORTANT: These visual rail centerlines and end-post positions are
-     * inferred presentation geometry only. Authoritative gameplay collision
-     * uses the decoded arcade marble-centre collision boxes stored separately
-     * in NativeCourseWallCollisionBox (handlers 0x29FA4..0x2A1E0).
+     * Sloped-deck base heights for the 10 Practice proxy bars
+     * (ROM scripts 0x1DA22..0x1DAFA). Rail orientation is derived from the
+     * wall's authored axis (matching arcade_wall_box_axes()), and the paired
+     * collision box (asset->extension->wall_collision_boxes[wall_index])
+     * supplies only the transverse centerline and longitudinal endpoint
+     * insets. Practice deck heights are stored as spatial min/max-axis
+     * heights and swapped when the wall's authored endpoints are reversed.
      */
     static const struct {
-        float x0_cells, y0_cells, x1_cells, y1_cells;
-        float z_bot0, z_bot1;
-    } practice_visual_bars[10] = {
-        {24.00f, 12.00f, 24.00f, 16.00f,  0.0000f, -0.1875f}, /* Bar 0: 0x1DA22 (0x1A) */
-        {12.00f, 24.00f, 16.00f, 24.00f,  0.0000f, -0.1875f}, /* Bar 1: 0x1DA3A (0x1B) */
-        {24.00f, 16.00f, 28.00f, 16.00f, -0.1875f, -0.3750f}, /* Bar 2: 0x1DA52 (0x1C) */
-        {16.00f, 24.00f, 16.00f, 28.00f, -0.1875f, -0.3750f}, /* Bar 3: 0x1DA6A (0x1D) */
-        {24.00f, 24.00f, 28.00f, 24.00f, -0.3750f, -0.5625f}, /* Bar 4: 0x1DA82 (0x1B) */
-        {24.00f, 24.00f, 24.00f, 28.00f, -0.3750f, -0.5625f}, /* Bar 5: 0x1DA9A (0x1A) */
-        {30.00f, 24.00f, 34.00f, 24.00f, -0.5625f, -0.7500f}, /* Bar 6: 0x1DAB2 (0x1B) */
-        {24.00f, 30.00f, 24.00f, 34.00f, -0.5625f, -0.7500f}, /* Bar 7: 0x1DACA (0x1A) */
-        {52.00f, 36.50f, 52.00f, 47.00f, -1.1250f, -1.1250f}, /* Bar 8: 0x1DAE2 (0x1F) */
-        {36.25f, 51.00f, 48.00f, 51.00f, -1.1250f, -1.1250f}, /* Bar 9: 0x1DAFA (0x1E) */
+        int32_t wmin_x_q, wmin_y_q, wmax_x_q, wmax_y_q;
+        float z_bot_min, z_bot_max;
+    } practice_bar_z_bot[10] = {
+        {1536,  768, 1536, 1024,  0.0000f, -0.1875f}, /* Bar 0: 0x1DA22 (0x1A) */
+        { 768, 1536, 1024, 1536,  0.0000f, -0.1875f}, /* Bar 1: 0x1DA3A (0x1B) */
+        {1536, 1056, 1792, 1056, -0.1875f, -0.3750f}, /* Bar 2: 0x1DA52 (0x1C) */
+        {1056, 1536, 1056, 1792, -0.1875f, -0.3750f}, /* Bar 3: 0x1DA6A (0x1D) */
+        {1536, 1536, 1792, 1536, -0.3750f, -0.5625f}, /* Bar 4: 0x1DA82 (0x1B) */
+        {1536, 1536, 1536, 1792, -0.3750f, -0.5625f}, /* Bar 5: 0x1DA9A (0x1A) */
+        {1920, 1536, 2176, 1536, -0.5625f, -0.7500f}, /* Bar 6: 0x1DAB2 (0x1B) */
+        {1536, 1920, 1536, 2176, -0.5625f, -0.7500f}, /* Bar 7: 0x1DACA (0x1A) */
+        {3328, 2368, 3328, 3008, -1.1250f, -1.1250f}, /* Bar 8: 0x1DAE2 (0x1F) */
+        {2304, 3264, 3072, 3264, -1.1250f, -1.1250f}, /* Bar 9: 0x1DAFA (0x1E) */
     };
     enum { TUBE_SIDES = 8 };
     float x0 = native_course_q_to_float(wall->x0_q);
@@ -1588,21 +1592,65 @@ static void mb_add_explicit_wall_tubular_bar(MeshBuilder *mb,
     float z_top1 = native_course_q_to_float(wall->top1_q);
     float h0 = fmaxf(0.08f, z_top0 - z_bot0);
     float h1 = fmaxf(0.08f, z_top1 - z_bot1);
+    bool along_x = (wall->y0_q == wall->y1_q)
+                       ? true
+                       : ((wall->x0_q == wall->x1_q)
+                              ? false
+                              : (fabsf(x1 - x0) >= fabsf(y1 - y0)));
+    bool asc = along_x ? (wall->x0_q <= wall->x1_q)
+                       : (wall->y0_q <= wall->y1_q);
     float dx, dy, len, nx, ny;
     float z_mid0, z_mid1, r_tube;
     uint32_t v_start = mb->vcount;
     int k;
 
-    if (asset != NULL && asset->course_id == NATIVE_COURSE_ID_PRACTICE &&
-        asset->wall_count == 10u && wall->id < 10u) {
-        x0 = practice_visual_bars[wall->id].x0_cells * 0.25f;
-        y0 = practice_visual_bars[wall->id].y0_cells * 0.25f;
-        x1 = practice_visual_bars[wall->id].x1_cells * 0.25f;
-        y1 = practice_visual_bars[wall->id].y1_cells * 0.25f;
-        z_bot0 = practice_visual_bars[wall->id].z_bot0;
-        z_bot1 = practice_visual_bars[wall->id].z_bot1;
-        z_top0 = z_bot0 + h0;
-        z_top1 = z_bot1 + h1;
+    if (asset != NULL && asset->extension != NULL &&
+        asset->extension->wall_collision_boxes != NULL &&
+        wall_index < asset->extension->wall_collision_box_count) {
+        const NativeCourseWallCollisionBox *cbox =
+            &asset->extension->wall_collision_boxes[wall_index];
+        float min_x = native_course_q_to_float(cbox->min_x_q);
+        float min_y = native_course_q_to_float(cbox->min_y_q);
+        float max_x = native_course_q_to_float(cbox->max_x_q);
+        float max_y = native_course_q_to_float(cbox->max_y_q);
+        float span_x = max_x - min_x;
+        float span_y = max_y - min_y;
+        if (along_x) {
+            float cy = 0.5f * (min_y + max_y);
+            float r_half = fminf(0.5f * span_y, 0.25f * span_x);
+            x0 = asc ? (min_x + r_half) : (max_x - r_half);
+            y0 = cy;
+            x1 = asc ? (max_x - r_half) : (min_x + r_half);
+            y1 = cy;
+        } else {
+            float cx = 0.5f * (min_x + max_x);
+            float r_half = fminf(0.5f * span_x, 0.25f * span_y);
+            x0 = cx;
+            y0 = asc ? (min_y + r_half) : (max_y - r_half);
+            x1 = cx;
+            y1 = asc ? (max_y - r_half) : (min_y + r_half);
+        }
+    }
+    if (asset != NULL && asset->course_id == NATIVE_COURSE_ID_PRACTICE) {
+        int32_t wmin_x_q = wall->x0_q < wall->x1_q ? wall->x0_q : wall->x1_q;
+        int32_t wmin_y_q = wall->y0_q < wall->y1_q ? wall->y0_q : wall->y1_q;
+        int32_t wmax_x_q = wall->x0_q > wall->x1_q ? wall->x0_q : wall->x1_q;
+        int32_t wmax_y_q = wall->y0_q > wall->y1_q ? wall->y0_q : wall->y1_q;
+        size_t pb;
+        for (pb = 0; pb < 10u; ++pb) {
+            if (wmin_x_q == practice_bar_z_bot[pb].wmin_x_q &&
+                wmin_y_q == practice_bar_z_bot[pb].wmin_y_q &&
+                wmax_x_q == practice_bar_z_bot[pb].wmax_x_q &&
+                wmax_y_q == practice_bar_z_bot[pb].wmax_y_q) {
+                z_bot0 = asc ? practice_bar_z_bot[pb].z_bot_min
+                             : practice_bar_z_bot[pb].z_bot_max;
+                z_bot1 = asc ? practice_bar_z_bot[pb].z_bot_max
+                             : practice_bar_z_bot[pb].z_bot_min;
+                z_top0 = z_bot0 + h0;
+                z_top1 = z_bot1 + h1;
+                break;
+            }
+        }
     }
 
     dx = x1 - x0;
@@ -1725,10 +1773,13 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                        r, g, b, 6.0f);
         } else if (face.ref.face_kind == NATIVE_COURSE_FACE_EXPLICIT_WALL) {
             if (face.ref.subindex == 0) {
+                size_t wall_index = 0;
                 const NativeCourseWall *wall =
-                    course_find_wall_by_id(asset, face.ref.cell_index);
+                    course_find_wall_by_id(asset, face.ref.cell_index,
+                                           &wall_index);
                 if (wall != NULL) {
-                    mb_add_explicit_wall_tubular_bar(mb, asset, wall);
+                    mb_add_explicit_wall_tubular_bar(mb, asset, wall,
+                                                     wall_index);
                 }
             }
         }
@@ -1766,6 +1817,8 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                 const NativeCourseType *type = NULL;
                 float r, g, b, mat;
                 bool is_wall_col;
+                bool step_eval_valid = false;
+                NativeCourseTerrainStepEval step_eval;
                 uint8_t render_mask;
                 int dir;
 
@@ -1780,6 +1833,15 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                 course_style_linear_rgb(type, patch, cell->region_id, &r, &g, &b, &mat);
                 is_wall_col = (type->flags & NATIVE_COURSE_TYPE_WALL_COLUMN) != 0 &&
                               type->wall_height_q > 0;
+                if (!is_wall_col &&
+                    (asset->required_features &
+                     NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS) != 0) {
+                    int32_t sample_x_sub8 = (int32_t)col * 8;
+                    int32_t sample_y_sub8 = (int32_t)row * 8;
+                    step_eval_valid = native_course_terrain_step_eval(
+                        asset, overlay, sample_x_sub8, sample_y_sub8,
+                        sample_x_sub8, sample_y_sub8, 0, &step_eval);
+                }
 
                 if (base_c[0].x < min_x) min_x = base_c[0].x;
                 if (base_c[0].y < min_y) min_y = base_c[0].y;
@@ -1797,6 +1859,12 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                     static const int c_b[4] = {1,  3,  2,  0};
                     static const int n_a[4] = {2,  0,  1,  3};
                     static const int n_b[4] = {3,  2,  0,  1};
+                    static const int step_side_for_dir[4] = {
+                        NATIVE_COURSE_STEP_SOUTH,
+                        NATIVE_COURSE_STEP_EAST,
+                        NATIVE_COURSE_STEP_NORTH,
+                        NATIVE_COURSE_STEP_WEST,
+                    };
                     static const float out_nx[4] = { 0.0f,  1.0f,  0.0f, -1.0f};
                     static const float out_ny[4] = {-1.0f,  0.0f,  1.0f,  0.0f};
                     static const uint16_t rail_bits[4] = {
@@ -1843,6 +1911,19 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                                         n_side, 0.0f, 0.2f, 1.0f, 1.2f, r, g, b, 6.0f);
                             mb_add_edge_rail_segment(mb, top_c[c_a[dir]], top_c[c_b[dir]],
                                                      out_nx[dir], out_ny[dir], r, g, b);
+                        }
+                    } else if (neighbor_shared && step_eval_valid &&
+                               step_eval.edge_flag[step_side_for_dir[dir]] >= 3u) {
+                        float bot_a = n_top[n_a[dir]].z;
+                        float bot_b = n_top[n_b[dir]].z;
+                        Vec3 n_side = {out_nx[dir], out_ny[dir], 0.0f};
+                        mb_add_quad(mb,
+                                    top_c[c_a[dir]], top_c[c_b[dir]],
+                                    (Vec3){top_c[c_b[dir]].x, top_c[c_b[dir]].y, bot_b},
+                                    (Vec3){top_c[c_a[dir]].x, top_c[c_a[dir]].y, bot_a},
+                                    n_side, 0.0f, 0.2f, 1.0f, 1.2f, r, g, b, 6.0f);
+                        if (mb->probe != NULL) {
+                            ++mb->probe->terrain_step_riser_count;
                         }
                     } else if (neighbor_shared &&
                                (asset->required_features &

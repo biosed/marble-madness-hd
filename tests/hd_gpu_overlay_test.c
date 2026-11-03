@@ -38,6 +38,20 @@ static NativeCourseCornerOverlayResult probe_lookup(
     return NATIVE_COURSE_CORNER_VALUE;
 }
 
+static NativeCourseCornerOverlayResult beginner_step_probe_lookup(
+    const void *context, uint32_t patch_id, uint32_t cell_index,
+    uint8_t corner_index, int32_t *delta_q)
+{
+    const int32_t *delta_override = context;
+    (void)patch_id;
+    if (delta_override == NULL || delta_q == NULL ||
+        cell_index != (28u * 129u + 24u) || corner_index >= 4u) {
+        return NATIVE_COURSE_CORNER_UNBOUND;
+    }
+    *delta_q = delta_override[corner_index];
+    return NATIVE_COURSE_CORNER_VALUE;
+}
+
 static const NativeCourseType types[] = {
     {.id = 0},
     {.id = 1, .render_style_id = 1,
@@ -331,10 +345,35 @@ int main(void)
                       immutable_probe.terrain_index_count + 528 &&
                   wall_probe_a.finish_vertex_count == 376 &&
                   wall_probe_a.finish_index_count == 564 &&
+                  wall_probe_a.explicit_wall_count == 1u &&
+                  fabsf(wall_probe_a.explicit_wall_endpoints[0][0] - 0.25f) <
+                      1e-5f &&
+                  fabsf(wall_probe_a.explicit_wall_endpoints[0][1] - 0.50f) <
+                      1e-5f &&
+                  fabsf(wall_probe_a.explicit_wall_endpoints[0][2] - 0.00f) <
+                      1e-5f &&
+                  fabsf(wall_probe_a.explicit_wall_endpoints[0][3] - 0.75f) <
+                      1e-5f &&
+                  fabsf(wall_probe_a.explicit_wall_endpoints[0][4] - 0.50f) <
+                      1e-5f &&
+                  fabsf(wall_probe_a.explicit_wall_endpoints[0][5] - 0.00f) <
+                      1e-5f &&
+                  fabsf(wall_probe_a.explicit_wall_aabb_min[0][0] -
+                        (0.25f - 0.062f)) < 1e-5f &&
+                  fabsf(wall_probe_a.explicit_wall_aabb_max[0][0] -
+                        (0.75f + 0.062f)) < 1e-5f &&
+                  fabsf(wall_probe_a.explicit_wall_aabb_min[0][1] -
+                        (0.50f - 0.062f)) < 1e-5f &&
+                  fabsf(wall_probe_a.explicit_wall_aabb_max[0][1] -
+                        (0.50f + 0.062f)) < 1e-5f &&
+                  fabsf(wall_probe_a.explicit_wall_aabb_min[0][2] - 0.00f) <
+                      1e-5f &&
+                  fabsf(wall_probe_a.explicit_wall_aabb_max[0][2] - 0.50f) <
+                      1e-5f &&
                   wall_probe_a.content_hash == wall_probe_b.content_hash &&
                   wall_probe_a.topology_hash == wall_probe_b.topology_hash,
               "explicit-wall tubular bar + two end posts emit deterministic "
-              "+352/+528 vertex/index geometry");
+              "+352/+528 vertex/index geometry and pinned AABB");
         asset.required_features = saved_features;
         asset.walls = NULL;
         asset.wall_count = 0;
@@ -345,16 +384,16 @@ int main(void)
             float x0_cells, y0_cells, x1_cells, y1_cells;
             float z_bot0, z_bot1;
         } expected_practice_bars[10] = {
-            {24.00f, 12.00f, 24.00f, 16.00f,  0.0000f, -0.1875f},
-            {12.00f, 24.00f, 16.00f, 24.00f,  0.0000f, -0.1875f},
-            {24.00f, 16.00f, 28.00f, 16.00f, -0.1875f, -0.3750f},
-            {16.00f, 24.00f, 16.00f, 28.00f, -0.1875f, -0.3750f},
-            {24.00f, 24.00f, 28.00f, 24.00f, -0.3750f, -0.5625f},
-            {24.00f, 24.00f, 24.00f, 28.00f, -0.3750f, -0.5625f},
-            {30.00f, 24.00f, 34.00f, 24.00f, -0.5625f, -0.7500f},
-            {24.00f, 30.00f, 24.00f, 34.00f, -0.5625f, -0.7500f},
-            {52.00f, 36.50f, 52.00f, 47.00f, -1.1250f, -1.1250f},
-            {36.25f, 51.00f, 48.00f, 51.00f, -1.1250f, -1.1250f},
+            {24.750f, 12.750f, 24.750f, 16.250f,  0.0000f, -0.1875f},
+            {12.750f, 24.750f, 16.250f, 24.750f,  0.0000f, -0.1875f},
+            {24.750f, 16.250f, 28.250f, 16.250f, -0.1875f, -0.3750f},
+            {16.250f, 24.750f, 16.250f, 28.250f, -0.1875f, -0.3750f},
+            {24.750f, 24.750f, 28.250f, 24.750f, -0.3750f, -0.5625f},
+            {24.750f, 24.750f, 24.750f, 28.250f, -0.3750f, -0.5625f},
+            {30.750f, 24.750f, 34.250f, 24.750f, -0.5625f, -0.7500f},
+            {24.750f, 30.750f, 24.750f, 34.250f, -0.5625f, -0.7500f},
+            {52.875f, 37.375f, 52.875f, 47.625f, -1.1250f, -1.1250f},
+            {37.125f, 51.875f, 48.625f, 51.875f, -1.1250f, -1.1250f},
         };
         const NativeLevel *practice_level =
             native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_PRACTICE);
@@ -369,10 +408,15 @@ int main(void)
                   practice_level->course->course_id ==
                       NATIVE_COURSE_ID_PRACTICE &&
                   practice_level->course->wall_count == 10u &&
+                  practice_level->course->extension != NULL &&
+                  practice_level->course->extension->wall_collision_boxes !=
+                      NULL &&
+                  practice_level->course->extension
+                          ->wall_collision_box_count == 10u &&
                   hd_gpu_probe_course_mesh(&practice_view, &practice_probe) &&
                   hd_gpu_probe_course_mesh(&practice_view, &practice_repeat),
               "production Practice course mesh probe builds deterministically");
-        printf("  probe practice=%016llx/%016llx/%u/%u terrain=%u/%u finish=%u/%u walls=%u\n",
+        printf("  probe practice=%016llx/%016llx/%u/%u terrain=%u/%u finish=%u/%u walls=%u step_risers=%u\n",
                (unsigned long long)practice_probe.content_hash,
                (unsigned long long)practice_probe.topology_hash,
                practice_probe.vertex_count, practice_probe.index_count,
@@ -380,7 +424,8 @@ int main(void)
                practice_probe.terrain_index_count,
                practice_probe.finish_vertex_count,
                practice_probe.finish_index_count,
-               practice_probe.explicit_wall_count);
+               practice_probe.explicit_wall_count,
+               practice_probe.terrain_step_riser_count);
         CHECK(practice_probe.all_vertices_finite &&
                   practice_probe.indices_in_bounds &&
                   practice_probe.vertex_count > 0u &&
@@ -396,9 +441,10 @@ int main(void)
                   practice_probe.terrain_index_count == 25155u &&
                   practice_probe.finish_vertex_count == 376u &&
                   practice_probe.finish_index_count == 564u &&
+                  practice_probe.terrain_step_riser_count == 0u &&
                   fabsf(practice_probe.finish_height - 0.650f) < 0.000001f &&
                   practice_probe.content_hash ==
-                      UINT64_C(0x5fdca4bed1243f8f) &&
+                      UINT64_C(0x204b9fc131f9272b) &&
                   practice_probe.topology_hash ==
                       UINT64_C(0x9617b870aad2cf3e) &&
                   practice_probe.content_hash == practice_repeat.content_hash &&
@@ -411,6 +457,13 @@ int main(void)
         }
         for (w = 0; w < 10u && rails_match; ++w) {
             const NativeCourseWall *wall = &practice_level->course->walls[w];
+            const NativeCourseWallCollisionBox *cbox =
+                &practice_level->course->extension->wall_collision_boxes[w];
+            float cmin_x = native_course_q_to_float(cbox->min_x_q);
+            float cmin_y = native_course_q_to_float(cbox->min_y_q);
+            float cmax_x = native_course_q_to_float(cbox->max_x_q);
+            float cmax_y = native_course_q_to_float(cbox->max_y_q);
+            float r_half = 0.5f * fminf(cmax_x - cmin_x, cmax_y - cmin_y);
             float h0 = fmaxf(0.08f,
                              native_course_q_to_float(wall->top0_q) -
                                  native_course_q_to_float(wall->bottom0_q));
@@ -429,7 +482,11 @@ int main(void)
             float exp_max_y = fmaxf(ey0, ey1) + 0.062f;
             float exp_min_z = fminf(ez0, ez1);
             float exp_max_z = fmaxf(ez0 + h0, ez1 + h1);
-            if (fabsf(practice_probe.explicit_wall_endpoints[w][0] - ex0) > 1e-5f ||
+            if (fabsf(fminf(ex0, ex1) - (cmin_x + r_half)) > 1e-5f ||
+                fabsf(fmaxf(ex0, ex1) - (cmax_x - r_half)) > 1e-5f ||
+                fabsf(fminf(ey0, ey1) - (cmin_y + r_half)) > 1e-5f ||
+                fabsf(fmaxf(ey0, ey1) - (cmax_y - r_half)) > 1e-5f ||
+                fabsf(practice_probe.explicit_wall_endpoints[w][0] - ex0) > 1e-5f ||
                 fabsf(practice_probe.explicit_wall_endpoints[w][1] - ey0) > 1e-5f ||
                 fabsf(practice_probe.explicit_wall_endpoints[w][2] - ez0) > 1e-5f ||
                 fabsf(practice_probe.explicit_wall_endpoints[w][3] - ex1) > 1e-5f ||
@@ -445,8 +502,252 @@ int main(void)
             }
         }
         CHECK(rails_match,
-              "production Practice 10 tubular rails pin exact endpoints and "
-              "post-collared AABBs");
+              "production Practice 10 tubular rails pin exact collision-box "
+              "centerline endpoints and post-collared AABBs");
+        {
+            static const uint32_t perm[10] = {8u, 1u, 5u, 3u, 4u,
+                                              2u, 6u, 7u, 0u, 9u};
+            static const uint32_t arb_ids[10] = {77u,  42u,  301u, 19u,  888u,
+                                                 503u, 604u, 705u, 12u, 1008u};
+            NativeCourseWall reordered_walls[10];
+            NativeCourseWallCollisionBox reordered_boxes[10];
+            NativeCourseExtension reordered_ext =
+                *practice_level->course->extension;
+            NativeCourseAsset reordered_asset = *practice_level->course;
+            NativeLevel reordered_level = *practice_level;
+            RenderView reordered_view = {0};
+            HdGpuCourseMeshProbe reordered_probe;
+            bool reordered_ok = true;
+
+            for (w = 0; w < 10u; ++w) {
+                reordered_walls[w] = practice_level->course->walls[perm[w]];
+                reordered_walls[w].id = arb_ids[w];
+                reordered_boxes[w] =
+                    practice_level->course->extension
+                        ->wall_collision_boxes[perm[w]];
+            }
+            reordered_ext.wall_collision_boxes = reordered_boxes;
+            reordered_asset.walls = reordered_walls;
+            reordered_asset.extension = &reordered_ext;
+            reordered_asset.content_hash =
+                native_course_content_hash(&reordered_asset);
+            reordered_level.course = &reordered_asset;
+            reordered_view.level = &reordered_level;
+            CHECK(native_course_validate(&reordered_asset, NULL) &&
+                      hd_gpu_probe_course_mesh(&reordered_view,
+                                               &reordered_probe) &&
+                      reordered_probe.explicit_wall_count == 10u,
+                  "valid arbitrary-ID + reordered-pair Practice asset "
+                  "validates and builds mesh");
+            for (w = 0; w < 10u && reordered_ok; ++w) {
+                uint32_t orig_w = perm[w];
+                int k;
+                for (k = 0; k < 6; ++k) {
+                    if (fabsf(reordered_probe.explicit_wall_endpoints[w][k] -
+                              practice_probe
+                                  .explicit_wall_endpoints[orig_w][k]) >
+                        1e-5f) {
+                        reordered_ok = false;
+                    }
+                }
+                for (k = 0; k < 3; ++k) {
+                    if (fabsf(reordered_probe.explicit_wall_aabb_min[w][k] -
+                              practice_probe
+                                  .explicit_wall_aabb_min[orig_w][k]) >
+                            1e-5f ||
+                        fabsf(reordered_probe.explicit_wall_aabb_max[w][k] -
+                              practice_probe
+                                  .explicit_wall_aabb_max[orig_w][k]) >
+                            1e-5f) {
+                        reordered_ok = false;
+                    }
+                }
+            }
+            CHECK(reordered_ok,
+                  "wall_collision_boxes bind strictly by wall array index "
+                  "across arbitrary non-dense IDs and reordered wall/box "
+                  "pairs");
+            for (w = 0; w < 10u; ++w) {
+                reordered_walls[w] = practice_level->course->walls[w];
+                reordered_boxes[w] =
+                    practice_level->course->extension->wall_collision_boxes[w];
+            }
+            /* Reverse sloped vertical Bar 0 and sloped horizontal Bar 4. */
+            {
+                static const size_t rev_indices[2] = {0u, 4u};
+                size_t ri;
+                bool rev_ok = true;
+                for (ri = 0; ri < 2u; ++ri) {
+                    size_t idx = rev_indices[ri];
+                    NativeCourseWall orig = reordered_walls[idx];
+                    reordered_walls[idx].x0_q = orig.x1_q;
+                    reordered_walls[idx].y0_q = orig.y1_q;
+                    reordered_walls[idx].x1_q = orig.x0_q;
+                    reordered_walls[idx].y1_q = orig.y0_q;
+                    reordered_walls[idx].bottom0_q = orig.bottom1_q;
+                    reordered_walls[idx].bottom1_q = orig.bottom0_q;
+                    reordered_walls[idx].top0_q = orig.top1_q;
+                    reordered_walls[idx].top1_q = orig.top0_q;
+                }
+                reordered_asset.content_hash =
+                    native_course_content_hash(&reordered_asset);
+                CHECK(native_course_validate(&reordered_asset, NULL) &&
+                          hd_gpu_probe_course_mesh(&reordered_view,
+                                                   &reordered_probe) &&
+                          reordered_probe.explicit_wall_count == 10u,
+                      "reversed Practice wall endpoints validate and build "
+                      "mesh");
+                for (ri = 0; ri < 2u && rev_ok; ++ri) {
+                    size_t idx = rev_indices[ri];
+                    int k;
+                    for (k = 0; k < 3; ++k) {
+                        if (fabsf(reordered_probe
+                                      .explicit_wall_endpoints[idx][k] -
+                                  practice_probe
+                                      .explicit_wall_endpoints[idx][k + 3]) >
+                                1e-5f ||
+                            fabsf(reordered_probe
+                                      .explicit_wall_endpoints[idx][k + 3] -
+                                  practice_probe
+                                      .explicit_wall_endpoints[idx][k]) >
+                                1e-5f ||
+                            fabsf(reordered_probe
+                                      .explicit_wall_aabb_min[idx][k] -
+                                  practice_probe
+                                      .explicit_wall_aabb_min[idx][k]) >
+                                1e-5f ||
+                            fabsf(reordered_probe
+                                      .explicit_wall_aabb_max[idx][k] -
+                                  practice_probe
+                                      .explicit_wall_aabb_max[idx][k]) >
+                                1e-5f) {
+                            rev_ok = false;
+                        }
+                    }
+                }
+                CHECK(rev_ok,
+                      "reversed Practice wall endpoints swap z_bot0/z_bot1 "
+                      "with endpoint direction and preserve spatial deck "
+                      "slope and AABB");
+            }
+            /* Aspect-mismatched vertical walls: wide-X box on Bar 0 and
+             * square box on Bar 3 must still orient vertically along Y. */
+            reordered_walls[0] = practice_level->course->walls[0];
+            reordered_walls[4] = practice_level->course->walls[4];
+            reordered_boxes[0].min_x_q = 1344;
+            reordered_boxes[0].max_x_q = 1728; /* span_x = 1.50m > span_y = 1.25m */
+            reordered_boxes[0].min_y_q = 768;
+            reordered_boxes[0].max_y_q = 1088;
+            reordered_boxes[3].min_x_q = 928;
+            reordered_boxes[3].max_x_q = 1248; /* span_x = 1.25m == span_y = 1.25m */
+            reordered_boxes[3].min_y_q = 1536;
+            reordered_boxes[3].max_y_q = 1856;
+            reordered_asset.content_hash =
+                native_course_content_hash(&reordered_asset);
+            CHECK(native_course_validate(&reordered_asset, NULL) &&
+                      hd_gpu_probe_course_mesh(&reordered_view,
+                                               &reordered_probe) &&
+                      reordered_probe.explicit_wall_count == 10u &&
+                      fabsf(reordered_probe.explicit_wall_endpoints[0][0] -
+                            6.0f) <= 1e-5f &&
+                      fabsf(reordered_probe.explicit_wall_endpoints[0][3] -
+                            6.0f) <= 1e-5f &&
+                      fabsf(reordered_probe.explicit_wall_endpoints[0][1] -
+                            3.3125f) <= 1e-5f &&
+                      fabsf(reordered_probe.explicit_wall_endpoints[0][4] -
+                            3.9375f) <= 1e-5f &&
+                      fabsf(reordered_probe.explicit_wall_endpoints[3][0] -
+                            4.25f) <= 1e-5f &&
+                      fabsf(reordered_probe.explicit_wall_endpoints[3][3] -
+                            4.25f) <= 1e-5f &&
+                      fabsf(reordered_probe.explicit_wall_endpoints[3][1] -
+                            6.3125f) <= 1e-5f &&
+                      fabsf(reordered_probe.explicit_wall_endpoints[3][4] -
+                            6.9375f) <= 1e-5f,
+                  "vertical walls with wide-X or square collision boxes "
+                  "derive vertical rail orientation from the authored wall "
+                  "axis");
+        }
+    }
+    {
+        const NativeLevel *beginner_level =
+            native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_BEGINNER);
+        RenderView beginner_view = {0};
+        HdGpuCourseMeshProbe beginner_probe;
+        HdGpuCourseMeshProbe beginner_repeat;
+        HdGpuCourseMeshProbe beginner_dyn_probe;
+        const int32_t raised_cell_24_28[4] = {0, 0, 0, 0};
+
+        beginner_view.level = beginner_level;
+        CHECK(beginner_level != NULL && beginner_level->course != NULL &&
+                  beginner_level->course->course_id ==
+                      NATIVE_COURSE_ID_BEGINNER &&
+                  (beginner_level->course->required_features &
+                   NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS) != 0 &&
+                  hd_gpu_probe_course_mesh(&beginner_view, &beginner_probe) &&
+                  hd_gpu_probe_course_mesh(&beginner_view, &beginner_repeat),
+              "production Beginner course mesh probe builds deterministically");
+        printf("  probe beginner=%016llx/%016llx/%u/%u terrain=%u/%u finish=%u/%u step_risers=%u\n",
+               (unsigned long long)beginner_probe.content_hash,
+               (unsigned long long)beginner_probe.topology_hash,
+               beginner_probe.vertex_count, beginner_probe.index_count,
+               beginner_probe.terrain_vertex_count,
+               beginner_probe.terrain_index_count,
+               beginner_probe.finish_vertex_count,
+               beginner_probe.finish_index_count,
+               beginner_probe.terrain_step_riser_count);
+        CHECK(beginner_probe.all_vertices_finite &&
+                  beginner_probe.indices_in_bounds &&
+                  beginner_probe.vertex_count == 23657u &&
+                  beginner_probe.index_count == 28311u &&
+                  beginner_probe.terrain_vertex_count == 23281u &&
+                  beginner_probe.terrain_index_count == 27747u &&
+                  beginner_probe.finish_vertex_count == 376u &&
+                  beginner_probe.finish_index_count == 564u &&
+                  beginner_probe.terrain_step_riser_count == 277u &&
+                  beginner_probe.content_hash ==
+                      UINT64_C(0x72372fc674a8a5ca) &&
+                  beginner_probe.topology_hash ==
+                      UINT64_C(0xcba008aa7e240ba7) &&
+                  beginner_probe.vertex_count <
+                      beginner_probe.vertex_capacity &&
+                  beginner_probe.index_count < beginner_probe.index_capacity &&
+                  beginner_probe.content_hash == beginner_repeat.content_hash &&
+                  beginner_probe.topology_hash ==
+                      beginner_repeat.topology_hash,
+              "production Beginner mesh emits 277 terrain-step vertical quads "
+              "(23,657 vertices / 28,311 indices)");
+        beginner_view.course_overlays_valid = true;
+        beginner_view.course_overlay_asset_hash =
+            beginner_level->course->content_hash != 0
+                ? beginner_level->course->content_hash
+                : native_course_content_hash(beginner_level->course);
+        beginner_view.course_overlay_course_id =
+            beginner_level->course->course_id;
+        beginner_view.course_overlay_version_major =
+            beginner_level->course->version_major;
+        beginner_view.course_overlay_version_minor =
+            beginner_level->course->version_minor;
+        beginner_view.course_overlay_current = (NativeCourseCornerOverlay){
+            raised_cell_24_28, beginner_step_probe_lookup,
+            UINT64_C(0x33445566778899aa), 7u, NULL,
+        };
+        beginner_view.course_overlay_previous =
+            beginner_view.course_overlay_current;
+        CHECK(hd_gpu_probe_course_mesh(&beginner_view, &beginner_dyn_probe) &&
+                  beginner_dyn_probe.all_vertices_finite &&
+                  beginner_dyn_probe.indices_in_bounds &&
+                  beginner_dyn_probe.terrain_step_riser_count ==
+                      beginner_probe.terrain_step_riser_count + 2u &&
+                  beginner_dyn_probe.vertex_count ==
+                      beginner_probe.vertex_count + 8u &&
+                  beginner_dyn_probe.index_count ==
+                      beginner_probe.index_count + 12u &&
+                  beginner_dyn_probe.content_hash !=
+                      beginner_probe.content_hash,
+              "Beginner terrain-step mesh responds cleanly to dynamic overlay "
+              "updates (+2 risers / +8 verts / +12 indices when (24,28) is "
+              "raised above its West/East neighbors)");
     }
     {
         float parsed_t = -1.0f;
