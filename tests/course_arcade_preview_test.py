@@ -21,18 +21,18 @@ BUILDER_PATH = (
 )
 COMPILER_PATH = ROOT / "tools" / "compile_courses.py"
 EXPECTED_JSON_SHA256 = {
-    "practice": "12e428c2d7d5cdd1ff44b3454709cbb305e326de1c880f31e3b70c0a1c233411",
+    "practice": "1d856891adc5087ae7cb1be3605f18d49e85b4a472b2c14d8da13a6aa0d98f4f",
     "beginner": "114b20284c84c0d98cb0c529dbe786a24074e623cf7c2ef7ac5c27aeea013959",
-    "manifest": "829b2a7378377dee952ad27a09b643ee822dc572d4e595797f0c320c3c1050c1",
+    "manifest": "49ebde4398fb978a53c6d0b714e7b18c7b792ea67c90d5bc336264350bde96aa",
 }
 EXPECTED_GENERATED_SHA256 = {
-    "native_course_arcade_preview_practice.c": "c668de05b565148e864711ce41ccc2a3466d2d243808754af76111b9f943892e",
+    "native_course_arcade_preview_practice.c": "8ae2245f96ee8b9536202ba9aaf8194df01a93bf483d59bed8ae543c1983ef3b",
     "native_course_arcade_preview_practice.h": "582c75bef5460334ce3469a06cf48f034a634f4451f0b5a0312ed6c2c5d48dc6",
-    "native_course_arcade_preview_beginner.c": "704a01a379f1f9d68f4eca4cd6c45b985db5fe116fc553f5ae977601b1941fd2",
+    "native_course_arcade_preview_beginner.c": "6c15133ff05d7b95962c5c1a91865e8b9c11070ba7818e5656782fd16c92a32a",
     "native_course_arcade_preview_beginner.h": "aaf3d6f948163281a441eb40de4309d05a345777dd65f0cd9e6974df6e13938e",
 }
 EXPECTED_CONTENT_HASHES = {
-    "practice": 0x2129250C22C1F14B,
+    "practice": 0x5B4F38C38F7BC1C3,
     "beginner": 0x1D46FB58F11EB9A4,
 }
 
@@ -235,6 +235,11 @@ class ArcadePreviewCourseTests(unittest.TestCase):
         self.assertNotEqual(
             self.practice["feature_flags"] & BUILDER.FEATURE_TERRAIN_RISERS, 0
         )
+        self.assertNotEqual(
+            self.practice["feature_flags"] &
+            BUILDER.FEATURE_WALL_COLLISION_BOXES,
+            0,
+        )
         self.assertEqual(
             self.beginner["feature_flags"] & BUILDER.FEATURE_TERRAIN_RISERS, 0
         )
@@ -276,6 +281,24 @@ class ArcadePreviewCourseTests(unittest.TestCase):
         self.assertEqual(
             [self.practice["walls"][3]["p0_q"], self.practice["walls"][3]["p1_q"]],
             [[1056, 1536], [1056, 1792]],
+        )
+        self.assertEqual(
+            [wall["collision_box_q"] for wall in self.practice["walls"]],
+            [
+                [1536, 768, 1632, 1088],
+                [768, 1536, 1088, 1632],
+                [1536, 992, 1856, 1088],
+                [992, 1536, 1088, 1856],
+                [1536, 1536, 1856, 1632],
+                [1536, 1536, 1632, 1856],
+                [1920, 1536, 2240, 1632],
+                [1536, 1920, 1632, 2240],
+                [3328, 2336, 3440, 3104],
+                [2320, 3264, 3168, 3376],
+            ],
+        )
+        self.assertFalse(
+            any("wall solver differs" in gap for gap in practice["known_gaps"])
         )
 
     def test_canonical_output_hashes_and_cli_are_reproducible(self) -> None:

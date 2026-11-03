@@ -37,11 +37,13 @@ FEATURE_CELL_CORNERS_I32 = 1 << 4
 FEATURE_RENDER_MASKS = 1 << 5
 FEATURE_ZERO_SENTINEL = 1 << 6
 FEATURE_TERRAIN_RISERS = 1 << 7
+FEATURE_WALL_COLLISION_BOXES = 1 << 8
 KNOWN_FEATURES = (
     FEATURE_LAYERED_PATCHES | FEATURE_EXPLICIT_WALLS |
     FEATURE_SOLID_UNDERSIDE | FEATURE_CELL_CORNERS |
     FEATURE_CELL_CORNERS_I32 | FEATURE_RENDER_MASKS |
-    FEATURE_ZERO_SENTINEL | FEATURE_TERRAIN_RISERS
+    FEATURE_ZERO_SENTINEL | FEATURE_TERRAIN_RISERS |
+    FEATURE_WALL_COLLISION_BOXES
 )
 
 TYPE_RENDER_TOP = 1 << 0
@@ -306,6 +308,7 @@ class PatchRecord:
 @dataclass(frozen=True)
 class WallRecord:
     bottom_q: tuple[int, int]
+    collision_box_q: tuple[int, int, int, int] | None
     flags: int
     id: int
     p0_q: tuple[int, int]
@@ -921,16 +924,20 @@ def parse_walls(
     patches: dict[int, PatchRecord],
     types: list[TypeRecord],
     bounds: tuple[int, ...],
+    collision_boxes_required: bool,
 ) -> list[WallRecord]:
     walls: list[WallRecord] = []
     previous_id = -1
     for index, raw in enumerate(expect_list(values, "$.walls", MAX_WALLS)):
         path = f"$.walls[{index}]"
-        item = expect_keys(
-            raw,
-            ("bottom_q", "flags", "id", "p0_q", "p1_q", "patch_id", "region_id", "top_q", "type_id", "winding"),
-            path,
+        keys = (
+            "bottom_q", "collision_box_q", "flags", "id", "p0_q", "p1_q",
+            "patch_id", "region_id", "top_q", "type_id", "winding",
+        ) if collision_boxes_required else (
+            "bottom_q", "flags", "id", "p0_q", "p1_q", "patch_id",
+            "region_id", "top_q", "type_id", "winding",
         )
+        item = expect_keys(raw, keys, path)
         wall_id = expect_int(item["id"], f"{path}.id", 0, 0xFFFFFFFE)
         if wall_id <= previous_id:
             fail(f"{path}.id", "wall IDs must be unique and strictly increasing")
@@ -943,6 +950,10 @@ def parse_walls(
         p1 = int_vector(item["p1_q"], 2, f"{path}.p1_q", -MAX_ABS_COORD_Q, MAX_ABS_COORD_Q)
         if p0 == p1:
             fail(path, "wall endpoints must differ")
+        if collision_boxes_required and not (
+            (p0[0] == p1[0]) != (p0[1] == p1[1])
+        ):
+            fail(path, "box-backed wall segments must be axis-aligned")
         for label, point in (("p0_q", p0), ("p1_q", p1)):
             if not (patch.x0 <= point[0] <= patch.x1 and patch.y0 <= point[1] <= patch.y1):
                 fail(f"{path}.{label}", "endpoint lies outside its patch")
@@ -956,9 +967,26 @@ def parse_walls(
         flags = expect_int(item["flags"], f"{path}.flags", 0, 0xFFFF)
         if flags & ~KNOWN_WALL_FLAGS:
             fail(f"{path}.flags", "contains unknown wall flag bits")
+        collision_box = None
+        if collision_boxes_required:
+            raw_box = int_vector(
+                item["collision_box_q"], 4, f"{path}.collision_box_q",
+                -MAX_ABS_COORD_Q, MAX_ABS_COORD_Q,
+            )
+            if raw_box[0] >= raw_box[2] or raw_box[1] >= raw_box[3]:
+                fail(f"{path}.collision_box_q", "minimums must be below maximums")
+            if not (
+                patch.x0 <= raw_box[0] < raw_box[2] <= patch.x1 and
+                patch.y0 <= raw_box[1] < raw_box[3] <= patch.y1
+            ):
+                fail(f"{path}.collision_box_q", "box lies outside its patch")
+            collision_box = (
+                raw_box[0], raw_box[1], raw_box[2], raw_box[3]
+            )
         walls.append(
             WallRecord(
                 bottom_q=(bottom[0], bottom[1]),
+                collision_box_q=collision_box,
                 flags=flags,
                 id=wall_id,
                 p0_q=(p0[0], p0[1]),
@@ -1149,7 +1177,10 @@ def parse_course(source: dict[str, Any]) -> Course:
     patches = parse_patches(root["patches"], bounds, types)
     validate_patch_overlaps(patches, types)
     patch_by_id = {patch.id: patch for patch in patches}
-    walls = parse_walls(root["walls"], patch_by_id, types, bounds)
+    walls = parse_walls(
+        root["walls"], patch_by_id, types, bounds,
+        (feature_flags & FEATURE_WALL_COLLISION_BOXES) != 0,
+    )
     anchors = parse_anchors(root["anchors"], patch_by_id, bounds)
     route = parse_route(root["route"], patch_by_id, types, bounds)
     validate_goal(types, patches)
@@ -1158,6 +1189,8 @@ def parse_course(source: dict[str, Any]) -> Course:
         required |= FEATURE_LAYERED_PATCHES
     if walls:
         required |= FEATURE_EXPLICIT_WALLS
+    if any(wall.collision_box_q is not None for wall in walls):
+        required |= FEATURE_WALL_COLLISION_BOXES
     if any(patch.flags & PATCH_SOLID_UNDERSIDE for patch in patches):
         required |= FEATURE_SOLID_UNDERSIDE
     if any(patch.flags & PATCH_CELL_CORNERS for patch in patches):
@@ -1171,7 +1204,8 @@ def parse_course(source: dict[str, Any]) -> Course:
         fail("$.feature_flags", f"must be the exact required feature mask {required}")
     if (schema_minor == SCHEMA_MINOR) != (
         (required & (FEATURE_CELL_CORNERS_I32 | FEATURE_RENDER_MASKS |
-                     FEATURE_ZERO_SENTINEL | FEATURE_TERRAIN_RISERS)) == 0
+                     FEATURE_ZERO_SENTINEL | FEATURE_TERRAIN_RISERS |
+                     FEATURE_WALL_COLLISION_BOXES)) == 0
     ):
         fail("$.schema_minor", "v1.1 is required exactly when extended features are used")
     name = expect_ascii(root["name"], "$.name")
@@ -1267,6 +1301,8 @@ def native_content_hash(course: Course) -> int:
         ), 8)
     if course.feature_flags & FEATURE_ZERO_SENTINEL:
         value = hash_unsigned(value, len(course.patches), 8)
+    if course.feature_flags & FEATURE_WALL_COLLISION_BOXES:
+        value = hash_unsigned(value, len(course.walls), 8)
     for record in course.types:
         for item, width in (
             (record.id, 2),
@@ -1375,6 +1411,11 @@ def native_content_hash(course: Course) -> int:
             (wall.top_q[1] & 0xFFFFFFFF, 4),
         ):
             value = hash_unsigned(value, item, width)
+    if course.feature_flags & FEATURE_WALL_COLLISION_BOXES:
+        for wall in course.walls:
+            assert wall.collision_box_q is not None
+            for coordinate in wall.collision_box_q:
+                value = hash_unsigned(value, coordinate & 0xFFFFFFFF, 4)
     for anchor in course.anchors:
         fields = (
             (anchor.id, 4),
@@ -1525,6 +1566,21 @@ def generated_source(course: Course, header_name: str) -> str:
                 "},"
             )
         lines.extend(("};", ""))
+    if course.feature_flags & FEATURE_WALL_COLLISION_BOXES:
+        lines.append(
+            f"static const NativeCourseWallCollisionBox "
+            f"{prefix}_wall_collision_boxes[] = {{"
+        )
+        for wall in course.walls:
+            assert wall.collision_box_q is not None
+            min_x, min_y, max_x, max_y = wall.collision_box_q
+            lines.append(
+                "    {"
+                f".min_x_q = {min_x}, .min_y_q = {min_y}, "
+                f".max_x_q = {max_x}, .max_y_q = {max_y}"
+                "},"
+            )
+        lines.extend(("};", ""))
     if course.schema_minor == SCHEMA_MINOR_EXTENDED:
         lines.extend((
             f"static const NativeCourseExtension {prefix}_extension = {{",
@@ -1532,6 +1588,7 @@ def generated_source(course: Course, header_name: str) -> str:
             f"    .cell_corner_deltas_q32 = {pointer_or_null(prefix + '_cell_corner_heights_i32', len(corner_heights_i32))}, .cell_corner_delta_q32_count = {len(corner_heights_i32)}u,",
             f"    .render_triangle_masks = {pointer_or_null(prefix + '_render_triangle_masks', len(render_masks))}, .render_triangle_mask_count = {len(render_masks)}u,",
             f"    .patch_extensions = {pointer_or_null(prefix + '_patch_extensions', len(course.patches) if course.feature_flags & FEATURE_ZERO_SENTINEL else 0)}, .patch_extension_count = {len(course.patches) if course.feature_flags & FEATURE_ZERO_SENTINEL else 0}u,",
+            f"    .wall_collision_boxes = {pointer_or_null(prefix + '_wall_collision_boxes', len(course.walls) if course.feature_flags & FEATURE_WALL_COLLISION_BOXES else 0)}, .wall_collision_box_count = {len(course.walls) if course.feature_flags & FEATURE_WALL_COLLISION_BOXES else 0}u,",
             "};",
             "",
         ))

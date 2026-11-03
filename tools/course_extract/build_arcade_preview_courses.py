@@ -44,6 +44,7 @@ FEATURE_CELL_CORNERS_I32 = 1 << 4
 FEATURE_RENDER_MASKS = 1 << 5
 FEATURE_ZERO_SENTINEL = 1 << 6
 FEATURE_TERRAIN_RISERS = 1 << 7
+FEATURE_WALL_COLLISION_BOXES = 1 << 8
 BASE_FEATURES = (
     FEATURE_CELL_CORNERS_I32 | FEATURE_RENDER_MASKS | FEATURE_ZERO_SENTINEL
 )
@@ -495,9 +496,18 @@ def _practice_walls_and_provenance() -> tuple[list[dict], list[dict]]:
         script, tag, inferred0, inferred1, snapped0, snapped1, z_q, flags, winding, box = record
         p0_q = [round(snapped0[0] * CELL_SIZE_Q), round(snapped0[1] * CELL_SIZE_Q)]
         p1_q = [round(snapped1[0] * CELL_SIZE_Q), round(snapped1[1] * CELL_SIZE_Q)]
+        origin_x_q = round(inferred1[0] * CELL_SIZE_Q)
+        origin_y_q = round(inferred1[1] * CELL_SIZE_Q)
+        collision_box_q = [
+            origin_x_q + box[0] * (CELL_SIZE_Q // 8),
+            origin_y_q + box[2] * (CELL_SIZE_Q // 8),
+            origin_x_q + box[1] * (CELL_SIZE_Q // 8),
+            origin_y_q + box[3] * (CELL_SIZE_Q // 8),
+        ]
         walls.append(
             {
                 "bottom_q": [z_q, z_q],
+                "collision_box_q": collision_box_q,
                 "flags": flags,
                 "id": wall_id,
                 "p0_q": p0_q,
@@ -618,7 +628,8 @@ def _build_course(
         "feature_flags": (
             BASE_FEATURES |
             (FEATURE_EXPLICIT_WALLS if walls else 0) |
-            (FEATURE_TERRAIN_RISERS if name == "practice" else 0)
+            (FEATURE_TERRAIN_RISERS if name == "practice" else 0) |
+            (FEATURE_WALL_COLLISION_BOXES if walls else 0)
         ),
         "format": "marble-course",
         "name": f"ARCADE {name.upper()} TERRAIN PREVIEW - ESTIMATED GAMEPLAY",
@@ -661,7 +672,6 @@ def _build_course(
             "route, goal, time limit, materials, fascia and marble scale are preview estimates",
             "dynamic cells are a static frozen snapshot",
             "mixed/raw-zero gameplay semantics are unresolved; sentinel filtering remains active",
-            "native wall solver differs from arcade axis-restore/negate/no-Z proxy-box response",
         ],
         "physical_cell_count": spec.cell_count,
         "reserved_void_cell_count": spec.columns * spec.rows - spec.cell_count,

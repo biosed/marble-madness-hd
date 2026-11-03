@@ -843,6 +843,7 @@ static void test_explicit_wall_collision(void)
         NativeCourseVec3 arcade_velocity = {0.25f, 1.0f, 0.5f};
         CHECK(native_course_resolve_arcade_sphere_barriers_with_overlay(
                   &native_course_fixture, NULL, &arcade_position,
+                  &arcade_position,
                   &arcade_velocity, 0.20f) &&
                   arcade_position.y < 0.051f &&
                   near(arcade_velocity.x, 0.25, 0.0001) &&
@@ -1109,7 +1110,7 @@ static void test_course_barrier_collision(void)
         derived_only.walls = NULL;
         derived_only.wall_count = 0;
         CHECK(native_course_resolve_arcade_sphere_barriers_with_overlay(
-                  &derived_only, NULL, &position, &velocity,
+                  &derived_only, NULL, &position, &position, &velocity,
                   0.12f) &&
                   near(position.x, 0.87, 0.0001) &&
                   near(position.y, 0.375, 0.0001) &&
@@ -1385,7 +1386,7 @@ static void test_terrain_riser_collision(void)
         NativeCourseVec3 position = {0.35f, 0.125f, 0.155f};
         NativeCourseVec3 velocity = {-1.0f, 0.25f, 0.0f};
         CHECK(native_course_resolve_arcade_sphere_barriers_with_overlay(
-                  &asset, NULL, &position, &velocity, 0.155f) &&
+                  &asset, NULL, &position, &position, &velocity, 0.155f) &&
                   position.x > 0.4049f && near(velocity.x, 1.0, 0.0001) &&
                   near(velocity.y, 0.25, 0.0001),
               "arcade terrain risers reflect normal speed and preserve tangent");
@@ -1482,6 +1483,36 @@ static void test_malformed_data(void)
         CHECK(!native_course_validate(&malformed, &result) &&
                   result.code == NATIVE_COURSE_INVALID_WALL,
               "invalid stable wall identity is rejected");
+    }
+
+    {
+        NativeCourseWallCollisionBox box = {96, 64, 224, 96};
+        NativeCourseExtension extension = {
+            .byte_size = sizeof(extension),
+            .wall_collision_boxes = &box,
+            .wall_collision_box_count = 1,
+        };
+        malformed = native_course_fixture;
+        malformed.version_minor = NATIVE_COURSE_VERSION_MINOR_EXTENDED;
+        malformed.required_features |=
+            NATIVE_COURSE_FEATURE_WALL_COLLISION_BOXES;
+        malformed.extension = &extension;
+        malformed.content_hash = native_course_content_hash(&malformed);
+        CHECK(native_course_validate(&malformed, &result),
+              "a complete v1.1 wall-box extension validates");
+
+        box.min_x_q = box.max_x_q;
+        malformed.content_hash = native_course_content_hash(&malformed);
+        CHECK(!native_course_validate(&malformed, &result) &&
+                  result.code == NATIVE_COURSE_INVALID_WALL,
+              "inverted wall-box bounds are rejected at runtime");
+
+        box.min_x_q = 96;
+        extension.wall_collision_box_count = 0;
+        malformed.content_hash = native_course_content_hash(&malformed);
+        CHECK(!native_course_validate(&malformed, &result) &&
+                  result.code == NATIVE_COURSE_INVALID_ARRAY,
+              "the wall-box feature requires one box per wall at runtime");
     }
 }
 

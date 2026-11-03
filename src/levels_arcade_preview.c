@@ -47,8 +47,8 @@ static const char *const preview_slugs[NATIVE_ARCADE_PREVIEW_COUNT] = {
 static const char *const preview_gaps[NATIVE_ARCADE_PREVIEW_COUNT] = {
     "terrain dynamics frozen at reviewed Practice state 0; route/goal center, "
     "materials/fascia and 0.155 radius are estimates; 10 corroborated "
-    "Practice bars use approximate visuals and the current native wall "
-    "solver; MAME-verified 30 Hz planar handling and local respawn are active; "
+    "Practice bars retain approximate visuals with exact arcade centre-box "
+    "collision; MAME-verified 30 Hz planar handling and local respawn are active; "
     "no live arcade objects, stream controller or dynamic scheduling",
     "terrain dynamics frozen at reviewed Beginner B0 (mostly raw -120); "
     "route/goal center, materials/fascia and 0.155 radius are estimates; legacy "

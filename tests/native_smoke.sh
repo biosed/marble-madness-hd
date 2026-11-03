@@ -58,7 +58,7 @@ printf '%s\n' "$practice_notice" | grep -q 'Practice state 0'
 printf '%s\n' "$practice_notice" | grep -q 'route/goal'
 printf '%s\n' "$practice_notice" | grep -q 'materials/fascia'
 printf '%s\n' "$practice_notice" | grep -q '0.155 radius'
-printf '%s\n' "$practice_notice" | grep -q 'current native wall solver'
+printf '%s\n' "$practice_notice" | grep -q 'exact arcade centre-box collision'
 printf '%s\n' "$practice_notice" | grep -q 'no live arcade objects'
 
 practice_start=$($program --headless --arcade-preview practice --steps 360 \

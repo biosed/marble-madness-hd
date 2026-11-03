@@ -50,6 +50,7 @@ typedef enum NativeCourseFeature {
     NATIVE_COURSE_FEATURE_RENDER_MASKS     = UINT32_C(1) << 5,
     NATIVE_COURSE_FEATURE_ZERO_SENTINEL    = UINT32_C(1) << 6,
     NATIVE_COURSE_FEATURE_TERRAIN_RISERS   = UINT32_C(1) << 7,
+    NATIVE_COURSE_FEATURE_WALL_COLLISION_BOXES = UINT32_C(1) << 8,
 } NativeCourseFeature;
 
 #define NATIVE_COURSE_SUPPORTED_FEATURES                                 \
@@ -60,7 +61,8 @@ typedef enum NativeCourseFeature {
      NATIVE_COURSE_FEATURE_CELL_CORNERS_I32 |                           \
      NATIVE_COURSE_FEATURE_RENDER_MASKS |                               \
      NATIVE_COURSE_FEATURE_ZERO_SENTINEL |                              \
-     NATIVE_COURSE_FEATURE_TERRAIN_RISERS)
+     NATIVE_COURSE_FEATURE_TERRAIN_RISERS |                             \
+     NATIVE_COURSE_FEATURE_WALL_COLLISION_BOXES)
 
 typedef enum NativeCourseTypeFlag {
     NATIVE_COURSE_TYPE_RENDER_TOP     = UINT32_C(1) << 0,
@@ -264,6 +266,14 @@ typedef struct NativeCoursePatchExtension {
     uint16_t reserved;
 } NativeCoursePatchExtension;
 
+/* Exclusive marble-centre bounds used by the arcade proxy-box handlers. */
+typedef struct NativeCourseWallCollisionBox {
+    int32_t min_x_q;
+    int32_t min_y_q;
+    int32_t max_x_q;
+    int32_t max_y_q;
+} NativeCourseWallCollisionBox;
+
 typedef struct NativeCourseExtension {
     uint32_t byte_size;
     uint32_t reserved;
@@ -273,6 +283,8 @@ typedef struct NativeCourseExtension {
     size_t render_triangle_mask_count;
     const NativeCoursePatchExtension *patch_extensions;
     size_t patch_extension_count;
+    const NativeCourseWallCollisionBox *wall_collision_boxes;
+    size_t wall_collision_box_count;
 } NativeCourseExtension;
 
 typedef struct NativeCourseAsset {
@@ -535,12 +547,14 @@ bool native_course_resolve_sphere_barriers_with_overlay(
     NativeCourseVec3 *position, NativeCourseVec3 *velocity, float radius);
 
 /*
- * Arcade preview response: wall columns, terrain risers and authored proxy
- * walls reverse normal speed while preserving tangent speed. Authored proxy
- * walls intentionally ignore Z, matching the original axis-box response.
+ * Arcade preview response: wall columns and terrain risers reverse normal
+ * speed while preserving tangent speed. Box-backed proxy walls use exclusive
+ * marble-centre bounds, restore every crossed XY axis to its prior coordinate,
+ * negate those velocity components, and intentionally ignore Z.
  */
 bool native_course_resolve_arcade_sphere_barriers_with_overlay(
     const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
-    NativeCourseVec3 *position, NativeCourseVec3 *velocity, float radius);
+    const NativeCourseVec3 *previous_position, NativeCourseVec3 *position,
+    NativeCourseVec3 *velocity, float radius);
 
 #endif

@@ -2342,6 +2342,11 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             game->marble_position.y,
             game->marble_position.z,
         };
+        NativeCourseVec3 previous_position = {
+            game->previous_marble_position.x,
+            game->previous_marble_position.y,
+            game->previous_marble_position.z,
+        };
         NativeCourseVec3 velocity = {
             game->marble_velocity.x,
             game->marble_velocity.y,
@@ -2349,8 +2354,8 @@ static void update_playing(NativeGame *game, float dt, float input_x,
         };
         bool hit_barrier = game->level->arcade_physics_enabled
             ? native_course_resolve_arcade_sphere_barriers_with_overlay(
-                  game->level->course, overlay, &position, &velocity,
-                  game->marble_radius)
+                  game->level->course, overlay, &previous_position,
+                  &position, &velocity, game->marble_radius)
             : native_course_resolve_sphere_barriers_with_overlay(
                   game->level->course, overlay, &position, &velocity,
                   game->marble_radius);

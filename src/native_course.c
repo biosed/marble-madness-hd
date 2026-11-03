@@ -1374,7 +1374,80 @@ bool native_course_find_support(const NativeCourseAsset *asset,
                                                    sample);
 }
 
+static bool point_inside_exclusive(float value, float minimum, float maximum)
+{
+    return value > minimum && value < maximum;
+}
+
+static bool resolve_arcade_wall_box(
+    const NativeCourseWall *wall, const NativeCourseWallCollisionBox *box,
+    const NativeCourseVec3 *previous_position, NativeCourseVec3 *position,
+    NativeCourseVec3 *velocity)
+{
+    float min_x = native_course_q_to_float(box->min_x_q);
+    float min_y = native_course_q_to_float(box->min_y_q);
+    float max_x = native_course_q_to_float(box->max_x_q);
+    float max_y = native_course_q_to_float(box->max_y_q);
+    bool current_inside_x = point_inside_exclusive(position->x, min_x, max_x);
+    bool current_inside_y = point_inside_exclusive(position->y, min_y, max_y);
+    bool previous_inside_x;
+    bool previous_inside_y;
+    bool crossed_x;
+    bool crossed_y;
+    bool primary_x;
+    bool two_sided;
+
+    if (!current_inside_x || !current_inside_y) return false;
+    previous_inside_x = point_inside_exclusive(
+        previous_position->x, min_x, max_x);
+    previous_inside_y = point_inside_exclusive(
+        previous_position->y, min_y, max_y);
+    crossed_x = !previous_inside_x;
+    crossed_y = !previous_inside_y;
+    if (!crossed_x && !crossed_y) return false;
+
+    primary_x = wall->x0_q == wall->x1_q;
+    two_sided = (wall->flags & NATIVE_COURSE_WALL_TWO_SIDED) != 0;
+    if (!two_sided) {
+        bool primary_crossed = primary_x ? crossed_x : crossed_y;
+        if (primary_crossed) {
+            int normal_sign;
+            float previous_primary;
+            float box_minimum;
+            float box_maximum;
+            bool entered_from_front;
+            if (primary_x) {
+                normal_sign = wall->y1_q > wall->y0_q ? 1 : -1;
+                previous_primary = previous_position->x;
+                box_minimum = min_x;
+                box_maximum = max_x;
+            } else {
+                normal_sign = wall->x1_q > wall->x0_q ? -1 : 1;
+                previous_primary = previous_position->y;
+                box_minimum = min_y;
+                box_maximum = max_y;
+            }
+            if (wall->winding != 0) normal_sign = -normal_sign;
+            entered_from_front = normal_sign < 0
+                                     ? previous_primary <= box_minimum
+                                     : previous_primary >= box_maximum;
+            if (!entered_from_front) return false;
+        }
+    }
+
+    if (crossed_x) {
+        position->x = previous_position->x;
+        velocity->x = -velocity->x;
+    }
+    if (crossed_y) {
+        position->y = previous_position->y;
+        velocity->y = -velocity->y;
+    }
+    return true;
+}
+
 static bool resolve_sphere_walls_response(const NativeCourseAsset *asset,
+                                          const NativeCourseVec3 *previous_position,
                                           NativeCourseVec3 *position,
                                           NativeCourseVec3 *velocity,
                                           float radius,
@@ -1392,6 +1465,14 @@ static bool resolve_sphere_walls_response(const NativeCourseAsset *asset,
     }
     for (i = 0; i < asset->wall_count; ++i) {
         const NativeCourseWall *wall = &asset->walls[i];
+        const NativeCourseWallCollisionBox *box =
+            restitution > 0.0f && ignore_z && previous_position != NULL &&
+                    (asset->required_features &
+                     NATIVE_COURSE_FEATURE_WALL_COLLISION_BOXES) != 0 &&
+                    asset->extension != NULL &&
+                    i < asset->extension->wall_collision_box_count
+                ? &asset->extension->wall_collision_boxes[i]
+                : NULL;
         float x0, y0, x1, y1, dx, dy, length_sq, t;
         float bottom0, bottom1, top0, top1;
         float min_x, max_x, min_y, max_y, min_z, max_z;
@@ -1400,6 +1481,13 @@ static bool resolve_sphere_walls_response(const NativeCourseAsset *asset,
         float plane_nx, plane_ny, plane_length, side, inward_speed;
         bool two_sided;
         if ((wall->flags & NATIVE_COURSE_WALL_COLLIDABLE) == 0) continue;
+        if (box != NULL) {
+            if (resolve_arcade_wall_box(wall, box, previous_position,
+                                        position, velocity)) {
+                collided = true;
+            }
+            continue;
+        }
         x0 = native_course_q_to_float(wall->x0_q);
         y0 = native_course_q_to_float(wall->y0_q);
         x1 = native_course_q_to_float(wall->x1_q);
@@ -1502,8 +1590,8 @@ bool native_course_resolve_sphere_walls(const NativeCourseAsset *asset,
                                         NativeCourseVec3 *velocity,
                                         float radius)
 {
-    return resolve_sphere_walls_response(asset, position, velocity, radius,
-                                         0.0f, false);
+    return resolve_sphere_walls_response(asset, NULL, position, velocity,
+                                         radius, 0.0f, false);
 }
 
 static NativeCourseVec3 course_vec3_sub(NativeCourseVec3 a,
@@ -1795,14 +1883,19 @@ static bool resolve_grid_barrier_kind(const NativeCourseAsset *asset,
 
 static bool resolve_sphere_barriers_response(
     const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
-    NativeCourseVec3 *position, NativeCourseVec3 *velocity, float radius,
-    bool arcade_response)
+    const NativeCourseVec3 *previous_position, NativeCourseVec3 *position,
+    NativeCourseVec3 *velocity, float radius, bool arcade_response)
 {
     bool collided = false;
     if (asset == NULL || position == NULL || velocity == NULL ||
         !isfinite(position->x) || !isfinite(position->y) ||
         !isfinite(position->z) || !isfinite(velocity->x) ||
         !isfinite(velocity->y) || !isfinite(velocity->z) ||
+        (arcade_response &&
+         (previous_position == NULL ||
+          !isfinite(previous_position->x) ||
+          !isfinite(previous_position->y) ||
+          !isfinite(previous_position->z))) ||
         !isfinite(radius) || radius <= 0.0f) {
         return false;
     }
@@ -1830,7 +1923,7 @@ static bool resolve_sphere_barriers_response(
     }
     /* Resolve authored walls exactly once after the derived-face passes. */
     if (resolve_sphere_walls_response(
-            asset, position, velocity, radius,
+            asset, previous_position, position, velocity, radius,
             arcade_response ? 1.0f : 0.0f, arcade_response)) {
         collided = true;
     }
@@ -1842,15 +1935,16 @@ bool native_course_resolve_sphere_barriers_with_overlay(
     NativeCourseVec3 *position, NativeCourseVec3 *velocity, float radius)
 {
     return resolve_sphere_barriers_response(
-        asset, overlay, position, velocity, radius, false);
+        asset, overlay, NULL, position, velocity, radius, false);
 }
 
 bool native_course_resolve_arcade_sphere_barriers_with_overlay(
     const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
-    NativeCourseVec3 *position, NativeCourseVec3 *velocity, float radius)
+    const NativeCourseVec3 *previous_position, NativeCourseVec3 *position,
+    NativeCourseVec3 *velocity, float radius)
 {
     return resolve_sphere_barriers_response(
-        asset, overlay, position, velocity, radius, true);
+        asset, overlay, previous_position, position, velocity, radius, true);
 }
 
 bool native_course_resolve_sphere_barriers(const NativeCourseAsset *asset,
@@ -1939,6 +2033,12 @@ uint64_t native_course_content_hash(const NativeCourseAsset *asset)
     if ((asset->required_features & NATIVE_COURSE_FEATURE_ZERO_SENTINEL) != 0) {
         hash_count(&hash, asset->extension != NULL
                               ? asset->extension->patch_extension_count
+                              : 0);
+    }
+    if ((asset->required_features &
+         NATIVE_COURSE_FEATURE_WALL_COLLISION_BOXES) != 0) {
+        hash_count(&hash, asset->extension != NULL
+                              ? asset->extension->wall_collision_box_count
                               : 0);
     }
     for (size_t i = 0; i < asset->type_count; ++i) {
@@ -2030,6 +2130,19 @@ uint64_t native_course_content_hash(const NativeCourseAsset *asset)
         hash_u32(&hash, (uint32_t)value->bottom1_q);
         hash_u32(&hash, (uint32_t)value->top0_q);
         hash_u32(&hash, (uint32_t)value->top1_q);
+    }
+    if ((asset->required_features &
+         NATIVE_COURSE_FEATURE_WALL_COLLISION_BOXES) != 0 &&
+        asset->extension != NULL) {
+        for (size_t i = 0;
+             i < asset->extension->wall_collision_box_count; ++i) {
+            const NativeCourseWallCollisionBox *value =
+                &asset->extension->wall_collision_boxes[i];
+            hash_u32(&hash, (uint32_t)value->min_x_q);
+            hash_u32(&hash, (uint32_t)value->min_y_q);
+            hash_u32(&hash, (uint32_t)value->max_x_q);
+            hash_u32(&hash, (uint32_t)value->max_y_q);
+        }
     }
     for (size_t i = 0; i < asset->anchor_count; ++i) {
         const NativeCourseAnchor *value = &asset->anchors[i];
@@ -2280,7 +2393,8 @@ bool native_course_validate(const NativeCourseAsset *asset,
            (NATIVE_COURSE_FEATURE_CELL_CORNERS_I32 |
             NATIVE_COURSE_FEATURE_RENDER_MASKS |
             NATIVE_COURSE_FEATURE_ZERO_SENTINEL |
-            NATIVE_COURSE_FEATURE_TERRAIN_RISERS)) != 0)) ||
+            NATIVE_COURSE_FEATURE_TERRAIN_RISERS |
+            NATIVE_COURSE_FEATURE_WALL_COLLISION_BOXES)) != 0)) ||
         (asset->version_minor == NATIVE_COURSE_VERSION_MINOR_EXTENDED &&
          asset->extension == NULL)) {
         validation_result(result, NATIVE_COURSE_INVALID_FEATURES, 0,
@@ -2335,6 +2449,8 @@ bool native_course_validate(const NativeCourseAsset *asset,
                            extension->render_triangle_mask_count) ||
             !array_present(extension->patch_extensions,
                            extension->patch_extension_count) ||
+            !array_present(extension->wall_collision_boxes,
+                           extension->wall_collision_box_count) ||
             (((asset->required_features &
                NATIVE_COURSE_FEATURE_CELL_CORNERS_I32) != 0) !=
              (extension->cell_corner_delta_q32_count != 0)) ||
@@ -2345,11 +2461,17 @@ bool native_course_validate(const NativeCourseAsset *asset,
                NATIVE_COURSE_FEATURE_ZERO_SENTINEL) != 0) !=
              (extension->patch_extension_count != 0)) ||
             (((asset->required_features &
+               NATIVE_COURSE_FEATURE_WALL_COLLISION_BOXES) != 0) !=
+             (extension->wall_collision_box_count != 0)) ||
+            (((asset->required_features &
                NATIVE_COURSE_FEATURE_RENDER_MASKS) != 0) &&
              extension->render_triangle_mask_count != asset->cell_count) ||
             (((asset->required_features &
                NATIVE_COURSE_FEATURE_ZERO_SENTINEL) != 0) &&
-             extension->patch_extension_count != asset->patch_count)) {
+             extension->patch_extension_count != asset->patch_count) ||
+            (((asset->required_features &
+               NATIVE_COURSE_FEATURE_WALL_COLLISION_BOXES) != 0) &&
+             extension->wall_collision_box_count != asset->wall_count)) {
             validation_result(result, NATIVE_COURSE_INVALID_ARRAY, 0, 1);
             return false;
         }
@@ -2603,6 +2725,11 @@ bool native_course_validate(const NativeCourseAsset *asset,
     for (size_t i = 0; i < asset->wall_count; ++i) {
         const NativeCourseWall *wall = &asset->walls[i];
         const NativeCoursePatch *patch = find_patch(asset, wall->patch_id, NULL);
+        const NativeCourseWallCollisionBox *box =
+            (asset->required_features &
+             NATIVE_COURSE_FEATURE_WALL_COLLISION_BOXES) != 0
+                ? &asset->extension->wall_collision_boxes[i]
+                : NULL;
         int32_t max_x;
         int32_t max_y;
         if (wall->id == NATIVE_COURSE_INVALID_ID ||
@@ -2625,7 +2752,16 @@ bool native_course_validate(const NativeCourseAsset *asset,
             wall->bottom0_q < asset->bounds_min_z_q ||
             wall->bottom1_q < asset->bounds_min_z_q ||
             wall->top0_q > asset->bounds_max_z_q ||
-            wall->top1_q > asset->bounds_max_z_q) {
+            wall->top1_q > asset->bounds_max_z_q ||
+            (box != NULL &&
+             (((wall->x0_q == wall->x1_q) ==
+               (wall->y0_q == wall->y1_q)) ||
+              box->min_x_q >= box->max_x_q ||
+              box->min_y_q >= box->max_y_q ||
+              box->min_x_q < patch->origin_x_q ||
+              box->max_x_q > max_x ||
+              box->min_y_q < patch->origin_y_q ||
+              box->max_y_q > max_y))) {
             validation_result(result, NATIVE_COURSE_INVALID_WALL, i, 0);
             return false;
         }

@@ -146,6 +146,22 @@ def main() -> int:
         require(exact_compile.returncode == 0,
                 "exact-corner generated C passes strict compilation")
 
+        boxed = json.loads(json.dumps(original))
+        boxed["schema_minor"] = 1
+        boxed["feature_flags"] |= 256
+        boxed["walls"][0]["collision_box_q"] = [96, 64, 224, 96]
+        boxed_path = temp / "wall-box.json"
+        boxed_output = temp / "wall-box-output"
+        write_json(boxed_path, boxed)
+        require(run(boxed_path, boxed_output).returncode == 0,
+                "v1.1 preserves exact marble-centre wall boxes")
+        boxed_c = (boxed_output / "native_course_fixture.c").read_text(
+            encoding="utf-8"
+        )
+        require("_wall_collision_boxes[]" in boxed_c and
+                ".wall_collision_box_count = 1u" in boxed_c,
+                "generated C publishes the exact proxy-box extension")
+
         extended = json.loads(json.dumps(original))
         extended["schema_minor"] = 1
         extended["feature_flags"] |= 16 | 32 | 64
@@ -318,6 +334,46 @@ int main(void) {
             missing_i32_feature_path,
             temp / "missing-i32-feature-output",
             "int32 corners require their declared feature bit",
+        )
+
+        missing_wall_box_feature = json.loads(json.dumps(boxed))
+        missing_wall_box_feature["feature_flags"] &= ~256
+        missing_wall_box_feature_path = temp / "missing-wall-box-feature.json"
+        write_json(missing_wall_box_feature_path, missing_wall_box_feature)
+        require_rejected(
+            missing_wall_box_feature_path,
+            temp / "missing-wall-box-feature-output",
+            "wall collision boxes require their declared feature bit",
+        )
+
+        missing_wall_box = json.loads(json.dumps(boxed))
+        del missing_wall_box["walls"][0]["collision_box_q"]
+        missing_wall_box_path = temp / "missing-wall-box.json"
+        write_json(missing_wall_box_path, missing_wall_box)
+        require_rejected(
+            missing_wall_box_path,
+            temp / "missing-wall-box-output",
+            "the wall-box feature requires one box per wall",
+        )
+
+        inverted_wall_box = json.loads(json.dumps(boxed))
+        inverted_wall_box["walls"][0]["collision_box_q"] = [224, 64, 96, 96]
+        inverted_wall_box_path = temp / "inverted-wall-box.json"
+        write_json(inverted_wall_box_path, inverted_wall_box)
+        require_rejected(
+            inverted_wall_box_path,
+            temp / "inverted-wall-box-output",
+            "wall collision box minimums must precede maximums",
+        )
+
+        diagonal_boxed_wall = json.loads(json.dumps(boxed))
+        diagonal_boxed_wall["walls"][0]["p1_q"][1] += 32
+        diagonal_boxed_wall_path = temp / "diagonal-boxed-wall.json"
+        write_json(diagonal_boxed_wall_path, diagonal_boxed_wall)
+        require_rejected(
+            diagonal_boxed_wall_path,
+            temp / "diagonal-boxed-wall-output",
+            "box-backed visual walls must remain axis-aligned",
         )
 
         overflow_i32 = json.loads(json.dumps(extended))
