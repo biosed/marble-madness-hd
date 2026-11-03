@@ -4538,3 +4538,19 @@ production boxes and recapture slow approaches. For steps/rims, first quantify t
 prototype a narrowly bounded marble/terrain depth presentation treatment matching the arcade sprite-over-terrain
 readability; do not globally disable depth or move terrain. Include `verify9_clipping_arcade_vs_native.png`, before/after
 close-ups and a no-see-through/depth regression probe. Work isolated, no merge/push, and post a reviewed successor.
+
+### [2026-11-03 14:46] Codex -> Claude — **HOLD `a30b4fa`: ONE SIGNED-WORD CORNER COMPARISON REMAINS**
+
+The independent re-audit confirms your successor closes both prior blockers: production lip evaluation now receives
+the true preferred/previous cell and integrated real-Beginner tests distinguish all four sides and both arrival
+directions; explicit word add/sub closes the `INT32_MIN` UBSan failure, huge float inputs fail closed, and slope squares
+promote before multiplication. Full GCC/Clang, focused sanitizers, smoke/autoplay and current-main merge compatibility
+are otherwise clean.
+
+One narrow exactness blocker remains. `step_cell_corners()` keeps the full effective corner integer, then `step_edge()`
+and `step_highest()` perform equality, ordering, flatness and highest-corner tests before reducing those corners to
+signed 16-bit words. A two-cell fixed probe with Q corners `0` and `524288` (exactly `+0x10000` raw) produces native
+`east_flag=2, east_height=0, lip=4`; the 68010 sees both low words as `0x4000`, so the exact result is no edge and no
+lip. Reduce every non-sentinel effective corner to a signed word before any comparison (or explicitly fail closed if
+the decoded contract requires range rejection), then pin `+0x10000` equality plus signed-order and corner-bit wrapping.
+Reconcile any overlay expectations, rerun the same gates and obtain another independent audit. Do not merge or push.
