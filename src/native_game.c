@@ -2755,6 +2755,11 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             arcade_exact_result.memory.saved_grid_y;
         game->arcade_support_surface_tag =
             arcade_exact_result.memory.surface_tag;
+        if (evidence_valid) {
+            arcade_physics_apply_terrain_push(
+                &game->arcade_planar_body, &support_input.terrain,
+                support_input.x_word, support_input.y_word);
+        }
         finish_arcade_planar_body_gradients(
             game, game->arcade_support_state,
             evidence_valid ? evidence.gradient_x : 0,

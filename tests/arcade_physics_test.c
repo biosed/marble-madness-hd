@@ -171,6 +171,270 @@ static ArcadeSupportBodyInput support_input(void)
     return input;
 }
 
+static int32_t test_u32_as_i32(uint32_t value)
+{
+    if (value <= (uint32_t)INT32_MAX) {
+        return (int32_t)value;
+    }
+    return -1 - (int32_t)(UINT32_MAX - value);
+}
+
+static int32_t test_wrap_add_i32(int32_t left, int32_t right)
+{
+    return test_u32_as_i32((uint32_t)left + (uint32_t)right);
+}
+
+static int32_t test_wrap_sub_i32(int32_t left, int32_t right)
+{
+    return test_u32_as_i32((uint32_t)left - (uint32_t)right);
+}
+
+static void test_terrain_push_exhaustive(void)
+{
+    static const int32_t push[4] = {
+        INT32_C(0x3000), INT32_C(0x2c00),
+        INT32_C(0x2800), INT32_C(0x2400),
+    };
+
+    puts("exact FUN_1706C terrain-push boundaries");
+    for (unsigned side = 0; side < 4; ++side) {
+        for (unsigned eighth = 0; eighth < 8; ++eighth) {
+            for (unsigned flag = 0; flag <= 4; ++flag) {
+                for (int height = -1; height <= 1; ++height) {
+                    ArcadeSupportTerrain terrain = {0};
+                    ArcadePlanarBody body = {
+                        INT32_C(0x12345678), -INT32_C(0x1234567), 0, 0,
+                    };
+                    int32_t expected_x = 0;
+                    int32_t expected_y = 0;
+                    const bool flag_qualifies = flag == 1 || flag == 2;
+
+                    terrain.edge_flag[side] = (uint8_t)flag;
+                    terrain.edge_height[side] = (int16_t)height;
+                    if (flag_qualifies && height > 0) {
+                        switch (side) {
+                        case 0:
+                            if (eighth < 4) expected_x = push[eighth];
+                            break;
+                        case 1:
+                            if (eighth >= 4) expected_y = -push[7 - eighth];
+                            break;
+                        case 2:
+                            if (eighth >= 4) expected_x = -push[7 - eighth];
+                            break;
+                        case 3:
+                            if (eighth < 4) expected_y = push[eighth];
+                            break;
+                        }
+                    }
+                    arcade_physics_apply_terrain_push(
+                        &body, &terrain,
+                        (int16_t)(20 * 8 + eighth),
+                        (int16_t)(21 * 8 + eighth));
+                    CHECK(body.position_x == INT32_C(0x12345678) &&
+                              body.position_y == -INT32_C(0x1234567) &&
+                              body.velocity_x == expected_x &&
+                              body.velocity_y == expected_y,
+                          "edge %u eighth %u flag %u height %d gives "
+                          "(%" PRId32 ",%" PRId32 ")",
+                          side, eighth, flag, height,
+                          expected_x, expected_y);
+                }
+            }
+        }
+    }
+
+    for (unsigned corner = 0; corner < 4; ++corner) {
+        for (unsigned fa = 0; fa < 8; ++fa) {
+            for (unsigned fb = 0; fb < 8; ++fb) {
+                for (int height = -1; height <= 1; ++height) {
+                    ArcadeSupportTerrain terrain = {0};
+                    ArcadePlanarBody body = {0};
+                    int32_t expected_x = 0;
+                    int32_t expected_y = 0;
+                    bool matches = false;
+
+                    terrain.corner_bits = (uint8_t)(UINT8_C(1) << corner);
+                    terrain.corner_height[corner] = (int16_t)height;
+                    switch (corner) {
+                    case 0: matches = fa < 4 && fb >= 4; break;
+                    case 1: matches = fa >= 4 && fb >= 4; break;
+                    case 2: matches = fa >= 4 && fb < 4; break;
+                    case 3: matches = fa < 4 && fb < 4; break;
+                    }
+                    if (matches && height > 0) {
+                        expected_x = corner == 0 || corner == 3
+                                         ? push[fa]
+                                         : -push[7 - fa];
+                        expected_y = corner == 2 || corner == 3
+                                         ? push[fb]
+                                         : -push[7 - fb];
+                    }
+                    arcade_physics_apply_terrain_push(
+                        &body, &terrain,
+                        (int16_t)(20 * 8 + fa),
+                        (int16_t)(21 * 8 + fb));
+                    CHECK(body.velocity_x == expected_x &&
+                              body.velocity_y == expected_y,
+                          "corner %u eighths %u,%u height %d gives "
+                          "(%" PRId32 ",%" PRId32 ")",
+                          corner, fa, fb, height,
+                          expected_x, expected_y);
+                }
+            }
+        }
+    }
+
+    {
+        ArcadeSupportTerrain terrain = {
+            .corner_bits = UINT8_C(0xf0),
+            .corner_height = {1, 1, 1, 1},
+        };
+        ArcadePlanarBody body = {7, 9, 11, 13};
+        arcade_physics_apply_terrain_push(&body, &terrain, 0, 7);
+        CHECK(body.position_x == 7 && body.position_y == 9 &&
+                  body.velocity_x == 11 && body.velocity_y == 13,
+              "corner bits 4..7 are ignored");
+        arcade_physics_apply_terrain_push(&body, NULL, 0, 0);
+        arcade_physics_apply_terrain_push(NULL, &terrain, 0, 0);
+        CHECK(body.velocity_x == 11 && body.velocity_y == 13,
+              "null terrain/body calls are no-ops");
+    }
+
+    {
+        ArcadeSupportTerrain terrain = {
+            .edge_flag = {1, 2, 0, 0},
+            .edge_height = {1, 1, 0, 0},
+            .corner_bits = UINT8_C(1) << 0,
+            .corner_height = {1, 0, 0, 0},
+        };
+        ArcadePlanarBody body = {
+            17, -23, INT32_MAX - INT32_C(0x1000),
+            INT32_MIN + INT32_C(0x1000),
+        };
+        int32_t expected_x = test_wrap_add_i32(
+            test_wrap_add_i32(body.velocity_x, push[0]), push[0]);
+        int32_t expected_y = test_wrap_sub_i32(
+            test_wrap_sub_i32(body.velocity_y, push[0]), push[0]);
+        arcade_physics_apply_terrain_push(
+            &body, &terrain, 20 * 8, 21 * 8 + 7);
+        CHECK(body.position_x == 17 && body.position_y == -23 &&
+                  body.velocity_x == expected_x &&
+                  body.velocity_y == expected_y,
+              "cardinal plus corner pushes accumulate in ROM order with "
+              "32-bit wrapping");
+    }
+}
+
+static void test_terrain_push_capture_vectors(void)
+{
+    ArcadeSupportTerrain terrain;
+    ArcadePlanarBody body;
+
+    puts("captured P1/P2/P3, UJ and Crest24 terrain pushes");
+    terrain = (ArcadeSupportTerrain){
+        .edge_flag = {1, 0, 0, 0},
+        .edge_height = {3, 0, 0, 0},
+    };
+    body = (ArcadePlanarBody){0, 0, 239119, 60780};
+    arcade_physics_apply_terrain_push(&body, &terrain, 504, 452);
+    CHECK(body.velocity_x == 251407 && body.velocity_y == 60780,
+          "P1 f2432 adds west +0x3000");
+
+    terrain = (ArcadeSupportTerrain){
+        .edge_flag = {0, 0, 0, 2},
+        .edge_height = {0, 0, 0, 0},
+    };
+    body = (ArcadePlanarBody){0, 0, 119513, 24349};
+    arcade_physics_apply_terrain_push(&body, &terrain, 562, 464);
+    CHECK(body.velocity_x == 119513 && body.velocity_y == 24349,
+          "P2 f2472 does not push across a zero-height south edge");
+
+    terrain = (ArcadeSupportTerrain){
+        .edge_flag = {0, 0, 1, 0},
+        .edge_height = {0, 0, 6, 0},
+    };
+    body = (ArcadePlanarBody){0, 0, -239109, -62344};
+    arcade_physics_apply_terrain_push(&body, &terrain, 390, 443);
+    CHECK(body.velocity_x == -250373 && body.velocity_y == -62344,
+          "P3 f2438 subtracts east 0x2c00");
+
+    terrain = (ArcadeSupportTerrain){
+        .edge_flag = {0, 0, 0, 2},
+        .edge_height = {0, 0, 0, 1},
+    };
+    body = (ArcadePlanarBody){0, 0, 184115, 34237};
+    arcade_physics_apply_terrain_push(&body, &terrain, 559, 464);
+    CHECK(body.velocity_y == 46525,
+          "UJ f2470 south fb0 adds 0x3000");
+    body.velocity_y = 46525;
+    arcade_physics_apply_terrain_push(&body, &terrain, 565, 466);
+    CHECK(body.velocity_y == 56765,
+          "UJ f2474 south fb2 adds 0x2800");
+    body.velocity_y = 56765;
+    arcade_physics_apply_terrain_push(&body, &terrain, 567, 467);
+    CHECK(body.velocity_y == 65981,
+          "UJ f2476 south fb3 adds 0x2400");
+
+    terrain = (ArcadeSupportTerrain){
+        .edge_flag = {2, 0, 0, 0},
+        .edge_height = {1, 0, 0, 0},
+    };
+    body = (ArcadePlanarBody){0, 0, 110656, 124162};
+    arcade_physics_apply_terrain_push(&body, &terrain, 425, 420);
+    CHECK(body.velocity_x == 121920,
+          "Crest24 f1874 west fa1 adds 0x2c00");
+    body.velocity_x = 130368;
+    arcade_physics_apply_terrain_push(&body, &terrain, 427, 422);
+    CHECK(body.velocity_x == 139584,
+          "Crest24 f1876 west fa3 adds 0x2400");
+
+    terrain = (ArcadeSupportTerrain){
+        .edge_flag = {0, 2, 0, 0},
+        .edge_height = {0, 3, 0, 0},
+    };
+    body = (ArcadePlanarBody){0, 0, 148032, 141058};
+    arcade_physics_apply_terrain_push(&body, &terrain, 434, 428);
+    CHECK(body.velocity_y == 131842,
+          "Crest24 airborne f1882 north fb4 subtracts 0x2400");
+    terrain.edge_height[1] = 4;
+    body.velocity_y = -131842;
+    arcade_physics_apply_terrain_push(&body, &terrain, 436, 428);
+    CHECK(body.velocity_y == -141058,
+          "Crest24 airborne f1884 retains the north push");
+}
+
+static void test_terrain_push_body_order(void)
+{
+    const ArcadeSupportTerrain terrain = {
+        .edge_flag = {1, 0, 0, 0},
+        .edge_height = {1, 0, 0, 0},
+    };
+    const ArcadePlanarStep step = {.drag_mode = ARCADE_DRAG_DEFAULT};
+    ArcadePlanarBody body;
+
+    puts("terrain push precedes the grounded-only finish pass");
+    body = (ArcadePlanarBody){0};
+    arcade_physics_apply_terrain_push(&body, &terrain, 20 * 8, 21 * 8);
+    arcade_physics_finish_planar_body(
+        &body, &step, ARCADE_SUPPORT_GROUNDED);
+    CHECK(body.velocity_x == INT32_C(0x2d3f),
+          "grounded push is present before nonlinear drag");
+
+    body = (ArcadePlanarBody){0};
+    arcade_physics_apply_terrain_push(&body, &terrain, 20 * 8, 21 * 8);
+    arcade_physics_finish_planar_body(&body, &step, ARCADE_SUPPORT_EDGE);
+    CHECK(body.velocity_x == INT32_C(0x3000),
+          "state 1 receives push but no grounded drag/slope");
+
+    body = (ArcadePlanarBody){0};
+    arcade_physics_apply_terrain_push(&body, &terrain, 20 * 8, 21 * 8);
+    arcade_physics_finish_planar_body(
+        &body, &step, ARCADE_SUPPORT_AIRBORNE);
+    CHECK(body.velocity_x == INT32_C(0x3000),
+          "state 2 receives push but no grounded drag/slope");
+}
+
 static void test_exact_support_capture_vectors(void)
 {
     ArcadeSupportBodyInput input;
@@ -754,6 +1018,9 @@ int main(void)
     test_live_mame_flat_trace();
     test_slope_and_gravity();
     test_support_transaction_golden_vectors();
+    test_terrain_push_exhaustive();
+    test_terrain_push_capture_vectors();
+    test_terrain_push_body_order();
     test_exact_support_capture_vectors();
     test_exact_support_rom_quirks();
     test_exact_support_strict_boundaries();

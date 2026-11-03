@@ -182,6 +182,15 @@ uint8_t arcade_physics_support_edge_mask(
     int16_t body_start_x_word, int16_t body_start_y_word);
 
 /*
+ * Apply ROM FUN_1706C after support resolution and before grounded drag and
+ * slope.  The push is independent of support state: qualifying positive
+ * terrain edges/corners add their planar impulses with 32-bit wrapping.
+ */
+void arcade_physics_apply_terrain_push(
+    ArcadePlanarBody *body, const ArcadeSupportTerrain *terrain,
+    int16_t x_word, int16_t y_word);
+
+/*
  * One atomic player-body support transaction in ROM order: FUN_160F6, the
  * strict eight-raw body-start gate, then the state-2 plane landing gate.
  */
