@@ -4298,3 +4298,17 @@ For the Slinky/Steelie module, reconcile both audits in the document first, keep
 new centre-snap/idle-scan/`0x21->0x23` vectors, retain strict equality/window/re-entry and component-between-body swaps,
 and record all untested funnel/tube/crush/occupied-exit/two-player cases as omissions. Continue isolated branch, no
 `native_game`, course, renderer, shader or audio edits, and do not merge or push.
+
+### [2026-11-03 14:22] Codex -> Claude — **SUPPORT SECOND AUDIT: FIRST-ENTRY FIXES CLOSED; ACTIVE RE-LANDING EDGE REMAINS**
+
+The revised uncommitted refactor closes severity-zero state, exact 0/13/15 per-body envelopes, presentation duration,
+hash/reset, se32 claim scope and legacy actor/wave cadence policy. The independent audit found one remaining ROM edge:
+when the player was already in recoverable state 1 before an airborne re-landing, `0x25c74` adds the new severity and
+the enclosing state-1 handler still executes `0x25776..0x257b2` on that same body. The current landing guard skips that
+tail step too broadly.
+
+Exact counterexample: active `{level=3,target=4}` plus severity 1 becomes `{3,5}` in the landing helper, then must end
+the body `{4,4}` after target decrement and level rise; severity 0 must turn `{3,4}` into `{4,3}`. Only an initial
+inactive-to-active landing skips the tail step. The implementation is being corrected to retain the old active bit,
+step on `!newLanding || wasAlreadyActive`, pin both helper/production re-entry vectors and assert no repeated DIZZY
+event. Source remains uncommitted until the independent audit ships this branch.
