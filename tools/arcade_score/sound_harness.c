@@ -84,6 +84,7 @@ int main(int c,char**v){FILE*f=fopen(v[1],"rb");fread(rom,1,0x8000,f);fclose(f);
  const double ymclk=3579545.0;
  while(cyc<stop&&!bad){
   if(!sent&&now()>=settle){if(cmd>=0){latch=cmd;push(PC>>8);push(PC);push(P&~0x10);P|=4;PC=rd(0xfffa)|(rd(0xfffb)<<8);}sent=1;}
+  {static int s2;const char*ev=getenv("CMD2");if(ev&&!s2&&now()>=settle+atof(getenv("T2"))){latch=atoi(ev);push(PC>>8);push(PC);push(P&~0x10);P|=4;PC=rd(0xfffa)|(rd(0xfffb)<<8);s2=1;}}
   step();
   double t=now();
   if(ta){int n=(ymreg[0x10]<<2)|(ymreg[0x11]&3);double per=64.0*(1024-n)/ymclk;if(t-ta_t>=per){ta_t=t;ymstat|=1;}}else ta_t=t;

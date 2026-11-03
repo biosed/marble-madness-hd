@@ -212,7 +212,9 @@ struct AeEngine {
     const ArcadeSong *song;
     ScoreVoice score_voice[SCORE_CHANNELS];
     ScoreVoice cue_voice[SCORE_CHANNELS];
-    bool cue_active;
+    const ArcadeSong *cue;
+    bool cue_active, cue_loops, song_held;
+    float cue_gain;
     double cue_time;
     int cue_next;
     float score_sine[SCORE_SINE_SIZE];
@@ -574,34 +576,28 @@ static void trigger_fall(AeEngine *e, const AeEvent *ev)
     voice_start(v, 0.7f, 0.9f, below, 48, 900.0f, 0.0f);
 }
 
-static void trigger_finish(AeEngine *e, const AeEvent *ev)
+static void start_cue(AeEngine *e, const ArcadeSong *cue, bool loops, float gain)
 {
-    static const float steps[5] = {0, 2, 4, 7, 9};
-    Voice *thump = voice_alloc(e);
-    int i;
-    resonator_set(&thump->modes[0], 150.0f, 0.5f, 0.5f);
-    thump->mode_count = 1;
-    thump->sub_frequency = 70.0f;
-    thump->sub_end_frequency = 36.0f;
-    thump->sub_env = 0.9f;
-    thump->sub_decay = expf(-1.0f / (0.45f * (float)AE_RATE));
-    voice_start(thump, 0.5f, 0.6f, ev->position, 32, 2000.0f, 0.0f);
-    for (i = 0; i < 5; ++i) {
-        AeVec3 at = {sinf((float)i * 1.26f) * 9.0f, cosf((float)i * 1.26f) * 9.0f,
-                     2.0f + (float)i * 1.5f};
-        schedule_bell(e, i * (AE_RATE * 13 / 100),
-                      e->root * 8.0f * powf(2.0f, steps[i] / 12.0f),
-                      0.16f, at, 1.4f, 0.75f);
-    }
-}
-
-/* Stars circle the marble: a cartoon warble in Tron-bright plucks, then a dazed slide. */
-/* The arcade's own dizzy sound, looped until the marble recovers. */
-static void trigger_dizzy(AeEngine *e)
-{
+    e->cue = cue;
+    e->cue_loops = loops;
+    e->cue_gain = gain;
     e->cue_active = true;
     e->cue_time = 0;
     e->cue_next = 0;
+}
+
+/* The arcade ends each race's song with its own closing phrase (ROM 0x11A14). */
+static void trigger_finish(AeEngine *e)
+{
+    e->song_held = true;
+    start_cue(e, &arcade_finish_cues[e->tonal_seed % 6u], false, 0.30f);
+}
+
+/* The arcade's own dizzy sound, looped until the marble recovers. */
+static void trigger_dizzy(AeEngine *e)
+{
+    if (e->song_held) return;
+    start_cue(e, &arcade_dizzy_cue, true, 0.20f);
 }
 
 /* Glass bursts: a sharp crack, then shards scatter around the room. */
@@ -706,7 +702,7 @@ void ae_trigger(AeEngine *e, const AeEvent *ev)
         trigger_fall(e, ev);
         break;
     case AE_EVENT_FINISH:
-        trigger_finish(e, ev);
+        trigger_finish(e);
         break;
     case AE_EVENT_COUNTDOWN:
         if (ev->strength > 0.5f) {
@@ -1392,16 +1388,23 @@ static void advance_song(AeEngine *e, double rate)
 
 static void render_dizzy_cue(AeEngine *e)
 {
-    const ArcadeSong *cue = &arcade_dizzy_cue;
-    const float gain = 0.20f;
+    const ArcadeSong *cue = e->cue;
+    const float gain = e->cue_gain;
     float pan[AE_BED_CHANNELS];
     int c, n, ch;
+    if (cue == NULL) return;
     if (e->cue_active) {
         e->cue_time += (double)BLOCK / (double)AE_RATE;
-        if (e->has_params && !e->params.dizzy && e->cue_time > 0.15) e->cue_active = false;
+        if (e->cue_loops && e->has_params && !e->params.dizzy && e->cue_time > 0.15) {
+            e->cue_active = false;
+        }
         if (e->cue_time >= (double)cue->length) {
-            e->cue_time -= (double)cue->length;
-            e->cue_next = 0;
+            if (e->cue_loops) {
+                e->cue_time -= (double)cue->length;
+                e->cue_next = 0;
+            } else {
+                e->cue_active = false;
+            }
         }
     }
     for (c = 0; c < SCORE_CHANNELS; ++c) {
@@ -1479,7 +1482,26 @@ static void render_beat(AeEngine *e)
     e->intensity += (target_intensity - e->intensity) * (1.0f - expf(-block_dt / 0.5f));
     e->beat_level += ((active ? 1.0f : 0.0f) - e->beat_level) * (1.0f - expf(-block_dt / 0.25f));
 
-    advance_song(e, 1.0 + 0.16 * (double)urgency);
+    if (e->song_held && active) {
+        /* The next race's start ends the hold; its song begins from the top. */
+        e->song_held = false;
+        e->song_time = 0;
+        e->song_next = 0;
+        e->pulse_last = e->bass_last = -1.0f;
+    }
+    if (e->song_held) {
+        for (c = 0; c < SCORE_CHANNELS; ++c) {
+            ScoreVoice *v = &e->score_voice[c];
+            int o;
+            if (!v->keyed) continue;
+            v->keyed = false;
+            for (o = 0; o < SCORE_OPERATORS; ++o) {
+                if (v->op[o].stage != OP_OFF) v->op[o].stage = OP_RELEASE;
+            }
+        }
+    } else {
+        advance_song(e, 1.0 + 0.16 * (double)urgency);
+    }
 
     /* The title screen keeps the theme, far back. */
     voice_gain = e->config.music_gain * e->song_trim * (active ? 3.4f + 1.8f * e->intensity : 1.2f) *
