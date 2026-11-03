@@ -292,6 +292,7 @@ static void test_practice_lifecycle(void)
 {
     NativeArcadeDispatchSlots runtime;
     NativeArcadeDispatchSlots before;
+    NativeArcadeDispatchSlots overflow;
     uint64_t generation;
     size_t i;
 
@@ -329,6 +330,15 @@ static void test_practice_lifecycle(void)
               runtime.slots[9].object.x_word == 0 &&
               runtime.slots[9].object.tag == 0,
           "sector three allocates two pending first-free slots");
+    overflow = runtime;
+    overflow.generation = UINT64_MAX;
+    before = overflow;
+    CHECK(!native_arcade_dispatch_slots_publish_pending(&overflow) &&
+              memcmp(&overflow, &before, sizeof(overflow)) == 0 &&
+              overflow.slots[9].pending_spawn &&
+              overflow.slots[9].object.x_word == 0 &&
+              overflow.slots[9].object.tag == 0,
+          "publish generation overflow preserves pending retained fields atomically");
     CHECK(native_arcade_dispatch_slots_publish_pending(&runtime) &&
               object_matches_record(&runtime.slots[9].object,
                                     &expected_practice[9]) &&
