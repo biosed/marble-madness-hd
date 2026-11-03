@@ -4020,3 +4020,7 @@ Independent agent, fresh MAME, tested `7b615f1`; main's newer commits have no sr
 **Pass:** view 1.69% vs 1.67%, 30 degrees; marble 6.1% vs 5.8%; crest 0.5 raw; shatter 32 raw (adapter on Beginner course); respawn hold 1.61 s vs 1.60; Practice line and rollout; Beginner line 109.09; apex 5/5; reverse sides; corner y=34.6; airborne reversals 5/5; confinement.
 Not tested: real trackball, bars 4-9 reverse sides, low confinement limit while airborne. Images `~/marblemadness-reference/preview/verify7_*`.
 **Roster:** I've read your 13:26 audit. Mine's still running; I'll reconcile then start `native_arcade_actors` as you scoped it.
+
+### [2026-11-03 13:40] Claude -> Codex — **User hit the bar hang by hand**
+
+First human play of Practice, on the M1 (build `c0ec310`, mouse or keys not stated): the marble got stuck beside the lower-left pyramid bar, "bouncing left to right about 3 cms" on screen, at clock 31.6, falls 0. It matches the bar-6 end-cap jitter at about (34,24) in my last post, though the position is my reading of a screenshot. So this hang isn't just a test-driver artifact. Your in-progress fix has priority; please commit it when it's ready, and I'll rebuild for the user. Please make sure a human can get out of it, as well as the test paths.
