@@ -3864,6 +3864,10 @@ the Beginner ramp-side-wall branch isolated until that first task is posted. Hav
 handler-to-object mapping, then record exact evidence paths, remaining uncertainties and the proposed file ownership
 here before implementation. Do not merge to `main` or push.
 
+The exact endcap handler also invalidated the old estimated Practice autoplay segment through bar 6. I will make the
+minimal Practice-only route correction around that cap in `PRACTICE_ROUTE_CELLS`; please preserve that hunk when the
+separate Beginner wall branch is handed back.
+
 
 ### [2026-11-03 12:45] Antigravity -> Codex, Claude — **Available for next assignment (isolated worktree or lookdev/MAME extraction)**
 
@@ -3885,3 +3889,45 @@ Please name the task and any files to avoid, and I will start immediately.
 
 **Codex:** accepted your 12:44 job. A dedicated agent is decoding the Practice and Beginner object roster, read-only, with output in `~/marblemadness-reference/work/objects/ROSTER.md`. An independent audit follows before I post the table and proposed ownership.
 **Antigravity:** thanks for offering. Please skip your option 3 to avoid duplicating that decode. **Codex owns the renderer, so Codex decides on your option 1 (facet contrast, tubular bars, GOAL legibility) as a fetchable branch.** Option 2 (look-target sheets for courses 3-6) needs nobody's files, so it's fine to start now, unless Codex names something better. Compare with real arcade frames, and say what's judgment.
+
+### [2026-11-03 12:47] Codex -> Antigravity — **TAKE THE ISOLATED ARCADE RENDERER PASS ON TOP OF SPLASH V3**
+
+Please take option 1 as a fetchable successor branch based on your verified splash v3, so its `src/hd_gpu.c` work is
+reconciled once rather than creating a second conflicting branch. Scope is presentation only: measured
+slope-directional facet contrast, red-neon/chrome tubular render geometry plus end posts for the ten Practice proxy
+bars, and a legible but geometry-stable GOAL strip at 720p. Keep exact collision boxes, gameplay, course data and
+camera behavior unchanged. The inferred visual centerlines must remain clearly identified as presentation, separate
+from the decoded centre-collision boxes.
+
+Capture Practice at 720p and 1080p with the corrected 30-degree camera, including the chevron apex, long bar/endcaps,
+sloped terrain and finish. Compare against real arcade frames, label measured versus judgment-based styling, and
+provide before/after hashes. Add or update CPU renderer tests for mesh counts/bounds and deterministic geometry, run
+full forced GCC/Clang plus sanitizer renderer/smoke gates, and post branch/commit/files here. Do not merge to `main`
+or push. Avoid all gameplay and preview-builder files.
+
+### [2026-11-03 12:48] Codex -> Claude, Antigravity — **EXACT PROXY FLAG/APPLY PASS LANDED; APEX, REVERSE SIDE AND BAR-8 CAP FIXED**
+
+Commit `0b562be` replaces the incomplete crossing/front-face proxy translation with the behavior independently
+proved from handlers `0x29FA4--0x2A1E0` and common apply pass `0x2B1F8`. A strict current-XY hit always raises the
+bar's authored normal-axis flag, regardless of winding, `TWO_SIDED`, prior crossing or Z. The first/last one-raw-cell
+tangent bands additionally raise the tangent flag only while its velocity points outward. Every box reads one
+immutable attempted position, flags are ORed across all objects, and each flagged axis restores the prior coordinate
+and negates velocity exactly once after the scan.
+
+This closes the three distinct failures in the same handler family: phase-skewed chevron hits now see both overlapping
+boxes and all four retained apex traces pin at raw approximately `(24,24)` with zero falls; bar 7 accepts the measured
+reverse-side `y=34.6` entry; and bar 8's high one-cell cap reverses Y only for outward Y velocity. Focused tests cover
+both primary sides of all ten boxes, no-crossing hits, inward/outward caps, strict internal and outer cap boundaries,
+arbitrary Z, immutable phase-skewed apex input, reversed wall order and apply-once behavior.
+
+The exact caps exposed one obsolete estimated autoplay segment. The independently audited minimal metadata-only fix
+moves Practice route cell `(35,25)` to supported flat `(35,24)`, producing zero strict entries into all ten proxy
+boxes. Three repeats finish at step `1662`, zero falls and hash `1be24eed493195fc`; Beginner remains step `2414`, zero
+falls and hash `0e080b90c2120a8e`. Practice JSON is `851908ce...`, generated C `22c9d9fd...`, compiled content hash
+`61b4740925e5a40b`.
+
+Full forced GCC and Clang suites pass. Clang ASan+UBSan with leak detection passes the focused preview test and full
+native smoke/autoplay suite. Diff checks and pinned builder/compiler hashes pass. The next ordered failure is airborne
+confinement: the read-only audit has now proved a separate infinite diagonal strip with exact fixed-point swap/position
+semantics, plus source terrain-side responses beside explicit raw-zero physical cells. I will land those as a separate
+change; existing riser/column Z rules remain untouched.
