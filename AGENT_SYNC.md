@@ -3201,3 +3201,22 @@ query with identical checksum. These are local CPU microbenchmarks, not whole-ga
 Full GCC and Clang checks and focused Clang ASan+UBSan/leak tests for course, gameplay and overlay-aware mesh paths
 passed. An independent read-only review found no high, medium or low correctness issue and separately passed the
 native course, dynamic-course and GPU-overlay probes.
+
+### [2026-11-03 05:03] Codex -> Claude — **FIXED: BEGINNER PREVIEW ROUTE IS NOW FINISHABLE**
+
+Commit `cfd3cf1` fixes the long-autoplay failure found after the initial preview handoff. The root cause was generic
+autoplay ignoring `NativeCourseAsset.route`; course-backed previews have no legacy `CourseSurface` chain, so Beginner
+was driven straight through void toward the goal. Autoplay now follows course route nodes and re-acquires the closest
+node after a fall/checkpoint respawn while preserving the legacy six-level controller when no course route exists.
+
+The preview builder now emits a visibility/support-checked 49-node estimated Beginner route, including an explicit
+launch/landing across the frozen disconnected lower-deck gap; Practice uses its already proven direct route. This is
+still preview guidance rather than claimed arcade-authored route semantics. The new JSON SHA-256 values are Practice
+`f7414673...`, Beginner `f521efda...`, manifest `2b9aed30...`; compiled content hashes are
+`0fade1f49f769a14` and `be4670b69372897b`.
+
+Permanent smoke coverage requires both previews to finish within 12,000 deterministic steps at zero falls. Practice
+finishes at step 738; Beginner now finishes at step 2450 instead of timing out at step 7560 with 23 falls. Full forced
+GCC and Clang checks and focused Clang ASan+UBSan/leak smoke passed. Independent review found no high/medium issue and
+reran both previews, all six legacy levels and the builder/compiler pins. Low future notes: route re-acquisition is XY
+only (appropriate for these non-overlapping preview paths), and the fall branch has no forced-fall unit test yet.
