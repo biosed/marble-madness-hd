@@ -31,6 +31,14 @@ typedef struct Fixture {
     size_t player_count;
 } Fixture;
 
+typedef struct StagedState {
+    NativeArcadeActors actors;
+    NativeArcadeBody players[NATIVE_ARCADE_PLAYER_SLOTS];
+    NativeArcadePlayerLifecycle
+        lifecycles[NATIVE_ARCADE_PLAYER_SLOTS];
+    NativeArcadeEventJournal journal;
+} StagedState;
+
 static int32_t flat_ground(void *context, int32_t x, int32_t y)
 {
     (void)context;
@@ -127,12 +135,12 @@ static bool prepare(Fixture *fixture, NativeArcadeBarrierBody *body)
         &fixture->binding, body, &fixture->plan, &fixture->result);
 }
 
-static bool finalize(Fixture *fixture)
+static bool inspect_staged(const Fixture *fixture, StagedState *staged)
 {
-    fixture->body_result.state.body = fixture->result.staged_mover;
-    return native_arcade_contact_plan_finalize(
-        &fixture->binding, &fixture->plan, &fixture->result,
-        NATIVE_ARCADE_PLAYER_BODY_OK);
+    memset(staged, 0, sizeof(*staged));
+    return native_arcade_contact_plan_inspect_whitebox(
+        &fixture->binding, &fixture->plan, &staged->actors,
+        staged->players, staged->lifecycles, &staged->journal);
 }
 
 static void spawn_both_steelies(Fixture *fixture)
@@ -161,8 +169,8 @@ static void test_player_ordinary_and_finalize(void)
 {
     Fixture fixture;
     NativeArcadeBarrierBody body;
-    NativeArcadeContactPlan finalized_plan;
-    NativeArcadeContactResult finalized_result;
+    NativeArcadeContactPlan prepared_plan;
+    NativeArcadeContactResult prepared_result;
 
     CHECK(fixture_init(&fixture, NATIVE_ARCADE_RACE_BEGINNER, 2),
           "ordinary init");
@@ -179,28 +187,22 @@ static void test_player_ordinary_and_finalize(void)
               fixture.journal.count == 0,
           "ordinary prepare is unpublished");
     fixture.body_result.state.body = fixture.result.staged_mover;
-    fixture.body_result.state.body.x += 123;
-    CHECK(native_arcade_contact_plan_finalize(
-              &fixture.binding, &fixture.plan, &fixture.result,
-              NATIVE_ARCADE_PLAYER_BODY_OK),
-          "ordinary finalize");
-    CHECK(fixture.players[0].x == fixture.body_result.state.body.x &&
-              fixture.players[0].velocity_x == -0x8000 &&
-              fixture.players[1].velocity_x == 0x8000 &&
-              fixture.journal.count == 1 &&
-              fixture.result.phase ==
-                  NATIVE_ARCADE_CONTACT_RESULT_FINALIZED,
-          "ordinary publishes merged mover and contact");
-    finalized_plan = fixture.plan;
-    finalized_result = fixture.result;
+    fixture.body_result.state.body.x = INT32_C(30000) << 16;
+    fixture.body_result.state.body.velocity_x = INT32_C(0x76543210);
+    prepared_plan = fixture.plan;
+    prepared_result = fixture.result;
     CHECK(!native_arcade_contact_plan_finalize(
               &fixture.binding, &fixture.plan, &fixture.result,
-              NATIVE_ARCADE_PLAYER_BODY_OK) &&
-              memcmp(&fixture.plan, &finalized_plan,
-                     sizeof(finalized_plan)) == 0 &&
-              memcmp(&fixture.result, &finalized_result,
-                     sizeof(finalized_result)) == 0,
-          "double finalize is inert");
+              NATIVE_ARCADE_PLAYER_BODY_OK),
+          "caller-forged OK/start/final body cannot arm finalize");
+    CHECK(memcmp(&fixture.plan, &prepared_plan,
+                 sizeof(prepared_plan)) == 0 &&
+              memcmp(&fixture.result, &prepared_result,
+                     sizeof(prepared_result)) == 0 &&
+              fixture.players[0].x !=
+                  fixture.body_result.state.body.x &&
+              fixture.journal.count == 0,
+          "skipped body call leaves all publication slots unchanged");
 }
 
 static void test_swallowed_ordinary_and_crush(void)
@@ -208,6 +210,7 @@ static void test_swallowed_ordinary_and_crush(void)
     Fixture ordinary;
     Fixture crush;
     NativeArcadeBarrierBody body;
+    StagedState staged;
 
     CHECK(fixture_init(&ordinary, NATIVE_ARCADE_RACE_BEGINNER, 2),
           "state7 ordinary init");
@@ -219,9 +222,10 @@ static void test_swallowed_ordinary_and_crush(void)
     CHECK(prepare(&ordinary, &body), "state7 ordinary prepare");
     CHECK(ordinary.result.events.count == 1,
           "state7 ordinary one event");
-    CHECK(finalize(&ordinary), "state7 ordinary finalize");
-    CHECK(ordinary.players[1].state == NATIVE_ARCADE_MARBLE_SWALLOWED &&
-              ordinary.actors.slinkies[2].state ==
+    CHECK(inspect_staged(&ordinary, &staged),
+          "state7 ordinary inspect");
+    CHECK(staged.players[1].state == NATIVE_ARCADE_MARBLE_SWALLOWED &&
+              staged.actors.slinkies[2].state ==
                   NATIVE_ARCADE_SLINKY_SWALLOW,
           "state7 ordinary retains 7/5");
 
@@ -246,17 +250,18 @@ static void test_swallowed_ordinary_and_crush(void)
               crush.result.events.items[4].type ==
                   NATIVE_ARCADE_ACTOR_EVENT_MARBLE_SHATTER,
           "state7 crush event chronology");
-    CHECK(finalize(&crush), "state7 crush finalize");
-    CHECK(crush.players[1].state == NATIVE_ARCADE_MARBLE_SHATTERING &&
-              crush.players[1].counter_56 == 2 &&
-              crush.players[1].velocity_x == 0 &&
-              crush.players[1].velocity_y == 0 &&
-              crush.lifecycles[1].animation ==
+    CHECK(inspect_staged(&crush, &staged),
+          "state7 crush inspect");
+    CHECK(staged.players[1].state == NATIVE_ARCADE_MARBLE_SHATTERING &&
+              staged.players[1].counter_56 == 2 &&
+              staged.players[1].velocity_x == 0 &&
+              staged.players[1].velocity_y == 0 &&
+              staged.lifecycles[1].animation ==
                   NATIVE_ARCADE_PLAYER_ANIMATION_SHATTER &&
-              crush.lifecycles[1].animation_cursor == 0 &&
-              crush.lifecycles[1].animation_tick == 0 &&
-              crush.lifecycles[1].animation_rate == 2 &&
-              crush.actors.slinkies[3].state ==
+              staged.lifecycles[1].animation_cursor == 0 &&
+              staged.lifecycles[1].animation_tick == 0 &&
+              staged.lifecycles[1].animation_rate == 2 &&
+              staged.actors.slinkies[3].state ==
                   NATIVE_ARCADE_SLINKY_SWALLOW,
           "state7 crush publishes lifecycle-backed 2/5");
 }
@@ -266,6 +271,7 @@ static void test_steelie_crush_and_return(void)
     Fixture fixture;
     NativeArcadeSteelie *steelie;
     NativeArcadeBarrierBody body;
+    StagedState staged;
 
     CHECK(fixture_init(&fixture, NATIVE_ARCADE_RACE_BEGINNER, 1),
           "steelie init");
@@ -289,16 +295,16 @@ static void test_steelie_crush_and_return(void)
               event_is(&fixture.result.events, 0,
                        NATIVE_ARCADE_ACTOR_EVENT_SOUND, 0x32),
           "steelie crush chronology starts mixed");
-    CHECK(finalize(&fixture), "steelie finalize");
-    CHECK(fixture.players[0].state == NATIVE_ARCADE_MARBLE_SHATTERING &&
-              fixture.lifecycles[0].animation ==
+    CHECK(inspect_staged(&fixture, &staged), "steelie inspect");
+    CHECK(staged.players[0].state == NATIVE_ARCADE_MARBLE_SHATTERING &&
+              staged.lifecycles[0].animation ==
                   NATIVE_ARCADE_PLAYER_ANIMATION_SHATTER &&
-              fixture.actors.steelies[1].timer == 150 &&
-              fixture.actors.steelies[1].body.counter_56 == 20 &&
-              fixture.actors.steelies[1].body.state ==
+              staged.actors.steelies[1].timer == 150 &&
+              staged.actors.steelies[1].body.counter_56 == 20 &&
+              staged.actors.steelies[1].body.state ==
                   NATIVE_ARCADE_STEELIE_RETURN &&
-              fixture.actors.steelies[1].node == 0 &&
-              fixture.actors.steelies[1].steer_speed == 0x70000,
+              staged.actors.steelies[1].node == 0 &&
+              staged.actors.steelies[1].steer_speed == 0x70000,
           "steelie timer/c56/state23/node/speed and player lifecycle");
 
     CHECK(fixture_init(&fixture, NATIVE_ARCADE_RACE_BEGINNER, 1),
@@ -312,8 +318,9 @@ static void test_steelie_crush_and_return(void)
     CHECK(bind_fixture(&fixture, NATIVE_ARCADE_CONTACT_MOVER_STEELIE, 0),
           "steelie wrap bind");
     body = barrier_of(&steelie->body);
-    CHECK(prepare(&fixture, &body) && finalize(&fixture) &&
-              fixture.actors.steelies[0].body.counter_56 == -116,
+    CHECK(prepare(&fixture, &body) &&
+              inspect_staged(&fixture, &staged) &&
+              staged.actors.steelies[0].body.counter_56 == -116,
           "steelie c56 wraps signed byte after +20");
 }
 
@@ -322,17 +329,19 @@ static void test_all_mover_slots_and_races(void)
     Fixture fixture;
     NativeArcadeBarrierBody body;
     NativeArcadeSteelie *steelie;
+    StagedState staged;
 
     CHECK(fixture_init(&fixture, NATIVE_ARCADE_RACE_PRACTICE, 2),
           "Practice P1 init");
     CHECK(bind_fixture(&fixture, NATIVE_ARCADE_CONTACT_MOVER_PLAYER, 1),
           "Practice P1 bind");
     body = barrier_of(&fixture.players[1]);
-    CHECK(prepare(&fixture, &body) && finalize(&fixture) &&
-              fixture.journal.count == 1 &&
-              fixture.journal.entries[0].producer ==
+    CHECK(prepare(&fixture, &body) &&
+              inspect_staged(&fixture, &staged) &&
+              staged.journal.count == 1 &&
+              staged.journal.entries[0].producer ==
                   NATIVE_ARCADE_RAW_PLAYER_MARBLE_CONTACT &&
-              fixture.journal.entries[0].slot == 1,
+              staged.journal.entries[0].slot == 1,
           "Practice P1 publishes its exact producer/slot");
 
     CHECK(fixture_init(&fixture, NATIVE_ARCADE_RACE_BEGINNER, 1),
@@ -345,11 +354,12 @@ static void test_all_mover_slots_and_races(void)
     CHECK(bind_fixture(&fixture, NATIVE_ARCADE_CONTACT_MOVER_STEELIE, 0),
           "Beginner B0 bind");
     body = barrier_of(&steelie->body);
-    CHECK(prepare(&fixture, &body) && finalize(&fixture) &&
-              fixture.journal.count == 1 &&
-              fixture.journal.entries[0].producer ==
+    CHECK(prepare(&fixture, &body) &&
+              inspect_staged(&fixture, &staged) &&
+              staged.journal.count == 1 &&
+              staged.journal.entries[0].producer ==
                   NATIVE_ARCADE_RAW_STEELIE_MARBLE_CONTACT &&
-              fixture.journal.entries[0].slot == 0,
+              staged.journal.entries[0].slot == 0,
           "Beginner B0 publishes its exact producer/slot");
 }
 
@@ -358,6 +368,7 @@ static void test_three_candidate_event_bound(void)
     Fixture fixture;
     NativeArcadeBarrierBody body;
     size_t slot;
+    StagedState staged;
 
     CHECK(fixture_init(&fixture, NATIVE_ARCADE_RACE_BEGINNER, 2),
           "max init");
@@ -381,11 +392,11 @@ static void test_three_candidate_event_bound(void)
     CHECK(fixture.result.events.count == NATIVE_ARCADE_CONTACT_MAX_EVENTS,
           "three candidates emit exact 15, got %zu",
           fixture.result.events.count);
-    CHECK(finalize(&fixture), "max finalize");
-    CHECK(fixture.journal.count == NATIVE_ARCADE_CONTACT_MAX_EVENTS &&
-              fixture.actors.steelies[0].body.active ==
+    CHECK(inspect_staged(&fixture, &staged), "max inspect");
+    CHECK(staged.journal.count == NATIVE_ARCADE_CONTACT_MAX_EVENTS &&
+              staged.actors.steelies[0].body.active ==
                   NATIVE_ARCADE_BODY_DYING &&
-              fixture.actors.steelies[1].body.active ==
+              staged.actors.steelies[1].body.active ==
                   NATIVE_ARCADE_BODY_DYING,
           "maximum batch publishes atomically");
 }
@@ -505,7 +516,6 @@ static void test_capacity_sequence_and_rollback(void)
 {
     Fixture capacity;
     Fixture sequence;
-    Fixture stale;
     NativeArcadeBarrierBody body;
     NativeArcadeContactPlan plan_before;
     NativeArcadeContactResult result_before;
@@ -555,28 +565,6 @@ static void test_capacity_sequence_and_rollback(void)
               sequence.journal.last_sequence == UINT64_MAX,
           "sequence exhaustion is total rollback");
 
-    CHECK(fixture_init(&stale, NATIVE_ARCADE_RACE_BEGINNER, 2),
-          "stale init");
-    CHECK(bind_fixture(&stale, NATIVE_ARCADE_CONTACT_MOVER_PLAYER, 0),
-          "stale bind");
-    body = barrier_of(&stale.players[0]);
-    CHECK(prepare(&stale, &body), "stale prepare");
-    stale.body_result.state.body = stale.result.staged_mover;
-    stale.players[1].x ^= 1;
-    plan_before = stale.plan;
-    result_before = stale.result;
-    CHECK(!native_arcade_contact_plan_finalize(
-              &stale.binding, &stale.plan, &stale.result,
-              NATIVE_ARCADE_PLAYER_BODY_OK) &&
-              memcmp(&stale.plan, &plan_before, sizeof(plan_before)) == 0 &&
-              memcmp(&stale.result, &result_before,
-                     sizeof(result_before)) == 0,
-          "stale source rejects without consuming plan");
-    stale.players[1].x ^= 1;
-    CHECK(native_arcade_contact_plan_finalize(
-              &stale.binding, &stale.plan, &stale.result,
-              NATIVE_ARCADE_PLAYER_BODY_OK),
-          "exact retry after stale source succeeds");
 }
 
 static void test_capability_and_alias_adversaries(void)
@@ -640,8 +628,10 @@ static void test_capability_and_alias_adversaries(void)
           "tampered prepared result rejected");
     fixture.result = result_before;
     CHECK(memcmp(&fixture.plan, &plan_before, sizeof(plan_before)) == 0 &&
-              finalize(&fixture),
-          "untampered retry succeeds");
+              !native_arcade_contact_plan_finalize(
+                  &fixture.binding, &fixture.plan, &fixture.result,
+                  NATIVE_ARCADE_PLAYER_BODY_OK),
+          "untampered whitebox plan still lacks body-owner completion");
 
     {
         Fixture overlap;
@@ -746,18 +736,19 @@ static void test_body_failure_and_snapshot_tamper(void)
               NATIVE_ARCADE_PLAYER_BODY_OK),
           "body-result start tamper rejected");
     fixture.body_result.state.body.body_start_x ^= 1;
-    CHECK(native_arcade_contact_plan_finalize(
+    CHECK(!native_arcade_contact_plan_finalize(
               &fixture.binding, &fixture.plan, &fixture.result,
               NATIVE_ARCADE_PLAYER_BODY_OK),
-          "body-result exact retry succeeds");
+          "matching forged body-result still cannot authorize publish");
 }
 
-static bool dynamic_fixture_init(
+static bool dynamic_fixture_init_for(
     const NativeLevel **level,
-    NativeCourseDynamicRuntime *dynamic)
+    NativeCourseDynamicRuntime *dynamic,
+    NativeArcadePreviewLevel preview)
 {
     NativeCourseDynamicInput input = {0};
-    *level = native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_BEGINNER);
+    *level = native_arcade_preview_level(preview);
     if (*level == NULL || (*level)->course == NULL ||
         (*level)->arcade_runtime == NULL ||
         (*level)->arcade_runtime->dynamic == NULL) {
@@ -769,6 +760,14 @@ static bool dynamic_fixture_init(
     return native_course_dynamic_setup(
         dynamic, (*level)->course, (*level)->arcade_runtime->dynamic,
         input);
+}
+
+static bool dynamic_fixture_init(
+    const NativeLevel **level,
+    NativeCourseDynamicRuntime *dynamic)
+{
+    return dynamic_fixture_init_for(
+        level, dynamic, NATIVE_ARCADE_PREVIEW_BEGINNER);
 }
 
 static NativeArcadePlayerBodyState body_state_at(int32_t x,
@@ -787,75 +786,391 @@ static NativeArcadePlayerBodyState body_state_at(int32_t x,
     return state;
 }
 
-static void run_callback_resample_case(bool cross_cell)
-{
-    Fixture fixture;
+typedef struct AuthenticatedFixture {
+    Fixture contact;
     const NativeLevel *level;
     NativeCourseDynamicRuntime dynamic;
     NativeArcadePlayerBodyState state;
     NativeArcadePlayerBodyBinding body_binding;
-    NativeArcadePlayerBodyBindingStatus bind_status;
+} AuthenticatedFixture;
+
+static bool authenticated_fixture_init_for(
+    AuthenticatedFixture *fixture,
+    NativeArcadePlayerBodyState state,
+    bool collide,
+    NativeArcadePreviewLevel preview,
+    unsigned race)
+{
+    NativeArcadeBody player;
+    int32_t attempted_x = state.body.x + state.body.velocity_x;
+    int32_t attempted_y = state.body.y + state.body.velocity_y;
+    int32_t attempted_z = state.body.z + state.body.velocity_z;
+    memset(fixture, 0, sizeof(*fixture));
+    if (!fixture_init(&fixture->contact, race, 2) ||
+        !(preview == NATIVE_ARCADE_PREVIEW_BEGINNER
+              ? dynamic_fixture_init(
+                    &fixture->level, &fixture->dynamic)
+              : dynamic_fixture_init_for(
+                    &fixture->level, &fixture->dynamic, preview))) {
+        return false;
+    }
+    player = marble(0, state.body.x, state.body.y);
+    player.z = state.body.z;
+    player.previous_x = player.x;
+    player.previous_y = player.y;
+    player.previous_z = player.z;
+    fixture->contact.players[0] = player;
+    fixture->contact.players[1] = player;
+    fixture->contact.players[1].index = 1;
+    fixture->contact.players[1].x =
+        collide ? attempted_x : attempted_x + (INT32_C(100) << 16);
+    fixture->contact.players[1].y = attempted_y;
+    fixture->contact.players[1].z = attempted_z;
+    fixture->contact.players[1].previous_x =
+        fixture->contact.players[1].x;
+    fixture->contact.players[1].previous_y =
+        fixture->contact.players[1].y;
+    fixture->contact.players[1].previous_z =
+        fixture->contact.players[1].z;
+    if (!bind_fixture(&fixture->contact,
+                      NATIVE_ARCADE_CONTACT_MOVER_PLAYER, 0)) {
+        return false;
+    }
+    fixture->state = state;
+    return native_arcade_player_body_binding_init(
+               fixture->level->course,
+               fixture->level->arcade_runtime,
+               &fixture->dynamic, &fixture->state,
+               &fixture->contact.context,
+               sizeof(fixture->contact.context),
+               &fixture->contact.body_result,
+               &fixture->body_binding) ==
+           NATIVE_ARCADE_PLAYER_BODY_BINDING_OK;
+}
+
+static bool authenticated_fixture_init(
+    AuthenticatedFixture *fixture,
+    NativeArcadePlayerBodyState state,
+    bool collide)
+{
+    return authenticated_fixture_init_for(
+        fixture, state, collide, NATIVE_ARCADE_PREVIEW_BEGINNER,
+        NATIVE_ARCADE_RACE_BEGINNER);
+}
+
+static void run_callback_resample_case(bool cross_cell)
+{
+    AuthenticatedFixture fixture;
     NativeArcadePlayerBodyStatus status;
     int32_t start_x = INT32_C(523) << 16;
     int32_t velocity_x = cross_cell ? INT32_C(0x10000)
                                     : INT32_C(0x01000);
-    int32_t attempted_x = start_x + velocity_x;
 
-    CHECK(fixture_init(&fixture, NATIVE_ARCADE_RACE_BEGINNER, 2),
-          "callback fixture init");
-    CHECK(dynamic_fixture_init(&level, &dynamic),
-          "callback dynamic init");
-    fixture.players[0].x = start_x;
-    fixture.players[0].y = INT32_C(496) << 16;
-    fixture.players[0].z = INT32_C(16220) << 16;
-    fixture.players[0].previous_x = start_x;
-    fixture.players[0].previous_y = fixture.players[0].y;
-    fixture.players[0].previous_z = fixture.players[0].z;
-    fixture.players[1].x = attempted_x;
-    fixture.players[1].y = fixture.players[0].y;
-    fixture.players[1].z = fixture.players[0].z;
-    fixture.players[1].previous_x = fixture.players[1].x;
-    fixture.players[1].previous_y = fixture.players[1].y;
-    fixture.players[1].previous_z = fixture.players[1].z;
-    CHECK(bind_fixture(&fixture, NATIVE_ARCADE_CONTACT_MOVER_PLAYER, 0),
-          "callback contact bind");
-    state = body_state_at(start_x, velocity_x);
-    bind_status = native_arcade_player_body_binding_init(
-        level->course, level->arcade_runtime, &dynamic, &state,
-        &fixture.context, sizeof(fixture.context), &fixture.body_result,
-        &body_binding);
-    CHECK(bind_status == NATIVE_ARCADE_PLAYER_BODY_BINDING_OK,
-          "callback body bind status %d", (int)bind_status);
-    if (bind_status != NATIVE_ARCADE_PLAYER_BODY_BINDING_OK) return;
-    status = native_arcade_player_body_transaction(
-        &body_binding, &state, native_arcade_contact_plan_callback,
-        &fixture.context, sizeof(fixture.context), &fixture.body_result);
+    CHECK(authenticated_fixture_init(
+              &fixture, body_state_at(start_x, velocity_x), true),
+          "callback authenticated fixture init");
+    status = native_arcade_contact_plan_body_transaction(
+        &fixture.contact.binding, &fixture.body_binding, &fixture.state);
     CHECK(status == NATIVE_ARCADE_PLAYER_BODY_OK,
           "callback %s-cell transaction status %d",
           cross_cell ? "cross" : "same", (int)status);
     if (status != NATIVE_ARCADE_PLAYER_BODY_OK) return;
-    CHECK(fixture.result.phase ==
+    CHECK(fixture.contact.result.phase ==
               NATIVE_ARCADE_CONTACT_RESULT_PREPARED &&
-              fixture.result.resample_required == (cross_cell ? 1u : 0u) &&
-              fixture.result.post_contact_resamples ==
+              fixture.contact.result.resample_required ==
+                  (cross_cell ? 1u : 0u) &&
+              fixture.contact.result.post_contact_resamples ==
                   (cross_cell ? 1u : 0u),
           "callback %s-cell resample %u/%u",
           cross_cell ? "cross" : "same",
-          fixture.result.resample_required,
-          fixture.result.post_contact_resamples);
-    CHECK(fixture.players[0].x == start_x && fixture.journal.count == 0,
+          fixture.contact.result.resample_required,
+          fixture.contact.result.post_contact_resamples);
+    CHECK(fixture.contact.players[0].x == start_x &&
+              fixture.contact.journal.count == 0,
           "callback remains unpublished before finalize");
     CHECK(native_arcade_contact_plan_finalize(
-              &fixture.binding, &fixture.plan, &fixture.result, status),
+              &fixture.contact.binding, &fixture.contact.plan,
+              &fixture.contact.result, status),
           "callback finalize");
-    CHECK(fixture.players[0].x == start_x && fixture.journal.count == 1,
+    CHECK(fixture.contact.players[0].x == start_x &&
+              fixture.contact.journal.count == 1,
           "callback contact restore and journal publish");
+    {
+        NativeArcadeContactPlan finalized_plan = fixture.contact.plan;
+        NativeArcadeContactResult finalized_result = fixture.contact.result;
+        CHECK(!native_arcade_contact_plan_finalize(
+                  &fixture.contact.binding, &fixture.contact.plan,
+                  &fixture.contact.result, status) &&
+                  memcmp(&fixture.contact.plan, &finalized_plan,
+                         sizeof(finalized_plan)) == 0 &&
+                  memcmp(&fixture.contact.result, &finalized_result,
+                         sizeof(finalized_result)) == 0,
+              "authenticated double finalize is inert");
+    }
+}
+
+static bool finish_after_direct_contact(
+    void *context,
+    const NativeArcadePlayerBodySampler *sampler,
+    NativeArcadePlayerBodyExternalScratch *scratch)
+{
+    if (!native_arcade_contact_plan_callback(context, sampler, scratch)) {
+        return false;
+    }
+    scratch->halt = NATIVE_ARCADE_PLAYER_EXTERNAL_FINISHED;
+    return true;
+}
+
+static void test_body_owner_suffix_failures(void)
+{
+    static const struct {
+        NativeArcadeContactBodyFaultWhitebox fault;
+        NativeArcadePlayerBodyStatus status;
+        const char *name;
+    } cases[] = {
+        {NATIVE_ARCADE_CONTACT_BODY_FAULT_FINISHED,
+         NATIVE_ARCADE_PLAYER_BODY_EXTERNAL_HOLD, "FINISHED"},
+        {NATIVE_ARCADE_CONTACT_BODY_FAULT_INVALID_GRID,
+         NATIVE_ARCADE_PLAYER_BODY_CALLBACK_INVALID, "invalid grid"},
+        {NATIVE_ARCADE_CONTACT_BODY_FAULT_STALE_SNAPSHOT,
+         NATIVE_ARCADE_PLAYER_BODY_STALE_SNAPSHOT, "stale snapshot"},
+    };
+    size_t index;
+    for (index = 0; index < sizeof(cases) / sizeof(cases[0]); ++index) {
+        AuthenticatedFixture fixture;
+        NativeArcadeContactPlan plan_before;
+        NativeArcadeContactResult result_before;
+        NativeArcadePlayerBodyResult body_result_before;
+        NativeArcadeActors actors_before;
+        NativeArcadeBody players_before[NATIVE_ARCADE_PLAYER_SLOTS];
+        NativeArcadePlayerLifecycle
+            lifecycles_before[NATIVE_ARCADE_PLAYER_SLOTS];
+        NativeArcadeEventJournal journal_before;
+        NativeCourseDynamicRuntime dynamic_before;
+        NativeArcadePlayerBodyStatus status;
+
+        CHECK(authenticated_fixture_init(
+                  &fixture,
+                  body_state_at(INT32_C(523) << 16, INT32_C(0x1000)),
+                  true),
+              "%s fixture init", cases[index].name);
+        plan_before = fixture.contact.plan;
+        result_before = fixture.contact.result;
+        body_result_before = fixture.contact.body_result;
+        actors_before = fixture.contact.actors;
+        memcpy(players_before, fixture.contact.players,
+               sizeof(players_before));
+        memcpy(lifecycles_before, fixture.contact.lifecycles,
+               sizeof(lifecycles_before));
+        journal_before = fixture.contact.journal;
+        dynamic_before = fixture.dynamic;
+        status = native_arcade_contact_plan_body_transaction_whitebox(
+            &fixture.contact.binding, &fixture.body_binding,
+            &fixture.state, cases[index].fault, &fixture.dynamic);
+        CHECK(status == cases[index].status,
+              "%s post-contact status %d", cases[index].name,
+              (int)status);
+        CHECK(memcmp(&fixture.contact.plan, &plan_before,
+                     sizeof(plan_before)) == 0 &&
+                  memcmp(&fixture.contact.result, &result_before,
+                         sizeof(result_before)) == 0 &&
+                  memcmp(&fixture.contact.body_result,
+                         &body_result_before,
+                         sizeof(body_result_before)) == 0 &&
+                  memcmp(&fixture.contact.actors, &actors_before,
+                         sizeof(actors_before)) == 0 &&
+                  memcmp(fixture.contact.players, players_before,
+                         sizeof(players_before)) == 0 &&
+                  memcmp(fixture.contact.lifecycles, lifecycles_before,
+                         sizeof(lifecycles_before)) == 0 &&
+                  memcmp(&fixture.contact.journal, &journal_before,
+                         sizeof(journal_before)) == 0 &&
+                  memcmp(&fixture.dynamic, &dynamic_before,
+                         sizeof(dynamic_before)) == 0,
+              "%s leaves every public/source byte unchanged",
+              cases[index].name);
+        status = native_arcade_contact_plan_body_transaction(
+            &fixture.contact.binding, &fixture.body_binding,
+            &fixture.state);
+        CHECK(status == NATIVE_ARCADE_PLAYER_BODY_OK,
+              "%s exact retry succeeds", cases[index].name);
+    }
+}
+
+static void test_direct_callback_cannot_leak(void)
+{
+    AuthenticatedFixture fixture;
+    NativeArcadeContactPlan plan_before;
+    NativeArcadeContactResult result_before;
+    NativeArcadePlayerBodyResult body_result_before;
+    NativeArcadePlayerBodyStatus status;
+
+    CHECK(authenticated_fixture_init(
+              &fixture,
+              body_state_at(INT32_C(523) << 16, INT32_C(0x1000)), true),
+          "direct callback fixture init");
+    plan_before = fixture.contact.plan;
+    result_before = fixture.contact.result;
+    body_result_before = fixture.contact.body_result;
+    status = native_arcade_player_body_transaction(
+        &fixture.body_binding, &fixture.state, finish_after_direct_contact,
+        &fixture.contact.context, sizeof(fixture.contact.context),
+        &fixture.contact.body_result);
+    CHECK(status == NATIVE_ARCADE_PLAYER_BODY_CALLBACK_VETO &&
+              memcmp(&fixture.contact.plan, &plan_before,
+                     sizeof(plan_before)) == 0 &&
+              memcmp(&fixture.contact.result, &result_before,
+                     sizeof(result_before)) == 0 &&
+              memcmp(&fixture.contact.body_result, &body_result_before,
+                     sizeof(body_result_before)) == 0,
+          "callback cannot publish outside body-owner composition");
+    CHECK(native_arcade_contact_plan_body_transaction(
+              &fixture.contact.binding, &fixture.body_binding,
+              &fixture.state) == NATIVE_ARCADE_PLAYER_BODY_OK,
+          "body-owner retry after direct callback veto succeeds");
+}
+
+static void test_region_suffix_failure(void)
+{
+    AuthenticatedFixture fixture;
+    NativeArcadePlayerBodyState state = body_state_at(
+        INT32_C(588) << 16, 0);
+    NativeArcadeContactPlan plan_before;
+    NativeArcadeContactResult result_before;
+    NativeArcadePlayerBodyResult body_result_before;
+    NativeArcadePlayerBodyStatus status;
+
+    state.body.y = INT32_C(511) << 16;
+    state.body.z = INT32_C(17000) << 16;
+    state.body.velocity_y = INT32_C(1) << 16;
+    state.grounded_z = state.body.z;
+    CHECK(authenticated_fixture_init_for(
+              &fixture, state, false, NATIVE_ARCADE_PREVIEW_PRACTICE,
+              NATIVE_ARCADE_RACE_PRACTICE),
+          "region finish fixture init");
+    plan_before = fixture.contact.plan;
+    result_before = fixture.contact.result;
+    body_result_before = fixture.contact.body_result;
+    status = native_arcade_contact_plan_body_transaction(
+        &fixture.contact.binding, &fixture.body_binding, &fixture.state);
+    CHECK(status == NATIVE_ARCADE_PLAYER_BODY_FINISH_HOLD &&
+              memcmp(&fixture.contact.plan, &plan_before,
+                     sizeof(plan_before)) == 0 &&
+              memcmp(&fixture.contact.result, &result_before,
+                     sizeof(result_before)) == 0 &&
+              memcmp(&fixture.contact.body_result, &body_result_before,
+                     sizeof(body_result_before)) == 0,
+          "post-callback region finish status %d leaves no prepared state",
+          (int)status);
+    status = native_arcade_contact_plan_body_transaction(
+        &fixture.contact.binding, &fixture.body_binding, &fixture.state);
+    CHECK(status == NATIVE_ARCADE_PLAYER_BODY_FINISH_HOLD,
+          "identical region-finish retry status %d remains deterministic",
+          (int)status);
+}
+
+static void test_authenticated_finalize_adversaries(void)
+{
+    AuthenticatedFixture fixture;
+    NativeArcadeContactPlan copied_plan;
+    NativeArcadeContactResult copied_result;
+    NativeArcadeContactPlan plan_before;
+    NativeArcadeContactResult result_before;
+    NativeArcadePlayerBodyResult body_result_before;
+    NativeArcadePlayerBodyBinding body_binding_before;
+    NativeArcadePlayerBodyState input_before;
+    NativeArcadeBody source_player_before;
+
+    CHECK(authenticated_fixture_init(
+              &fixture,
+              body_state_at(INT32_C(523) << 16, INT32_C(0x1000)), true),
+          "authenticated adversary fixture init");
+    CHECK(native_arcade_contact_plan_body_transaction(
+              &fixture.contact.binding, &fixture.body_binding,
+              &fixture.state) == NATIVE_ARCADE_PLAYER_BODY_OK,
+          "authenticated adversary body suffix");
+    plan_before = fixture.contact.plan;
+    result_before = fixture.contact.result;
+    body_result_before = fixture.contact.body_result;
+    body_binding_before = fixture.body_binding;
+    input_before = fixture.state;
+    source_player_before = fixture.contact.players[1];
+
+    copied_plan = fixture.contact.plan;
+    copied_result = fixture.contact.result;
+    CHECK(!native_arcade_contact_plan_finalize(
+              &fixture.contact.binding, &copied_plan, &copied_result,
+              NATIVE_ARCADE_PLAYER_BODY_OK),
+          "copied/rebound plan and result rejected");
+    CHECK(!native_arcade_contact_plan_finalize(
+              &fixture.contact.binding, &fixture.contact.plan,
+              &copied_result, NATIVE_ARCADE_PLAYER_BODY_OK),
+          "copied/rebound result slot rejected");
+    CHECK(!native_arcade_contact_plan_finalize(
+              &fixture.contact.binding, &copied_plan,
+              &fixture.contact.result, NATIVE_ARCADE_PLAYER_BODY_OK),
+          "wrong plan slot rejected");
+
+    fixture.contact.body_result.state.body.x ^= INT32_C(0x10000);
+    fixture.contact.body_result.state.body.velocity_x ^=
+        INT32_C(0x76543210);
+    CHECK(!native_arcade_contact_plan_finalize(
+              &fixture.contact.binding, &fixture.contact.plan,
+              &fixture.contact.result, NATIVE_ARCADE_PLAYER_BODY_OK),
+          "forged final body rejected despite matching start");
+    fixture.contact.body_result = body_result_before;
+    fixture.contact.body_result.state.body.body_start_x ^= 1;
+    CHECK(!native_arcade_contact_plan_finalize(
+              &fixture.contact.binding, &fixture.contact.plan,
+              &fixture.contact.result, NATIVE_ARCADE_PLAYER_BODY_OK),
+          "forged body start rejected");
+    fixture.contact.body_result = body_result_before;
+
+    fixture.body_binding.opaque[64] ^= UINT8_C(1);
+    CHECK(!native_arcade_contact_plan_finalize(
+              &fixture.contact.binding, &fixture.contact.plan,
+              &fixture.contact.result, NATIVE_ARCADE_PLAYER_BODY_OK),
+          "tampered completion body binding rejected");
+    fixture.body_binding = body_binding_before;
+    fixture.state.body.x ^= 1;
+    CHECK(!native_arcade_contact_plan_finalize(
+              &fixture.contact.binding, &fixture.contact.plan,
+              &fixture.contact.result, NATIVE_ARCADE_PLAYER_BODY_OK),
+          "stale body input snapshot rejected");
+    fixture.state = input_before;
+    fixture.contact.players[1].x ^= 1;
+    CHECK(!native_arcade_contact_plan_finalize(
+              &fixture.contact.binding, &fixture.contact.plan,
+              &fixture.contact.result, NATIVE_ARCADE_PLAYER_BODY_OK),
+          "stale contact source snapshot rejected");
+    fixture.contact.players[1] = source_player_before;
+    fixture.contact.result.hit ^= 1;
+    CHECK(!native_arcade_contact_plan_finalize(
+              &fixture.contact.binding, &fixture.contact.plan,
+              &fixture.contact.result, NATIVE_ARCADE_PLAYER_BODY_OK),
+          "tampered prepared result rejected after completion");
+    fixture.contact.result = result_before;
+    CHECK(!native_arcade_contact_plan_finalize(
+              &fixture.contact.binding, &fixture.contact.plan,
+              &fixture.contact.result,
+              NATIVE_ARCADE_PLAYER_BODY_STALE_SNAPSHOT),
+          "forged non-success status cannot publish");
+    CHECK(memcmp(&fixture.contact.plan, &plan_before,
+                 sizeof(plan_before)) == 0 &&
+              native_arcade_contact_plan_finalize(
+                  &fixture.contact.binding, &fixture.contact.plan,
+                  &fixture.contact.result, NATIVE_ARCADE_PLAYER_BODY_OK),
+          "exact authenticated retry publishes once");
 }
 
 static void test_real_callback_resample_counts(void)
 {
     run_callback_resample_case(false);
     run_callback_resample_case(true);
+    test_body_owner_suffix_failures();
+    test_direct_callback_cannot_leak();
+    test_region_suffix_failure();
+    test_authenticated_finalize_adversaries();
 }
 
 int main(void)

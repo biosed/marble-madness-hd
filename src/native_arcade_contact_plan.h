@@ -98,10 +98,12 @@ NativeArcadeContactBindingStatus native_arcade_contact_binding_init(
     NativeArcadeContactBinding *binding);
 
 /*
- * Exact NativeArcadePlayerBodyExternalStage adapter.  It first runs the sealed
- * post-terrain physical continuation, then stages shared contact on copies.
- * A cell-changing contact restore causes exactly one external resample.  Any
- * failure leaves scratch, plan, result and all certified source slots intact.
+ * Exact NativeArcadePlayerBodyExternalStage adapter, lent only by the body-owner
+ * composition function below.  A direct invocation has no active private
+ * attempt and fails closed.  It first runs the sealed post-terrain physical
+ * continuation, then stages shared contact on copies.  A cell-changing contact
+ * restore causes exactly one external resample.  Any failure leaves scratch,
+ * plan, result and all certified source slots intact.
  */
 bool native_arcade_contact_plan_callback(
     void *context,
@@ -109,10 +111,23 @@ bool native_arcade_contact_plan_callback(
     NativeArcadePlayerBodyExternalScratch *scratch);
 
 /*
- * Complete the two-phase publication.  body_status must be the status returned
- * by the body transaction which wrote the certified body_result slot.  Only OK
- * may publish.  Every stale, malformed or failed path leaves all slots and the
- * pending plan byte-identical so the exact call can be retried.
+ * The authenticated composition boundary.  This function, rather than a
+ * caller-reported status, invokes the exact body transaction and exact contact
+ * callback itself.  Only its successful suffix can arm finalize.  A failed
+ * body transaction restores plan, result and body_result byte-for-byte.
+ */
+NativeArcadePlayerBodyStatus native_arcade_contact_plan_body_transaction(
+    const NativeArcadeContactBinding *contact_binding,
+    const NativeArcadePlayerBodyBinding *body_binding,
+    const NativeArcadePlayerBodyState *body_input);
+
+/*
+ * Complete the two-phase publication.  body_status is retained as an explicit
+ * fail-closed assertion, but never grants authority: finalize also requires
+ * the private completion receipt created only by
+ * native_arcade_contact_plan_body_transaction.  Every stale, malformed or
+ * failed path leaves all slots and the pending plan byte-identical so the exact
+ * call can be retried.
  */
 bool native_arcade_contact_plan_finalize(
     const NativeArcadeContactBinding *binding,

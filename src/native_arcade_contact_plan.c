@@ -69,6 +69,13 @@ typedef struct NativeArcadeContactPlanPrivate {
         work_lifecycles[NATIVE_ARCADE_PLAYER_SLOTS];
     NativeArcadeEventJournal work_journal;
     NativeArcadeContactResult prepared_result;
+    const NativeArcadePlayerBodyBinding *completed_body_binding;
+    const NativeArcadePlayerBodyBinding *sealed_completed_body_binding;
+    NativeArcadePlayerBodyBinding completed_body_binding_snapshot;
+    const NativeArcadePlayerBodyState *completed_body_input;
+    const NativeArcadePlayerBodyState *sealed_completed_body_input;
+    NativeArcadePlayerBodyState completed_body_input_snapshot;
+    NativeArcadePlayerBodyResult completed_body_result;
     size_t player_count;
     size_t sealed_player_count;
     uint32_t magic;
@@ -78,9 +85,24 @@ typedef struct NativeArcadeContactPlanPrivate {
     uint8_t sealed_mover_slot;
     uint8_t phase;
     uint8_t sealed_phase;
+    uint8_t completion_authenticated;
+    uint8_t sealed_completion_authenticated;
     uint64_t semantic_seal;
     uint64_t sealed_semantic_seal;
 } NativeArcadeContactPlanPrivate;
+
+typedef struct NativeArcadeContactAttempt {
+    const NativeArcadeContactBinding *binding;
+    NativeArcadeContactPlanPrivate *plan;
+    NativeArcadeContactResult *result;
+    bool callback_invoked;
+    uint8_t fault;
+    NativeCourseDynamicRuntime *stale_dynamic;
+    uint16_t stale_word;
+    bool stale_mutated;
+} NativeArcadeContactAttempt;
+
+static _Thread_local NativeArcadeContactAttempt *active_contact_attempt;
 
 _Static_assert(sizeof(NativeArcadeContactBindingPrivate) <=
                    NATIVE_ARCADE_CONTACT_BINDING_BYTES,
@@ -336,15 +358,10 @@ static void plan_seal(NativeArcadeContactPlanPrivate *private_value)
     private_value->sealed_semantic_seal = private_value->semantic_seal;
 }
 
-static bool plan_load(const NativeArcadeContactPlan *plan,
-                      NativeArcadeContactPlanPrivate *private_value)
+static bool plan_private_valid(
+    const NativeArcadeContactPlanPrivate *private_value,
+    const NativeArcadeContactPlan *plan)
 {
-    if (plan == NULL || private_value == NULL ||
-        !tail_zero(plan->opaque,
-                   sizeof(*private_value), sizeof(plan->opaque))) {
-        return false;
-    }
-    memcpy(private_value, plan->opaque, sizeof(*private_value));
     return private_value->magic == CONTACT_PLAN_MAGIC &&
            private_value->self == plan &&
            private_value->sealed_self == plan &&
@@ -360,6 +377,13 @@ static bool plan_load(const NativeArcadeContactPlan *plan,
            private_value->mover_slot ==
                private_value->sealed_mover_slot &&
            private_value->phase == private_value->sealed_phase &&
+           private_value->completion_authenticated ==
+               private_value->sealed_completion_authenticated &&
+           private_value->completion_authenticated <= 1 &&
+           private_value->completed_body_binding ==
+               private_value->sealed_completed_body_binding &&
+           private_value->completed_body_input ==
+               private_value->sealed_completed_body_input &&
            private_value->semantic_seal ==
                private_value->sealed_semantic_seal &&
            private_value->semantic_seal ==
@@ -368,6 +392,18 @@ static bool plan_load(const NativeArcadeContactPlan *plan,
                 NATIVE_ARCADE_CONTACT_RESULT_PREPARED ||
             private_value->phase ==
                 NATIVE_ARCADE_CONTACT_RESULT_FINALIZED);
+}
+
+static bool plan_load(const NativeArcadeContactPlan *plan,
+                      NativeArcadeContactPlanPrivate *private_value)
+{
+    if (plan == NULL || private_value == NULL ||
+        !tail_zero(plan->opaque,
+                   sizeof(*private_value), sizeof(plan->opaque))) {
+        return false;
+    }
+    memcpy(private_value, plan->opaque, sizeof(*private_value));
+    return plan_private_valid(private_value, plan);
 }
 
 static bool bool_representation_valid(const bool *value)
@@ -729,6 +765,32 @@ bool native_arcade_contact_plan_prepare_whitebox(
     return true;
 }
 
+bool native_arcade_contact_plan_inspect_whitebox(
+    const NativeArcadeContactBinding *binding_value,
+    const NativeArcadeContactPlan *plan_value,
+    NativeArcadeActors *actors,
+    NativeArcadeBody players[NATIVE_ARCADE_PLAYER_SLOTS],
+    NativeArcadePlayerLifecycle
+        lifecycles[NATIVE_ARCADE_PLAYER_SLOTS],
+    NativeArcadeEventJournal *journal)
+{
+    NativeArcadeContactBindingPrivate binding;
+    NativeArcadeContactPlanPrivate plan;
+    if (!binding_load(binding_value, &binding) ||
+        plan_value != binding.plan || actors == NULL || players == NULL ||
+        lifecycles == NULL || journal == NULL ||
+        !plan_load(plan_value, &plan) ||
+        plan.binding != binding_value) {
+        return false;
+    }
+    *actors = plan.work_actors;
+    memcpy(players, plan.work_players, sizeof(plan.work_players));
+    memcpy(lifecycles, plan.work_lifecycles,
+           sizeof(plan.work_lifecycles));
+    *journal = plan.work_journal;
+    return true;
+}
+
 bool native_arcade_contact_plan_callback(
     void *context_value,
     const NativeArcadePlayerBodySampler *sampler,
@@ -736,15 +798,20 @@ bool native_arcade_contact_plan_callback(
 {
     NativeArcadeContactContextPrivate context;
     NativeArcadeContactBindingPrivate binding;
+    NativeArcadeContactAttempt *attempt;
     NativeArcadeContactPlanPrivate next_plan;
     NativeArcadeContactResult next_result;
     NativeArcadePlayerBodyExternalScratch next_scratch;
+    attempt = active_contact_attempt;
     if (!context_load(context_value, &context) ||
         !binding_load(context.binding, &binding) ||
         context.plan != binding.plan || context.result != binding.result ||
         context_value != binding.context || sampler == NULL ||
         scratch == NULL || scratch->stage_complete ||
-        scratch->halt != NATIVE_ARCADE_PLAYER_EXTERNAL_CONTINUE) {
+        scratch->halt != NATIVE_ARCADE_PLAYER_EXTERNAL_CONTINUE ||
+        attempt == NULL || attempt->binding != context.binding ||
+        attempt->plan == NULL || attempt->result == NULL ||
+        attempt->callback_invoked) {
         return false;
     }
     next_scratch = *scratch;
@@ -768,10 +835,213 @@ bool native_arcade_contact_plan_callback(
     next_scratch.stage_complete = true;
     next_plan.prepared_result = next_result;
     plan_seal(&next_plan);
-    plan_store(binding.plan, &next_plan);
-    *binding.result = next_result;
+    *attempt->plan = next_plan;
+    *attempt->result = next_result;
+    attempt->callback_invoked = true;
+    if (attempt->fault == NATIVE_ARCADE_CONTACT_BODY_FAULT_FINISHED) {
+        next_scratch.halt = NATIVE_ARCADE_PLAYER_EXTERNAL_FINISHED;
+    } else if (attempt->fault ==
+                   NATIVE_ARCADE_CONTACT_BODY_FAULT_INVALID_GRID) {
+        next_scratch.grid.x_word ^= INT16_C(1);
+    } else if (attempt->fault ==
+                   NATIVE_ARCADE_CONTACT_BODY_FAULT_STALE_SNAPSHOT) {
+        if (attempt->stale_dynamic == NULL) return false;
+        attempt->stale_word = attempt->stale_dynamic->words[0];
+        attempt->stale_dynamic->words[0] ^= UINT16_C(1);
+        attempt->stale_mutated = true;
+    }
     *scratch = next_scratch;
     return true;
+}
+
+static bool body_result_flags_valid(
+    const NativeArcadePlayerBodyResult *result);
+static bool source_snapshots_fresh(
+    const NativeArcadeContactBindingPrivate *binding,
+    const NativeArcadeContactPlanPrivate *plan);
+
+static bool completion_slots_disjoint(
+    const NativeArcadeContactBindingPrivate *binding,
+    const NativeArcadePlayerBodyBinding *body_binding,
+    const NativeArcadePlayerBodyState *body_input)
+{
+    const void *contact_slots[] = {
+        binding->actors,
+        binding->players,
+        binding->lifecycles,
+        binding->journal,
+        binding->body_result,
+        binding->plan,
+        binding->result,
+        binding->context,
+        binding->self,
+    };
+    const size_t contact_sizes[] = {
+        sizeof(*binding->actors),
+        binding->player_count * sizeof(*binding->players),
+        binding->player_count * sizeof(*binding->lifecycles),
+        sizeof(*binding->journal),
+        sizeof(*binding->body_result),
+        sizeof(*binding->plan),
+        sizeof(*binding->result),
+        sizeof(*binding->context),
+        sizeof(*binding->self),
+    };
+    size_t index;
+    if (!range_valid(body_binding, sizeof(*body_binding)) ||
+        !range_valid(body_input, sizeof(*body_input)) ||
+        ranges_overlap(body_binding, sizeof(*body_binding),
+                       body_input, sizeof(*body_input))) {
+        return false;
+    }
+    for (index = 0;
+         index < sizeof(contact_slots) / sizeof(contact_slots[0]);
+         ++index) {
+        if (ranges_overlap(body_binding, sizeof(*body_binding),
+                           contact_slots[index], contact_sizes[index]) ||
+            ranges_overlap(body_input, sizeof(*body_input),
+                           contact_slots[index], contact_sizes[index])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void restore_body_attempt(
+    const NativeArcadeContactBindingPrivate *binding,
+    const NativeArcadeContactPlan *plan_before,
+    const NativeArcadeContactResult *result_before,
+    const NativeArcadePlayerBodyResult *body_result_before)
+{
+    *binding->plan = *plan_before;
+    *binding->result = *result_before;
+    *binding->body_result = *body_result_before;
+}
+
+static NativeArcadePlayerBodyStatus contact_body_transaction_run(
+    const NativeArcadeContactBinding *contact_binding,
+    const NativeArcadePlayerBodyBinding *body_binding,
+    const NativeArcadePlayerBodyState *body_input,
+    NativeArcadeContactBodyFaultWhitebox fault,
+    NativeCourseDynamicRuntime *stale_dynamic)
+{
+    NativeArcadeContactBindingPrivate binding;
+    NativeArcadeContactBindingPrivate fresh_binding;
+    NativeArcadeContactPlan plan_before;
+    NativeArcadeContactResult result_before;
+    NativeArcadePlayerBodyResult body_result_before;
+    NativeArcadeContactPlanPrivate staged_plan;
+    NativeArcadeContactResult staged_result;
+    NativeArcadeContactAttempt attempt;
+    NativeArcadeContactAttempt *previous_attempt;
+    NativeArcadeContactPlanPrivate completed_plan;
+    NativeArcadePlayerBodyStatus status;
+
+    if (contact_binding == NULL || body_binding == NULL ||
+        body_input == NULL ||
+        fault > NATIVE_ARCADE_CONTACT_BODY_FAULT_STALE_SNAPSHOT ||
+        (fault == NATIVE_ARCADE_CONTACT_BODY_FAULT_STALE_SNAPSHOT &&
+         stale_dynamic == NULL)) {
+        return NATIVE_ARCADE_PLAYER_BODY_INVALID_ARGUMENT;
+    }
+    if (!binding_load(contact_binding, &binding)) {
+        return NATIVE_ARCADE_PLAYER_BODY_INVALID_BINDING;
+    }
+    if (!completion_slots_disjoint(&binding, body_binding, body_input)) {
+        return NATIVE_ARCADE_PLAYER_BODY_STORAGE_OVERLAP;
+    }
+    if (!bytes_zero(binding.plan, sizeof(*binding.plan)) ||
+        !bytes_zero(binding.result, sizeof(*binding.result))) {
+        return NATIVE_ARCADE_PLAYER_BODY_INVALID_STATE;
+    }
+
+    plan_before = *binding.plan;
+    result_before = *binding.result;
+    body_result_before = *binding.body_result;
+    memset(&staged_plan, 0, sizeof(staged_plan));
+    memset(&staged_result, 0, sizeof(staged_result));
+    attempt.binding = contact_binding;
+    attempt.plan = &staged_plan;
+    attempt.result = &staged_result;
+    attempt.callback_invoked = false;
+    attempt.fault = (uint8_t)fault;
+    attempt.stale_dynamic = stale_dynamic;
+    attempt.stale_word = 0;
+    attempt.stale_mutated = false;
+    previous_attempt = active_contact_attempt;
+    active_contact_attempt = &attempt;
+    status = native_arcade_player_body_transaction(
+        body_binding, body_input, native_arcade_contact_plan_callback,
+        binding.context, sizeof(*binding.context), binding.body_result);
+    active_contact_attempt = previous_attempt;
+    if (attempt.stale_mutated) {
+        attempt.stale_dynamic->words[0] = attempt.stale_word;
+    }
+    if (status != NATIVE_ARCADE_PLAYER_BODY_OK) {
+        restore_body_attempt(&binding, &plan_before, &result_before,
+                             &body_result_before);
+        return status;
+    }
+    completed_plan = staged_plan;
+    if (!binding_load(contact_binding, &fresh_binding) ||
+        memcmp(&fresh_binding, &binding, sizeof(binding)) != 0 ||
+        !attempt.callback_invoked ||
+        !bytes_zero(binding.plan, sizeof(*binding.plan)) ||
+        !bytes_zero(binding.result, sizeof(*binding.result)) ||
+        !plan_private_valid(&completed_plan, binding.plan) ||
+        completed_plan.binding != contact_binding ||
+        completed_plan.phase != NATIVE_ARCADE_CONTACT_RESULT_PREPARED ||
+        completed_plan.completion_authenticated != 0 ||
+        memcmp(&staged_result, &completed_plan.prepared_result,
+               sizeof(staged_result)) != 0 ||
+        !source_snapshots_fresh(&binding, &completed_plan) ||
+        !body_result_flags_valid(binding.body_result) ||
+        binding.body_result->state.body.body_start_x !=
+            completed_plan.prepared_result.staged_mover.body_start_x ||
+        binding.body_result->state.body.body_start_y !=
+            completed_plan.prepared_result.staged_mover.body_start_y ||
+        binding.body_result->state.body.body_start_z !=
+            completed_plan.prepared_result.staged_mover.body_start_z) {
+        restore_body_attempt(&binding, &plan_before, &result_before,
+                             &body_result_before);
+        return NATIVE_ARCADE_PLAYER_BODY_CALLBACK_INVALID;
+    }
+
+    completed_plan.completed_body_binding = body_binding;
+    completed_plan.sealed_completed_body_binding = body_binding;
+    completed_plan.completed_body_binding_snapshot = *body_binding;
+    completed_plan.completed_body_input = body_input;
+    completed_plan.sealed_completed_body_input = body_input;
+    completed_plan.completed_body_input_snapshot = *body_input;
+    completed_plan.completed_body_result = *binding.body_result;
+    completed_plan.completion_authenticated = 1;
+    completed_plan.sealed_completion_authenticated = 1;
+    plan_seal(&completed_plan);
+    plan_store(binding.plan, &completed_plan);
+    *binding.result = staged_result;
+    return NATIVE_ARCADE_PLAYER_BODY_OK;
+}
+
+NativeArcadePlayerBodyStatus native_arcade_contact_plan_body_transaction(
+    const NativeArcadeContactBinding *contact_binding,
+    const NativeArcadePlayerBodyBinding *body_binding,
+    const NativeArcadePlayerBodyState *body_input)
+{
+    return contact_body_transaction_run(
+        contact_binding, body_binding, body_input,
+        NATIVE_ARCADE_CONTACT_BODY_FAULT_NONE, NULL);
+}
+
+NativeArcadePlayerBodyStatus
+native_arcade_contact_plan_body_transaction_whitebox(
+    const NativeArcadeContactBinding *contact_binding,
+    const NativeArcadePlayerBodyBinding *body_binding,
+    const NativeArcadePlayerBodyState *body_input,
+    NativeArcadeContactBodyFaultWhitebox fault,
+    NativeCourseDynamicRuntime *stale_dynamic)
+{
+    return contact_body_transaction_run(
+        contact_binding, body_binding, body_input, fault, stale_dynamic);
 }
 
 static bool body_result_flags_valid(
@@ -796,6 +1066,28 @@ static bool source_snapshots_fresh(
                   sizeof(*binding->journal)) == 0;
 }
 
+static bool completion_snapshot_fresh(
+    const NativeArcadeContactBindingPrivate *binding,
+    const NativeArcadeContactPlanPrivate *plan)
+{
+    return plan->completion_authenticated == 1 &&
+           plan->completed_body_binding != NULL &&
+           plan->completed_body_input != NULL &&
+           completion_slots_disjoint(
+               binding, plan->completed_body_binding,
+               plan->completed_body_input) &&
+           memcmp(plan->completed_body_binding,
+                  &plan->completed_body_binding_snapshot,
+                  sizeof(plan->completed_body_binding_snapshot)) == 0 &&
+           memcmp(plan->completed_body_input,
+                  &plan->completed_body_input_snapshot,
+                  sizeof(plan->completed_body_input_snapshot)) == 0 &&
+           memcmp(binding->body_result,
+                  &plan->completed_body_result,
+                  sizeof(plan->completed_body_result)) == 0 &&
+           body_result_flags_valid(&plan->completed_body_result);
+}
+
 bool native_arcade_contact_plan_finalize(
     const NativeArcadeContactBinding *binding_value,
     NativeArcadeContactPlan *plan_value,
@@ -817,10 +1109,10 @@ bool native_arcade_contact_plan_finalize(
                sizeof(*result_value)) != 0 ||
         result_value->phase != NATIVE_ARCADE_CONTACT_RESULT_PREPARED ||
         !source_snapshots_fresh(&binding, &plan) ||
-        !body_result_flags_valid(binding.body_result)) {
+        !completion_snapshot_fresh(&binding, &plan)) {
         return false;
     }
-    final_mover = &binding.body_result->state.body;
+    final_mover = &plan.completed_body_result.state.body;
     if (final_mover->body_start_x !=
             plan.prepared_result.staged_mover.body_start_x ||
         final_mover->body_start_y !=
