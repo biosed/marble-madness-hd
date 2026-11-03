@@ -58,6 +58,26 @@ playfield, log, disassembly, screenshot, material, or art data.
 - The stage files strip the decoder's object list, region lines, inferred
   player band, inferred proxy bars, and all source addresses/codes.
 
+`arcade_practice_beginner.native-map.json` is the next, still review-only,
+promotion gate. It pins the conversion manifest, stage artifacts, and dynamic
+sidecar review by SHA-256, reserves native terrain patch ID 0 for each course,
+maps every reviewed `(a,b)` cell to the native row-major cell ID, and maps all
+48/80 dynamic corners to exact native `(patch_id,cell_index,corner_index)`
+targets. Reproduce or check it without a ROM:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 \
+  tools/course_extract/promote_review_native_map.py
+
+PYTHONDONTWRITEBYTECODE=1 python3 \
+  tools/course_extract/promote_review_native_map.py --check
+```
+
+The map has no asset content hash, course pointer, material, region, goal,
+route, wall, renderer update, or runtime wiring. Its unmapped cells are only
+reserved IDs in the rectangular patch address space; this review artifact does
+not assign them gameplay or render semantics.
+
 The optional legacy candidate directory is used only for a fail-closed
 rejection audit, after each stage artifact has already been built from the
 tracked decoder. Core generation needs only the explicit assembled image and
@@ -73,12 +93,12 @@ Beginner cells (`A=60..65`, `B=55..59`). Both Practice spawn cells are dynamic.
 
 ## Why native compiler output is absent
 
-The exact Practice/Beginner startup, reset, and mutation programs for the
-runtime terrain words are not established by the current evidence. In
-particular, live Beginner runs observed 640 grounded samples whose correct
-surface came from RAM rather than a static table. Replacing unresolved corners
-with zero, ROM values, or the older candidate defaults would manufacture
-terrain.
+The exact Practice/Beginner startup, reset, mutation programs, and raw-word
+corner variants are now tracked in the separate dynamic review artifact and
+implemented by the unwired CPU/data sidecar. The native identity map closes
+only the address translation needed to target those corners later. It does not
+create the production asset whose immutable content hash the runtime sidecar
+must match, and it does not publish live geometry to gameplay or rendering.
 
 Marble/camera/collision scale acceptance, mixed-zero gameplay behavior, final
 render topology/fascia, materials, regions, goals/routes, and object/bar/wall
