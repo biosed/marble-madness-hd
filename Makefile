@@ -52,6 +52,8 @@ ARCADE_PHYSICS_TEST_OBJECTS := $(BUILD)/arcade_physics_test.o \
 NATIVE_ARCADE_STREAM_TEST_OBJECTS := $(BUILD)/native_arcade_stream_test.o \
 	$(BUILD)/native_arcade_stream.o $(BUILD)/native_course_dynamic.o \
 	$(BUILD)/native_course.o
+NATIVE_ARCADE_RESPAWN_TEST_OBJECTS := $(BUILD)/native_arcade_respawn_test.o \
+	$(BUILD)/native_arcade_respawn.o
 NATIVE_ARCADE_ACTORS_TEST_OBJECTS := $(BUILD)/native_arcade_actors_test.o \
 	$(BUILD)/native_arcade_actors.o $(BUILD)/arcade_physics.o
 NATIVE_ARCADE_RUNTIME_TEST_OBJECTS := $(BUILD)/native_arcade_runtime_test.o \
@@ -102,6 +104,10 @@ $(BUILD)/arcade_physics.o: src/arcade_physics.c src/arcade_physics.h | $(BUILD)
 
 $(BUILD)/native_arcade_stream.o: src/native_arcade_stream.c \
 		src/native_arcade_stream.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/native_arcade_respawn.o: src/native_arcade_respawn.c \
+		src/native_arcade_respawn.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/native_arcade_actors.o: src/native_arcade_actors.c \
@@ -220,6 +226,10 @@ $(BUILD)/native_arcade_stream_test.o: tests/native_arcade_stream_test.c \
 		src/native_course.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/native_arcade_respawn_test.o: tests/native_arcade_respawn_test.c \
+		tests/native_arcade_respawn_fixture.h src/native_arcade_respawn.h | $(BUILD)
+	$(CC) $(CPPFLAGS) -Itests $(CFLAGS) -c $< -o $@
+
 $(BUILD)/native_arcade_actors_test.o: tests/native_arcade_actors_test.c \
 		src/native_arcade_actors.h src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
@@ -267,6 +277,9 @@ $(BUILD)/arcade-physics-test: $(ARCADE_PHYSICS_TEST_OBJECTS)
 $(BUILD)/native-arcade-stream-test: $(NATIVE_ARCADE_STREAM_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
+$(BUILD)/native-arcade-respawn-test: $(NATIVE_ARCADE_RESPAWN_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -o $@
+
 $(BUILD)/native-arcade-actors-test: $(NATIVE_ARCADE_ACTORS_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
@@ -283,7 +296,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	$(BUILD)/native-game-test $(BUILD)/native-course-test \
 	$(BUILD)/native-course-dynamic-test $(BUILD)/arcade-physics-test \
 	$(BUILD)/native-arcade-stream-test $(BUILD)/native-arcade-actors-test \
-	$(BUILD)/native-arcade-runtime-test \
+	$(BUILD)/native-arcade-runtime-test $(BUILD)/native-arcade-respawn-test \
 	$(BUILD)/levels-arcade-preview-test $(BUILD)/beginner-step-rule-test \
 	arcade-preview-assets
 	PYTHONDONTWRITEBYTECODE=1 python3 tools/compile_courses.py \
@@ -318,6 +331,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/native-arcade-stream-test
 	./$(BUILD)/native-arcade-actors-test
 	./$(BUILD)/native-arcade-runtime-test
+	./$(BUILD)/native-arcade-respawn-test
 	./$(BUILD)/levels-arcade-preview-test
 	./$(BUILD)/beginner-step-rule-test
 
