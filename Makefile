@@ -130,18 +130,25 @@ arcade-preview-assets: $(ARCADE_PREVIEW_MANIFEST) \
 		$(ARCADE_PREVIEW_PRACTICE_C) $(ARCADE_PREVIEW_PRACTICE_H) \
 		$(ARCADE_PREVIEW_BEGINNER_C) $(ARCADE_PREVIEW_BEGINNER_H)
 
+$(BUILD)/native_main.o: src/native_main.c src/levels_arcade_preview.h \
+		src/native_game.h src/native_course_dynamic.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/levels_arcade_preview.o: src/levels_arcade_preview.c \
-		src/levels_arcade_preview.h $(ARCADE_PREVIEW_PRACTICE_H) \
+		src/levels_arcade_preview.h src/native_game.h src/native_course.h \
+		src/native_course_dynamic.h $(ARCADE_PREVIEW_PRACTICE_H) \
 		$(ARCADE_PREVIEW_BEGINNER_H) | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/native_course_arcade_preview_practice.o: \
-		$(ARCADE_PREVIEW_PRACTICE_C) $(ARCADE_PREVIEW_PRACTICE_H) | $(BUILD)
+		$(ARCADE_PREVIEW_PRACTICE_C) $(ARCADE_PREVIEW_PRACTICE_H) \
+		src/native_course.h | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) \
 		-c $(ARCADE_PREVIEW_PRACTICE_C) -o $@
 
 $(BUILD)/native_course_arcade_preview_beginner.o: \
-		$(ARCADE_PREVIEW_BEGINNER_C) $(ARCADE_PREVIEW_BEGINNER_H) | $(BUILD)
+		$(ARCADE_PREVIEW_BEGINNER_C) $(ARCADE_PREVIEW_BEGINNER_H) \
+		src/native_course.h | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) \
 		-c $(ARCADE_PREVIEW_BEGINNER_C) -o $@
 
@@ -159,7 +166,8 @@ $(BUILD)/native_arcade_stream_test.o: tests/native_arcade_stream_test.c \
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/levels_arcade_preview_test.o: tests/levels_arcade_preview_test.c \
-		src/levels_arcade_preview.h src/native_game.h src/native_course.h | $(BUILD)
+		src/levels_arcade_preview.h src/native_game.h src/native_course.h \
+		src/native_course_dynamic.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/marble-hd: $(NATIVE_OBJECTS) Makefile
