@@ -178,6 +178,28 @@ static bool reference_find_support(const NativeCourseAsset *asset,
     return true;
 }
 
+/* Compare semantic fields only: NativeCourseTopSample has padding before Z. */
+static bool top_samples_equal(const NativeCourseTopSample *a,
+                              const NativeCourseTopSample *b)
+{
+    return a->ref.patch_id == b->ref.patch_id &&
+           a->ref.cell_index == b->ref.cell_index &&
+           a->ref.face_kind == b->ref.face_kind &&
+           a->ref.subindex == b->ref.subindex &&
+           a->position.x == b->position.x &&
+           a->position.y == b->position.y &&
+           a->position.z == b->position.z &&
+           a->normal.x == b->normal.x &&
+           a->normal.y == b->normal.y &&
+           a->normal.z == b->normal.z &&
+           a->height == b->height &&
+           a->region_id == b->region_id &&
+           a->type_id == b->type_id &&
+           a->cell_flags == b->cell_flags &&
+           a->reserved == b->reserved &&
+           a->type_flags == b->type_flags;
+}
+
 static bool support_query_matches_reference(
     const NativeCourseAsset *asset, const NativeCourseSupportQuery *query,
     size_t *tested_top_faces)
@@ -192,7 +214,7 @@ static bool support_query_matches_reference(
     reference_found = reference_find_support(asset, query, &reference,
                                              tested_top_faces);
     if (direct_found != reference_found) return false;
-    return !direct_found || memcmp(&direct, &reference, sizeof(direct)) == 0;
+    return !direct_found || top_samples_equal(&direct, &reference);
 }
 
 static bool support_lookup_suite(const NativeCourseAsset *asset,
@@ -435,7 +457,7 @@ static void test_triangle_sampling(void)
     sample = unchanged;
     CHECK(!native_course_sample_top(&native_course_fixture, half_disabled,
                                     160.0 / 256.0, 48.0 / 256.0, &sample) &&
-              memcmp(&sample, &unchanged, sizeof(sample)) == 0,
+              top_samples_equal(&sample, &unchanged),
           "a disabled half-cell triangle never samples or mutates output");
     {
         NativeFaceRef void_face = {10, 3, NATIVE_COURSE_FACE_TOP, 0};
@@ -1316,7 +1338,7 @@ static void test_course_barrier_collision(void)
                   !native_course_resolve_sphere_barriers(
                       &steep, &position, &velocity, 0.05f) &&
                   native_course_find_support(&steep, &query, &after) &&
-                  memcmp(&before, &after, sizeof(before)) == 0 &&
+                  top_samples_equal(&before, &after) &&
                   memcmp(&position, &original_position, sizeof(position)) == 0 &&
                   memcmp(&velocity, &original_velocity, sizeof(velocity)) == 0,
               "steep top support remains exact and is not mistaken for a barrier");

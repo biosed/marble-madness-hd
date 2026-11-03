@@ -3365,7 +3365,8 @@ static void test_course_dynamic_overlay_consumers(void)
     game.course_dynamic.previous_geometry_epoch = 0;
     game.course_dynamic.geometry_epoch = 1;
     place_on_overlay_cell(&game);
-    runtime_before = game.course_dynamic;
+    /* Preserve padding too: the assertion below intentionally checks bytes. */
+    memcpy(&runtime_before, &game.course_dynamic, sizeof(runtime_before));
     native_game_update_controls(&game, 1.0f / 120.0f,
                                 (NativeControls){0, 0, 0});
     CHECK(game.grounded &&

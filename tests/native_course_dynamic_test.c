@@ -11,6 +11,28 @@ static int failures;
     ++failures;                                                             \
 } } while (0)
 
+/* Compare semantic fields only: NativeCourseTopSample has padding before Z. */
+static bool top_samples_equal(const NativeCourseTopSample *a,
+                              const NativeCourseTopSample *b)
+{
+    return a->ref.patch_id == b->ref.patch_id &&
+           a->ref.cell_index == b->ref.cell_index &&
+           a->ref.face_kind == b->ref.face_kind &&
+           a->ref.subindex == b->ref.subindex &&
+           a->position.x == b->position.x &&
+           a->position.y == b->position.y &&
+           a->position.z == b->position.z &&
+           a->normal.x == b->normal.x &&
+           a->normal.y == b->normal.y &&
+           a->normal.z == b->normal.z &&
+           a->height == b->height &&
+           a->region_id == b->region_id &&
+           a->type_id == b->type_id &&
+           a->cell_flags == b->cell_flags &&
+           a->reserved == b->reserved &&
+           a->type_flags == b->type_flags;
+}
+
 static const NativeCourseType types[] = {
     {0,0,0,0,0},
     {1,0,0,0,NATIVE_COURSE_TYPE_RENDER_TOP |
@@ -761,13 +783,18 @@ static void test_hash_validation_and_legacy_wrappers(void)
               &wrapped_face) && memcmp(&legacy_face,&wrapped_face,
                                       sizeof(legacy_face))==0,
           "legacy face wrapper equals NULL-overlay API");
-    CHECK(native_course_sample_top(
-              &asset,(NativeFaceRef){7,0,NATIVE_COURSE_FACE_TOP,0},.125,.125,
-              &legacy_sample)==native_course_sample_top_with_overlay(
-              &asset,NULL,(NativeFaceRef){7,0,NATIVE_COURSE_FACE_TOP,0},
-              .125,.125,&wrapped_sample) &&
-          memcmp(&legacy_sample,&wrapped_sample,sizeof(legacy_sample))==0,
-          "legacy sample wrapper equals NULL-overlay API");
+    {
+        bool legacy_found = native_course_sample_top(
+            &asset, (NativeFaceRef){7,0,NATIVE_COURSE_FACE_TOP,0},
+            .125, .125, &legacy_sample);
+        bool wrapped_found = native_course_sample_top_with_overlay(
+            &asset, NULL, (NativeFaceRef){7,0,NATIVE_COURSE_FACE_TOP,0},
+            .125, .125, &wrapped_sample);
+        CHECK(legacy_found == wrapped_found &&
+                  (!legacy_found ||
+                   top_samples_equal(&legacy_sample, &wrapped_sample)),
+              "legacy sample wrapper equals NULL-overlay API");
+    }
     CHECK(native_course_find_support(&asset,&query,&legacy_sample)==
           native_course_find_support_with_overlay(&asset,NULL,&query,
                                                   &wrapped_sample),
