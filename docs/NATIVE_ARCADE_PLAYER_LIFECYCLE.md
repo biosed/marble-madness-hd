@@ -37,7 +37,9 @@ active bit without inferring activity from the counters.
 - A fatal landing consults signed word `$20`: inclusive `[-15, 239]` shatters;
   every other word places. Fatal state 1 or 5 first resets commands `0x3A`,
   `0x3B` and selects the recovery-reset cursor. Shatter then selects its own
-  cursor and command `0x38`. Placement sets `$57 = 0x64`, so its cue is `0x3D`.
+  cursor, resets `$5F`, sets `$60 = 2` and raises command `0x38`. It preserves
+  ordinary player `$18`; old state 6 has already changed `$18` to 3. Placement
+  sets `$57 = 0x64`, so its cue is `0x3D`.
 - The height-fall path additionally requires airborne support and a floor
   strictly below the player. The wrapped saved-ground minus current-Z distance
   must be strictly greater than `0x800000`. It uses `$57 = 0x64` and cue `0x3D`.

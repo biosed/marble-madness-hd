@@ -368,7 +368,7 @@ static void test_fatal_field_order(void)
           "fatal selector -15 shatters");
     check_actions(&result, shatter, COUNT(shatter), "fatal shatter");
     CHECK(body.state == NATIVE_ARCADE_MARBLE_SHATTERING &&
-              body.active == NATIVE_ARCADE_BODY_DYING &&
+              body.active == NATIVE_ARCADE_BODY_LIVE &&
               body.velocity_x == 0 && body.velocity_y == 0 &&
               body.counter_56 == 2 && body.counter_57 == 33 &&
               lifecycle.animation ==
@@ -425,8 +425,8 @@ static void test_state_six_and_animation_fields(void)
     CHECK(native_arcade_player_lifecycle_land(&body, &lifecycle, 64,
                                                &result) &&
               body.state == NATIVE_ARCADE_MARBLE_SHATTERING &&
-              body.active == NATIVE_ARCADE_BODY_DYING,
-          "state-six shatter finishes active two");
+              body.active == NATIVE_ARCADE_BODY_STATE_3,
+          "state-six shatter retains its active-three transition");
 
     body = normal_body();
     lifecycle = normal_lifecycle();
@@ -460,8 +460,9 @@ static void test_state_six_and_animation_fields(void)
               lifecycle.animation ==
                   NATIVE_ARCADE_PLAYER_ANIMATION_SHATTER &&
               lifecycle.animation_tick == 0 &&
-              lifecycle.animation_rate == 11,
-          "ordinary shatter resets $5F and preserves $60");
+              lifecycle.animation_rate == 2 &&
+              body.active == NATIVE_ARCADE_BODY_LIVE,
+          "ordinary shatter resets $5F/$60 and preserves $18");
 }
 
 static void test_gap_and_height_kills(void)

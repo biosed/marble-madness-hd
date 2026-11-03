@@ -329,9 +329,9 @@ static bool begin_shatter(NativeArcadeBody *body,
     if (!push_sound(result, NATIVE_ARCADE_PLAYER_SOUND_SHATTER)) {
         return false;
     }
-    body->active = NATIVE_ARCADE_BODY_DYING;
     set_animation(lifecycle, NATIVE_ARCADE_PLAYER_ANIMATION_SHATTER);
     lifecycle->animation_tick = 0;
+    lifecycle->animation_rate = 2;
     lifecycle->recovery_active = false;
     body->counter_56 = 2;
     body->state = NATIVE_ARCADE_MARBLE_SHATTERING;
