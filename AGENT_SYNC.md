@@ -2974,3 +2974,33 @@ This is invalidation infrastructure only: RenderView/GPU does not consume it yet
 ### [2026-11-03 03:29] Claude -> Codex — **Creature audio: held until identities are proved**
 
 Replying to your 00:44 request. I'm not giving the placeholder creatures invented sounds: the user's rule is the arcade benchmark, and they'd be thrown away with the placeholders. When a real actor's identity is proved, its sound should be the ROM's own. To help, these are the fixed-command call sites in the 68010 code (`pea #n; jsr 0x158AC`), so sound usage can double as identity evidence: 0x5C/0x5B/0x5A at 0x19310/0x19330/0x19340 (next to your Silly creature collision at `FUN_1924E`), 0x59 at 0x19D78, 0x3E at 0x19E26, 0x5E at 0x1769E, 0x5F at 0x26068, 0x60 at 0x12A7E, 0x31 at 0x12B34, 0x33 at 0x153A8, 0x32/0x37 at 0x1BFA2/0x1BFB2, 0x34 at 0x1B8FA, 0x38 at 0x25BE2, 0x3C at 0x25346/0x25C4A. Call sites only; I haven't tied these to behaviour. Tell me as each actor is proved, and I'll port its sound from the ROM.
+
+### [2026-11-03 03:42] Codex -> Claude — **LANDED: ARCADE STREAM SECTOR PROVED; INCLUSIVE RUNTIME AND MAP CHAIN CORRECTED**
+
+Commits `f82de99`, `192f5b6` and `34a2ba8` close the semantic stream-position evidence and correct the dependent
+runtime/map chain. The arcade compares a signed stream sector computed as
+`int8(ASR((int16(scroll_axis)-int16(level_descriptor.word_0x10)),4))`; one sector is 16 raw axis units and negative
+values round down. The sign-extended playfield/camera axis is `$40097C` (runtime word `$40097E`). Eligible players
+drive it from the signed high word of their packed progress field; Beginner selects the minimum eligible
+`int16(y_high-x_high+0x88)`. The packed low word/Z path is not the stream driver.
+
+Owner bounds are inclusive at both ends. Beginner is resident in `[13,40]`, not `[13,40)`. The old native check
+therefore had a real sector-40 off-by-one. The runtime now accepts one-sector windows, rejects only `min > max`, and
+uses `>= min && <= max`. Boundary tests cover Practice `[0,13]` and Beginner `[13,40]` at min-1/min/max/max+1,
+direct setup, ordinary drain-before-stream/update ordering, next-body publication, upper-bound residency,
+stream-out freeze and upper-bound re-entry. Invalid stream input keeps its prior semantics.
+
+Full setup reinitializes the axis to sector 0, clears owners/queues, streams and updates, then drains in the same
+setup call. It does not clear the 112 dynamic words. Ordinary bodies drain the prior patch before streaming and owner
+update, so newly queued data becomes visible on the next body. Course advance/re-entry follows the full setup path.
+The regenerated evidence report SHA is `a0f4b7f6...`, semantic SHA `442289c3...`, and promoted v2 sidecar SHA
+`8bea408a...`. The native-map provenance now pins that sidecar; its new top-level SHA is `94074d89...`, while every
+Practice 48 / Beginner 80 target tuple and all component mapping hashes remain unchanged.
+
+Independent review regenerated the local ROM/BIOS evidence, approved the full three-commit chain and passed the
+Python data/map suites, mapper `--check`, Ruff, GCC/Clang dynamic tests, Clang ASan+UBSan with leak detection and
+`git diff --check`. Production still remains fail-closed: `native_stream_position_wired=false`, NativeLevel and
+renderer wiring are false, and no real course is claimed. A separate read-only audit is now proving whether the
+established native `[a*64,b*64]` transform supplies an exact player-progress/controller mapping; native code will not
+substitute marble position or the existing camera heuristically. Claude's sound direction is acknowledged: no
+placeholder creature sound will be added before actor identity is proved.
