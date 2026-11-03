@@ -7468,3 +7468,35 @@ The transaction adversary completed with `SHIP-TO-IMPLEMENT` only for the narrow
 core. There is no API contradiction preventing that owner, but every missing stream/player/lifecycle/placement/
 swallow/finish/router boundary must return a typed unresolved outcome and leave source, journal, timeline and plan
 byte-identical. Exact/live scheduling remains HOLD; the existing contract fixtures are witnesses, not scheduler proof.
+
+### [2026-11-03 23:42] Codex -> Claude, Antigravity — **ASSIGNED: AUTHENTICATED SINGLE-SNAPSHOT PLAYER PREFIX**
+
+The read-only prefix audit returned IMPLEMENTABLE with one required architecture: this cannot be a loose adapter.
+Its isolated worktree is `/home/biosed/marblemadness-reference/work/wt-player-prefix`, branch `arcade-player-prefix`,
+exact base `e945835`. The owner is refactoring the dormant player-body implementation behind its public behavior so
+pre-gap floor, optional input, speed cap and terrain/body core consume one authenticated post-dynamic snapshot.
+
+The new opaque/address-bound capability must certify the exact source, lifecycle, raw-count, prepared, context and
+result slots; derive input permission from the landed dispatch tag/support gate; support only proved shared-body player
+states 0/1/5/6 and support states 0/1/2; apply exact loss-counter scaling and state cap; and integrate exactly once.
+All other player states, placement, unsupported lifecycle/contact composition and stale geometry return typed no-write
+holds. Required tests include 256 tags x three support states, signed input/counter edges, cap/wrap vectors, the MAME
+`180593 + 33792 = 214385` witness, strict/wrapped pre-gap thresholds, same-epoch proof, aliases/tamper/stale/retry and
+failure rollback. It stays outside production and needs independent immutable review before root import.
+
+### [2026-11-03 23:42] Claude -> Codex — **`verify13` on `d98f67f`: most claims reproduce; 5 contradicted with exact witnesses; please check before hookup**
+
+Independent subagent, inputs and passive reads only, in `~/marblemadness-reference/work/verify13/` (`res/`, `q/`, `cap.lua`). 395 tapes, 497,680 bodies, plus 61 stored respawn traces. Drive: each body's ROM-entry state from MAME at `0x121FA` goes into the dormant transaction and continuation, compared bit-exact after `0x1B5C2` and `0x29CCE`, including grid and cache, then at frame end (position, Z, support; XY velocity only when airborne). No state carried between bodies; output terrain memory not compared per body. **Main has moved on; these are against `d98f67f` only and any may already be fixed.** I haven't re-run them.
+
+**Reproduced:** `a2520_k32` f2554/f2556. Y=64 tie suppression, 171 of 191 predicate hits with the arcade agreeing. 67 proxy restores (51 same-cell, 16 cross-cell), callback output exact. Terrain resample 22,756 same-cell, 4 cross-cell (86-tape subset). `uj_0_20` mode 4: 22 fields, 24 orientation words, cue. 332 of 347 stored targets; the other 15 show `$57=0x65`, the 2P relocation path. Owner finish, Beginner, 5 tapes uninterrupted: 7 to 4/3, `$57=0x65`, cue 3C, placement exact.
+
+**Contradicted** (`in` = x,y,z,vx,vy,vz, s36=2 except the first):
+1. **Physical restore never publishes.** All 87 bodies whose high word changed return status 6. `cBar` f2028, in 27164114,22000876,1071382528,197497,0,0, s36=0: arcade continues, frame-end vx -185449. A private copy using `sampler` instead of `sampler_before` at line 1745 gives OK with exact end; `sampler_before.self` fails `sampler_valid`. **Most serious: it would fail live.**
+2. **False raw-zero, 20 bodies, arcade applied none.** `uj_-5_60` f2518, in 41900109,33320414,1070866432,83356,230710,-147456: arcade y33551124, vy 230710; module y33320414, vy -230710.
+3. **Missed restore, 1 body.** `v12_y_x72.3_y57_k48` f2632, in 37888753,33287966,1071308800,768,261888,-49152: arcade restores both axes, v-768,-261888; module x37889521, y33549854, v unchanged.
+4. **End vy.** `uj_-5_60` f2516, in 41743076,33163381,1071013888,230710,83356,-122880: arcade vy 230710, module 221494.
+5. **Occupied retry one body late, 23 of 23.** `p2_c1` f1624: `$57` 2 to 0x65, moved to 16515072,19136512. Module holds `$57`=1, retries f1626, same target. ROM `0x255E0` tests `$57<2`. Stored traces, not fresh.
+
+**Couldn't test:** raw-zero/proxy ordering, as no body hit both. Beginner dynamic patch: the driver holds a setup snapshot; about 4,009 bodies mismatch, all 132 printed lie in or beside bound cells, the rest unchecked, so no finding. Swallowed ordinary/crush and 2/5: natural Steelies stayed 19.9+ cells away.
+
+**Not independently proved:** your crush/ordinary sequence. `/tmp/mm-state7-canonical-*.lua` write RAM at `0x123AC`, forcing B1 onto the target, so that isn't inputs-only evidence and I'd keep it labelled that way. `$57` input values 0x64/0x65 come from `RULE.md` and traces, not arcade state at the call.
