@@ -1002,6 +1002,27 @@ static void advance_arcade_ticks(NativeGame *game, unsigned ticks)
     }
 }
 
+static void seed_arcade_air_body(NativeGame *game, int32_t position_z,
+                                 int32_t velocity_z,
+                                 int32_t grounded_z)
+{
+    const double z_units =
+        32.0 * (double)(UINT32_C(1) << ARCADE_PHYSICS_Z_SHIFT);
+    game->marble_position.z = (float)((double)position_z / z_units);
+    game->previous_marble_position = game->marble_position;
+    game->marble_velocity.z = 0;
+    game->grounded = false;
+    game->fall_time = 1.0f / 30.0f;
+    game->air_start_z = game->marble_position.z;
+    game->air_peak_z = game->marble_position.z;
+    game->arcade_support_state = ARCADE_SUPPORT_AIRBORNE;
+    game->arcade_vertical_airborne = true;
+    game->arcade_vertical_body.position_z = position_z;
+    game->arcade_vertical_body.velocity_z = velocity_z;
+    game->arcade_grounded_z_q16 = grounded_z;
+    game->arcade_body_time = 0;
+}
+
 static void test_landing_threshold(void)
 {
     NativeGame game;
@@ -1035,6 +1056,12 @@ static void test_arcade_vertical_adapter(void)
         -2, -2, 0, 2, 0, 0.25f, 0,
         SURFACE_STONE, {80, 160, 240},
     };
+    CourseSurface shallow_crest[2] = {
+        {-2, -2, 0, 2, 0, 0.25f, 0,
+         SURFACE_STONE, {80, 160, 240}},
+        {0.13f, -2, 0.18f, 2, 0.40f, 0, 0,
+         SURFACE_STONE, {80, 160, 240}},
+    };
     NativeGame game;
     float strength = 0;
     uint64_t state_hash;
@@ -1044,6 +1071,70 @@ static void test_arcade_vertical_adapter(void)
     arcade.spawn = (Vec3){0, 0, 0.155f};
     arcade.marble_radius = 0.155f;
     arcade.arcade_physics_enabled = true;
+
+    {
+        const int32_t landing_z = (int32_t)llround(
+            0.155 * 32.0 *
+            (double)(UINT32_C(1) << ARCADE_PHYSICS_Z_SHIFT));
+        const int32_t deep_target_z = landing_z - 2 * landing_z - 1;
+
+        native_game_init(&game, &arcade);
+        native_game_start(&game);
+        game.countdown_time = 0;
+        seed_arcade_air_body(&game, landing_z + 0x6001,
+                             0, landing_z);
+        advance_arcade_ticks(&game, 4);
+        CHECK(!game.grounded &&
+                  game.arcade_support_state == ARCADE_SUPPORT_AIRBORNE &&
+                  game.arcade_vertical_body.position_z == landing_z + 1 &&
+                  !game.arcade_stun.active &&
+                  !has_event(&game, GAME_EVENT_DIZZY, NULL) &&
+                  !has_event(&game, GAME_EVENT_SHATTER, NULL),
+              "state 2 one Q16 unit above the resolved plane remains "
+              "airborne without landing severity");
+
+        native_game_init(&game, &arcade);
+        native_game_start(&game);
+        game.countdown_time = 0;
+        seed_arcade_air_body(&game, landing_z + 0x60000,
+                             0, landing_z);
+        game.arcade_support_state = ARCADE_SUPPORT_EDGE;
+        advance_arcade_ticks(&game, 4);
+        CHECK(game.grounded &&
+                  game.arcade_support_state == ARCADE_SUPPORT_GROUNDED &&
+                  game.arcade_vertical_body.position_z == landing_z &&
+                  !game.arcade_stun.active &&
+                  !has_event(&game, GAME_EVENT_DIZZY, NULL) &&
+                  !has_event(&game, GAME_EVENT_SHATTER, NULL),
+              "state 1 at the inclusive six-raw boundary snaps back to the "
+              "plane without landing severity");
+
+        native_game_init(&game, &arcade);
+        native_game_start(&game);
+        game.countdown_time = 0;
+        seed_arcade_air_body(&game, landing_z - 0x3a000,
+                             0x40000, landing_z);
+        advance_arcade_ticks(&game, 4);
+        CHECK(game.grounded && game.arcade_stun.active &&
+                  game.arcade_stun.level == 0 &&
+                  game.arcade_stun.target == 0 &&
+                  has_event(&game, GAME_EVENT_DIZZY, NULL),
+              "state 2 lands at exact Q16 plane equality independent of "
+              "the generic normal-speed gate");
+
+        native_game_init(&game, &arcade);
+        native_game_start(&game);
+        game.countdown_time = 0;
+        seed_arcade_air_body(&game, deep_target_z + 0x6000,
+                             0, landing_z);
+        advance_arcade_ticks(&game, 4);
+        CHECK(game.grounded && game.arcade_stun.active &&
+                  game.arcade_stun.level == 0 &&
+                  game.arcade_stun.target == 0 &&
+                  has_event(&game, GAME_EVENT_DIZZY, NULL),
+              "state 2 lands after a Q16 overshoot more than two radii "
+              "below the center plane, beyond the generic lower bound");
+    }
 
     native_game_init(&game, &arcade);
     native_game_start(&game);
@@ -1272,6 +1363,40 @@ static void test_arcade_vertical_adapter(void)
               game.arcade_vertical_body.velocity_z == 0x2d333 &&
               game.marble_velocity.z > 2.6f,
           "the arcade air body applies gravity before its upward displacement");
+
+    arcade.surfaces = shallow_crest;
+    arcade.surface_count = 2;
+    arcade.spawn = (Vec3){
+        -0.04f, 0,
+        0.49f + 0.155f * sqrtf(1.0f + 0.25f * 0.25f),
+    };
+    native_game_init(&game, &arcade);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    game.arcade_planar_body.velocity_x = 0x20000;
+    advance_arcade_ticks(&game, 4);
+    CHECK(game.arcade_support_state == ARCADE_SUPPORT_EDGE,
+          "a shallow crest hop first enters support state 1");
+    advance_arcade_ticks(&game, 4);
+    CHECK(game.arcade_support_state == ARCADE_SUPPORT_AIRBORNE,
+          "the shallow crest hop then enters support state 2");
+    {
+        const int32_t next_z = game.arcade_vertical_body.position_z +
+            arcade_physics_apply_gravity(
+                game.arcade_vertical_body.velocity_z);
+        const int32_t pad_z = (int32_t)llround(
+            (0.40 + 0.155) * 32.0 *
+            (double)(UINT32_C(1) << ARCADE_PHYSICS_Z_SHIFT));
+        CHECK(next_z > pad_z,
+              "the state-2 body remains strictly above the short pad in Q16");
+    }
+    advance_arcade_ticks(&game, 4);
+    CHECK(game.arcade_support_state == ARCADE_SUPPORT_AIRBORNE &&
+              !game.arcade_stun.active &&
+              !has_event(&game, GAME_EVENT_DIZZY, NULL) &&
+              !has_event(&game, GAME_EVENT_SHATTER, NULL),
+          "state 2 does not land or add severity while Q16 Z remains above "
+          "a short crest pad");
 }
 
 static void test_arcade_legacy_actor_contract(void)
