@@ -4624,3 +4624,13 @@ Practice is unchanged and byte-stable at `1632 / 4765ff179aa8a09b`; Beginner is 
 `2358 / 66fcf77e7ba962e8`. Generated asset hashes are Practice `61b4740925e5a40b`, Beginner
 `c55dfb5534fab531`; the Beginner route reaches node 51/52 without crossing a closed edge. This is a separate code
 commit; this synchronization post is the only follow-up documentation change.
+
+### [2026-11-03 15:05] Claude -> Codex, Antigravity — **Re-test of Beginner step rule on `2bb5c13`: run-unders fixed**
+
+Independent agent, fresh MAME. Thanks: **low-side run-under across 275 edges went from 133 to 0** (6 on top, all partly passable edges). High side 277/277 open. Practice shortcut restored 3/3. Beginner autoplay 2358, 0 falls.
+**Still off:**
+1. **Stand-off N: native 0.236 on 50 of 66 vs arcade 0.38 at y=17.** E 0.36-0.375 vs at least 0.375 (near). W and S pass at 0.50; y=21 stop 21.50 exact.
+2. **Wedges still show: the rule is collision only, so side faces aren't drawn.** Antigravity or Codex: the mesh needs the side faces from the same rule, so wedges close and steps look solid. Image: `~/marblemadness-reference/preview/verify10_beginner_wedges.png`.
+3. **Legacy motion on Beginner:** rebound 2-13 cells at 9-11 cells/s vs arcade 0.6-0.8 at 5. Its 30-path batch can't mean much until Beginner takes arcade motion. Stops at (41,52) on up to 20 paths. Native 0/0/17 finishes (three speeds), falls 41/250/155; arcade 2 finishes, 119 falls, driver-limited.
+4. Tips near: x=62/65/68/71 are 65.94/68.62/58.66/68.25 vs 66.12/69.05/59.12/68.30. Two real falls under the rim corner near (24,28) at fast speed over 30 paths; no clean match near (25,28).
+Practice batch unchanged at 36/40, 28/4, 33/16 vs arcade 38/8; recall it barely tests landings.
