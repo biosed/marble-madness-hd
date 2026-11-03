@@ -86,6 +86,14 @@ enum {
     MAX_UI_VERTS = 65536,
 };
 
+typedef struct FinishGatePose {
+    Vec3 center;
+    float radius;
+    float dir_x;
+    float dir_y;
+    float span_half;
+} FinishGatePose;
+
 typedef struct HdGpuState {
     SDL_GPUDevice *device;
     SDL_Window *claimed_window;
@@ -133,6 +141,9 @@ typedef struct HdGpuState {
     const NativeLevel *cached_level;
     const NativeCourseAsset *cached_course;
     uint64_t cached_course_hash;
+    FinishGatePose cached_finish_pose;
+    Vec3 cached_finish_level_goal;
+    float cached_finish_level_goal_radius;
     SDL_GPUBuffer *vb_course;
     SDL_GPUBuffer *ib_course;
     uint32_t shadow_index_count;
@@ -1873,11 +1884,8 @@ static const NativeCourseAsset *get_demo_course_asset(void)
 
 /* --- 3D WipEout / Tron Finish Gate Arch & Goal Target Bullseye --- */
 
-static void compute_finish_gate_pose(const NativeLevel *level,
-                                     const NativeCourseAsset *course,
-                                     Vec3 *out_center, float *out_radius,
-                                     float *out_dir_x, float *out_dir_y,
-                                     float *out_span_half)
+static FinishGatePose compute_finish_gate_pose(const NativeLevel *level,
+                                               const NativeCourseAsset *course)
 {
     float gx = (level != NULL) ? level->goal.x : 22.0f;
     float gy = (level != NULL) ? level->goal.y : 8.5f;
@@ -2035,11 +2043,36 @@ static void compute_finish_gate_pose(const NativeLevel *level,
         }
     }
 
-    if (out_center != NULL) *out_center = (Vec3){gx, gy, gz};
-    if (out_radius != NULL) *out_radius = g_rad;
-    if (out_dir_x != NULL)  *out_dir_x  = dir_x;
-    if (out_dir_y != NULL)  *out_dir_y  = dir_y;
-    if (out_span_half != NULL) *out_span_half = span_half;
+    return (FinishGatePose){
+        .center = {gx, gy, gz},
+        .radius = g_rad,
+        .dir_x = dir_x,
+        .dir_y = dir_y,
+        .span_half = span_half,
+    };
+}
+
+static bool finish_pose_float_bits_equal(float a, float b)
+{
+    uint32_t a_bits, b_bits;
+    memcpy(&a_bits, &a, sizeof(a_bits));
+    memcpy(&b_bits, &b, sizeof(b_bits));
+    return a_bits == b_bits;
+}
+
+static bool finish_pose_level_inputs_match(const HdGpuState *st,
+                                           const NativeLevel *level)
+{
+    if (level == NULL) return st->cached_level == NULL;
+    return st->cached_level == level &&
+           finish_pose_float_bits_equal(st->cached_finish_level_goal.x,
+                                        level->goal.x) &&
+           finish_pose_float_bits_equal(st->cached_finish_level_goal.y,
+                                        level->goal.y) &&
+           finish_pose_float_bits_equal(st->cached_finish_level_goal.z,
+                                        level->goal.z) &&
+           finish_pose_float_bits_equal(st->cached_finish_level_goal_radius,
+                                        level->goal_radius);
 }
 
 static Vec3 finish_local_pt(Vec3 origin, float dir_x, float dir_y,
@@ -2106,8 +2139,7 @@ static void mb_add_finish_frustum(MeshBuilder *mb, Vec3 origin,
     mb_add_quad(mb, b01, b11, t11, t01, n_right, u0, v0, u1, v1, cr, cg, cb, mat);
 }
 
-static void mb_add_finish_gate_arch(MeshBuilder *mb, const NativeLevel *level,
-                                    const NativeCourseAsset *course)
+static void mb_add_finish_gate_arch(MeshBuilder *mb, const FinishGatePose *pose)
 {
     Vec3 origin;
     float g_rad, dir_x, dir_y, span_half;
@@ -2115,8 +2147,12 @@ static void mb_add_finish_gate_arch(MeshBuilder *mb, const NativeLevel *level,
     Vec3 n_up = {0.0f, 0.0f, 1.0f};
     int s_idx, k;
 
-    if (level == NULL && course == NULL) return;
-    compute_finish_gate_pose(level, course, &origin, &g_rad, &dir_x, &dir_y, &span_half);
+    if (pose == NULL) return;
+    origin = pose->center;
+    g_rad = pose->radius;
+    dir_x = pose->dir_x;
+    dir_y = pose->dir_y;
+    span_half = pose->span_half;
     f_gate = -g_rad * 0.72f;
 
     /*
@@ -2363,6 +2399,7 @@ static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
 {
     MeshBuilder mb;
     const NativeCourseAsset *course = (level != NULL) ? level->course : NULL;
+    FinishGatePose finish_pose;
     uint64_t course_hash;
     size_t i;
 
@@ -2388,6 +2425,8 @@ static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
         SDL_ReleaseGPUBuffer(st->device, st->ib_course);
         st->ib_course = NULL;
     }
+
+    finish_pose = compute_finish_gate_pose(level, course);
 
     mb.verts = malloc(MAX_COURSE_VERTS * sizeof(CourseVertex));
     mb.indices = malloc(MAX_COURSE_INDICES * sizeof(uint32_t));
@@ -2450,7 +2489,8 @@ static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
     }
 
     /* 3D WipEout / Tron Finish Gate Arch, Threshold Strip & Target Bullseye */
-    mb_add_finish_gate_arch(&mb, level, course);
+    mb_add_finish_gate_arch(&mb,
+                            (level != NULL || course != NULL) ? &finish_pose : NULL);
 
     /* Record shadow caster index count before appending the enclosing Space Skybox */
     st->shadow_index_count = mb.icount;
@@ -2464,6 +2504,11 @@ static bool rebuild_course_mesh(HdGpuState *st, const NativeLevel *level)
     st->cached_level = level;
     st->cached_course = course;
     st->cached_course_hash = course_hash;
+    st->cached_finish_pose = finish_pose;
+    if (level != NULL) {
+        st->cached_finish_level_goal = level->goal;
+        st->cached_finish_level_goal_radius = level->goal_radius;
+    }
 
     free(mb.verts);
     free(mb.indices);
@@ -3254,7 +3299,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
     Vec3 hazard_preview_dir = {0.0f, 1.0f, 0.0f};
     float hazard_preview_radius = 1.0f;
     Vec3 finish_center = {0.0f, 0.0f, 0.0f};
-    float finish_rad = 1.15f, finish_dir_x = 0.0f, finish_dir_y = 1.0f, finish_span = 2.5f;
+    float finish_rad = 1.15f, finish_dir_x = 0.0f, finish_dir_y = 1.0f;
     float approach_glow = 0.0f;
     float finish_burst_time = 0.0f;
     Vec3 target, eye, light_dir;
@@ -3269,9 +3314,24 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         return false;
     }
 
-    compute_finish_gate_pose(view->level, st->cached_course,
-                             &finish_center, &finish_rad,
-                             &finish_dir_x, &finish_dir_y, &finish_span);
+    /*
+     * Legacy levels may expose mutable surface arrays.  Preserve the old
+     * per-frame behavior there; the expensive immutable course-cell walk is
+     * the path this cache eliminates.
+     */
+    if (st->cached_course == NULL ||
+        !finish_pose_level_inputs_match(st, view->level)) {
+        st->cached_finish_pose = compute_finish_gate_pose(view->level,
+                                                          st->cached_course);
+        if (view->level != NULL) {
+            st->cached_finish_level_goal = view->level->goal;
+            st->cached_finish_level_goal_radius = view->level->goal_radius;
+        }
+    }
+    finish_center = st->cached_finish_pose.center;
+    finish_rad = st->cached_finish_pose.radius;
+    finish_dir_x = st->cached_finish_pose.dir_x;
+    finish_dir_y = st->cached_finish_pose.dir_y;
 
     /* Developer capture hook: frame the first live authoritative hazard. */
     if (hazard_preview != NULL && hazard_preview[0] != '\0' &&
