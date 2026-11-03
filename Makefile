@@ -31,6 +31,9 @@ NATIVE_COURSE_DYNAMIC_TEST_OBJECTS := $(BUILD)/native_course_dynamic_test.o \
 	$(BUILD)/native_course_dynamic.o $(BUILD)/native_course.o
 ARCADE_PHYSICS_TEST_OBJECTS := $(BUILD)/arcade_physics_test.o \
 	$(BUILD)/arcade_physics.o
+NATIVE_ARCADE_STREAM_TEST_OBJECTS := $(BUILD)/native_arcade_stream_test.o \
+	$(BUILD)/native_arcade_stream.o $(BUILD)/native_course_dynamic.o \
+	$(BUILD)/native_course.o
 
 .PHONY: all clean check dist dist-core
 
@@ -50,6 +53,10 @@ $(BUILD)/native_course_dynamic.o: src/native_course_dynamic.c \
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/arcade_physics.o: src/arcade_physics.c src/arcade_physics.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/native_arcade_stream.o: src/native_arcade_stream.c \
+		src/native_arcade_stream.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/audio_smoke_test.o: tests/audio_smoke.c src/audio.h src/native_game.h | $(BUILD)
@@ -88,6 +95,11 @@ $(BUILD)/arcade_physics_test.o: tests/arcade_physics_test.c \
 		src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/native_arcade_stream_test.o: tests/native_arcade_stream_test.c \
+		src/native_arcade_stream.h src/native_course_dynamic.h \
+		src/native_course.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/marble-hd: $(NATIVE_OBJECTS) Makefile
 	$(CC) $(LDFLAGS) $(NATIVE_OBJECTS) $(LDLIBS) -o $@
 
@@ -109,9 +121,13 @@ $(BUILD)/native-course-dynamic-test: $(NATIVE_COURSE_DYNAMIC_TEST_OBJECTS)
 $(BUILD)/arcade-physics-test: $(ARCADE_PHYSICS_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
+$(BUILD)/native-arcade-stream-test: $(NATIVE_ARCADE_STREAM_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -lm -o $@
+
 check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	$(BUILD)/native-game-test $(BUILD)/native-course-test \
-	$(BUILD)/native-course-dynamic-test $(BUILD)/arcade-physics-test
+	$(BUILD)/native-course-dynamic-test $(BUILD)/arcade-physics-test \
+	$(BUILD)/native-arcade-stream-test
 	PYTHONDONTWRITEBYTECODE=1 python3 tools/compile_courses.py \
 		$(COURSE_FIXTURE_JSON) --out-dir $(COURSE_GENERATED_DIR) --check
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/course_compiler_test.py
@@ -126,6 +142,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/native-course-test
 	./$(BUILD)/native-course-dynamic-test
 	./$(BUILD)/arcade-physics-test
+	./$(BUILD)/native-arcade-stream-test
 
 dist: CFLAGS := $(filter-out -Werror,$(CFLAGS))
 dist: dist-core
