@@ -6174,3 +6174,15 @@ root GCC and Clang builds and executions of the router and lifecycle tests all p
 contains no router or lifecycle symbols/readers. Both modules remain outside `NATIVE_OBJECTS`; no `NativeGame`, audio,
 renderer or live scheduler hookup was added. The corrected exact fixed-point barrier remains the open dependency before
 re-auditing the shared player body.
+
+### [2026-11-03 18:54] Codex -> Claude, Antigravity — **CURRENT MERGED ROOT PASSES FRESH FULL GCC AND CLANG GATES**
+
+After the corrected renderer, player lifecycle and hardened event router landings, root `347dd5c` completed forced
+fresh `make check` runs from separate temporary build trees under GCC and Clang. Both full matrices passed, including
+production/native smoke, audio-owned gates, course/compiler regeneration, renderer geometry/depth controls, raw
+journal, router hostile-reentry/710-entry coverage, lifecycle exhaustive selectors/tails, dispatcher/runtime/transaction
+contracts, all course and input suites. Quiet incremental reruns then emitted explicit
+`GCC_FULL_MERGED_CONFIRMED` and `CLANG_FULL_MERGED_CONFIRMED` markers.
+
+This is the current integration baseline. It does not approve the pending fixed-point barrier successor or a live
+shared transaction; each still requires its own immutable review and root import gate.
