@@ -66,6 +66,11 @@ static const NativeLevel test_level = {
     false,
     false,
     false,
+    NULL,
+    0,
+    0,
+    0,
+    0,
 };
 
 static void test_arcade_planar_adapter(void)
@@ -422,6 +427,11 @@ static const NativeLevel next_test_level = {
     false,
     false,
     false,
+    NULL,
+    0,
+    0,
+    0,
+    0,
 };
 
 static const NativeHazardSpec test_muncher = {
@@ -462,6 +472,11 @@ static const NativeLevel muncher_test_level = {
     false,
     false,
     false,
+    NULL,
+    0,
+    0,
+    0,
+    0,
 };
 
 static const NativeHazardSpec acid_test_spec = {
@@ -502,6 +517,11 @@ static const NativeLevel acid_test_level = {
     false,
     false,
     false,
+    NULL,
+    0,
+    0,
+    0,
+    0,
 };
 
 static const CourseSurface popup_test_surface = {
@@ -546,6 +566,11 @@ static const NativeLevel popup_test_level = {
     false,
     false,
     false,
+    NULL,
+    0,
+    0,
+    0,
+    0,
 };
 
 static const CourseSurface wave_test_surface = {
@@ -586,6 +611,11 @@ static const NativeLevel wave_test_level = {
     false,
     false,
     false,
+    NULL,
+    0,
+    0,
+    0,
+    0,
 };
 
 static void prepare_playing(NativeGame *game)
@@ -633,60 +663,141 @@ static bool has_hazard_phase_event(const NativeGame *game, size_t actor_index,
 
 static void test_finish_rollthrough(void)
 {
-    NativeLevel coast_level = test_level;
-    NativeLevel stop_level = test_level;
-    NativeGame coast;
-    NativeGame stop;
+    NativeFinishLine finish_line = {
+        NATIVE_FINISH_AXIS_X, 1, 0.001f, -1.0f, 1.0f,
+    };
+    NativeLevel script_level = test_level;
+    NativeLevel radial_level = test_level;
+    NativeGame script = {0};
+    NativeGame probe;
+    static const int32_t incoming_velocities[] = {
+        0x08000, 0x20000, 0x38000,
+    };
     float finish_x;
+    float stop_x;
     float finish_time_remaining;
     float finish_elapsed;
+    float rollout_raw_cells;
     uint64_t policy_hash;
+    uint64_t remaining_hash;
 
-    puts("finish trigger roll-through");
-    coast_level.goal = (Vec3){0.02f, 0, 0.72f};
-    coast_level.goal_radius = 0.10f;
-    coast_level.finish_rollthrough_enabled = true;
-    stop_level.goal = coast_level.goal;
-    stop_level.goal_radius = coast_level.goal_radius;
+    puts("decoded finish lines and exact arcade roll-through");
+    script_level.goal = (Vec3){18.0f, 18.0f, 0.72f};
+    script_level.finish_rollthrough_enabled = true;
+    script_level.finish_lines = &finish_line;
+    script_level.finish_line_count = 1;
+    script_level.arcade_physics_enabled = true;
+    script_level.marble_radius = 0.155f;
+    script_level.arcade_finish_velocity_x_q19 = 0x1f000;
+    script_level.arcade_finish_velocity_y_q19 = 0x01800;
+    script_level.arcade_finish_body_steps = 30;
 
-    native_game_init(&coast, &coast_level);
-    native_game_start(&coast);
-    coast.countdown_time = 0;
-    coast.marble_velocity.x = 2.0f;
-    native_game_update_controls(&coast, 1.0f / 120.0f,
-                                (NativeControls){0});
-    CHECK(coast.mode == GAME_FINISHED &&
-              has_event(&coast, GAME_EVENT_FINISH, NULL),
-          "crossing the trigger emits one finish event");
-    finish_x = coast.marble_position.x;
-    finish_time_remaining = coast.time_remaining;
-    finish_elapsed = coast.elapsed;
-    for (unsigned tick = 0; tick < 120; ++tick) {
-        native_game_update_controls(&coast, 1.0f / 120.0f,
+    for (size_t i = 0;
+         i < sizeof(incoming_velocities) / sizeof(incoming_velocities[0]);
+         ++i) {
+        native_game_init(&script, &script_level);
+        native_game_start(&script);
+        script.countdown_time = 0;
+        script.arcade_planar_body.velocity_x = incoming_velocities[i];
+        script.arcade_planar_body.velocity_y = -incoming_velocities[i] / 5;
+        script.arcade_body_time = 0;
+        native_game_update_controls(&script, 1.0f / 120.0f,
+                                    (NativeControls){0});
+        CHECK(script.mode == GAME_FINISHED &&
+                  has_event(&script, GAME_EVENT_FINISH, NULL) &&
+                  script.arcade_planar_body.velocity_x == 0x1f000 &&
+                  script.arcade_planar_body.velocity_y == 0x01800 &&
+                  script.arcade_finish_body_steps_remaining == 30,
+              "incoming fixed velocity %d receives the same exact finish kick",
+              incoming_velocities[i]);
+    }
+
+    finish_x = script.marble_position.x;
+    finish_time_remaining = script.time_remaining;
+    finish_elapsed = script.elapsed;
+    for (unsigned tick = 0; tick < 119; ++tick) {
+        native_game_update_controls(&script, 1.0f / 120.0f,
                                     (NativeControls){0});
     }
-    CHECK(coast.mode == GAME_FINISHED &&
-              coast.marble_position.x > finish_x + 0.5f &&
-              coast.time_remaining == finish_time_remaining &&
-              coast.elapsed == finish_elapsed &&
-              !has_event(&coast, GAME_EVENT_FINISH, NULL),
-          "opted-in finish motion coasts through without consuming race time");
-    policy_hash = native_game_state_hash(&coast);
-    coast_level.finish_rollthrough_enabled = false;
-    CHECK(native_game_state_hash(&coast) != policy_hash,
-          "deterministic state identity includes finish roll-through policy");
+    CHECK(script.mode == GAME_FINISHED &&
+              script.arcade_finish_body_steps_remaining == 0 &&
+              script.arcade_planar_body.velocity_x != 0,
+          "the thirtieth 30 Hz body remains in motion through tick 119");
+    native_game_update_controls(&script, 1.0f / 120.0f,
+                                (NativeControls){0});
+    rollout_raw_cells = (script.marble_position.x - finish_x) * 4.0f;
+    CHECK(script.arcade_planar_body.velocity_x == 0 &&
+              script.arcade_planar_body.velocity_y == 0 &&
+              script.marble_velocity.x == 0 &&
+              script.marble_velocity.y == 0 &&
+              rollout_raw_cells > 4.7f && rollout_raw_cells < 5.0f &&
+              script.time_remaining == finish_time_remaining &&
+              script.elapsed == finish_elapsed &&
+              !has_event(&script, GAME_EVENT_FINISH, NULL),
+          "thirty bodies stop at 1.00 s after %.3f raw cells with clock frozen "
+          "(body %d,%d velocity %.6f,%.6f clock %.6f/%.6f events %zu)",
+          rollout_raw_cells,
+          script.arcade_planar_body.velocity_x,
+          script.arcade_planar_body.velocity_y,
+          script.marble_velocity.x, script.marble_velocity.y,
+          script.time_remaining - finish_time_remaining,
+          script.elapsed - finish_elapsed, script.event_count);
+    stop_x = script.marble_position.x;
+    for (unsigned tick = 0; tick < 60; ++tick) {
+        native_game_update_controls(&script, 1.0f / 120.0f,
+                                    (NativeControls){0});
+    }
+    CHECK(script.marble_position.x == stop_x,
+          "the scripted finish pose stays hard-frozen after the stop");
 
-    native_game_init(&stop, &stop_level);
-    native_game_start(&stop);
-    stop.countdown_time = 0;
-    stop.marble_velocity.x = 2.0f;
-    native_game_update_controls(&stop, 1.0f / 120.0f,
+    policy_hash = native_game_state_hash(&script);
+    ++script_level.arcade_finish_velocity_x_q19;
+    CHECK(native_game_state_hash(&script) != policy_hash,
+          "state identity includes immutable finish-line and kick policy");
+    --script_level.arcade_finish_velocity_x_q19;
+    remaining_hash = native_game_state_hash(&script);
+    ++script.arcade_finish_body_steps_remaining;
+    CHECK(native_game_state_hash(&script) != remaining_hash,
+          "state identity includes mutable finish-script progress");
+
+    script.arcade_finish_body_steps_remaining = 0;
+    finish_line.coordinate = 0.01f;
+    script_level.arcade_physics_enabled = false;
+    script_level.finish_rollthrough_enabled = false;
+    script_level.spawn = (Vec3){0, 1.0f, 0.72f};
+    native_game_init(&probe, &script_level);
+    native_game_start(&probe);
+    probe.countdown_time = 0;
+    probe.marble_velocity.x = 2.0f;
+    native_game_update_controls(&probe, 1.0f / 120.0f,
                                 (NativeControls){0});
-    finish_x = stop.marble_position.x;
-    native_game_update_controls(&stop, 1.0f / 120.0f,
+    CHECK(probe.mode == GAME_PLAYING,
+          "finish-line tangent maximum is exclusive");
+
+    script_level.spawn = (Vec3){0.02f, 0, 0.72f};
+    native_game_init(&probe, &script_level);
+    native_game_start(&probe);
+    probe.countdown_time = 0;
+    probe.marble_velocity.x = -2.0f;
+    native_game_update_controls(&probe, 1.0f / 120.0f,
                                 (NativeControls){0});
-    CHECK(stop.mode == GAME_FINISHED && stop.marble_position.x == finish_x,
-          "legacy levels retain their frozen finish pose");
+    CHECK(probe.mode == GAME_PLAYING,
+          "a decoded finish line rejects reverse-direction crossings");
+
+    radial_level.goal = (Vec3){0.02f, 0, 0.72f};
+    radial_level.goal_radius = 0.10f;
+    native_game_init(&probe, &radial_level);
+    native_game_start(&probe);
+    probe.countdown_time = 0;
+    probe.marble_velocity.x = 2.0f;
+    native_game_update_controls(&probe, 1.0f / 120.0f,
+                                (NativeControls){0});
+    finish_x = probe.marble_position.x;
+    native_game_update_controls(&probe, 1.0f / 120.0f,
+                                (NativeControls){0});
+    CHECK(probe.mode == GAME_FINISHED &&
+              probe.marble_position.x == finish_x,
+          "legacy levels retain the radial trigger and frozen finish pose");
 }
 
 static bool drop_until_event(NativeGame *game, float drop_height,

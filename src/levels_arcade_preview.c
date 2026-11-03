@@ -5,9 +5,24 @@
 
 /*
  * Explicitly non-production wrappers around the ROM-free frozen preview
- * assets. Route, goal, material presentation and radius are estimates. The
- * immutable course data carries the reviewed terrain and preview proxy bars.
+ * assets. Route, visual goal marker, material presentation and radius are
+ * estimates. Finish crossings below are decoded arcade region boundaries.
+ * The immutable course data carries the reviewed terrain and preview bars.
  */
+static const NativeFinishLine practice_finish_lines[] = {
+    /* Encoded y=63/x=72..79: enter the finish region across raw y=64. */
+    {NATIVE_FINISH_AXIS_Y, 1, 16.0f, 18.0f, 20.0f},
+    /* Encoded y=68/x=72..79: enter from above across raw y=69. */
+    {NATIVE_FINISH_AXIS_Y, -1, 17.25f, 18.0f, 20.0f},
+    /* Encoded x=71/y=64..67: the normal route enters across raw x=72. */
+    {NATIVE_FINISH_AXIS_X, 1, 18.0f, 16.0f, 17.0f},
+};
+
+static const NativeFinishLine beginner_finish_lines[] = {
+    /* Encoded y=108/x=110..113: enter across raw y=109. */
+    {NATIVE_FINISH_AXIS_Y, 1, 27.25f, 27.5f, 28.5f},
+};
+
 static const NativeLevel arcade_preview_practice = {
     .name = "ARCADE TERRAIN PREVIEW - NOT EXACT: PRACTICE",
     .spawn = {4.375f, 4.375f, 0.0f},
@@ -19,6 +34,12 @@ static const NativeLevel arcade_preview_practice = {
     .arcade_physics_enabled = true,
     .local_respawn_enabled = true,
     .finish_rollthrough_enabled = true,
+    .finish_lines = practice_finish_lines,
+    .finish_line_count = sizeof(practice_finish_lines) /
+                         sizeof(practice_finish_lines[0]),
+    .arcade_finish_velocity_x_q19 = 0x1f000,
+    .arcade_finish_velocity_y_q19 = 0x01800,
+    .arcade_finish_body_steps = 30,
 };
 
 static const NativeLevel arcade_preview_beginner = {
@@ -31,7 +52,10 @@ static const NativeLevel arcade_preview_beginner = {
     .marble_radius = 0.155f,
     .arcade_physics_enabled = false,
     .local_respawn_enabled = true,
-    .finish_rollthrough_enabled = true,
+    .finish_rollthrough_enabled = false,
+    .finish_lines = beginner_finish_lines,
+    .finish_line_count = sizeof(beginner_finish_lines) /
+                         sizeof(beginner_finish_lines[0]),
 };
 
 static const NativeLevel *const preview_levels[NATIVE_ARCADE_PREVIEW_COUNT] = {

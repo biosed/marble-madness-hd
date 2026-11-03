@@ -110,6 +110,11 @@ static const NativeLevel beginner_level = {
     false,
     false,
     false,
+    NULL,
+    0,
+    0,
+    0,
+    0,
 };
 
 /*
@@ -162,6 +167,11 @@ static const NativeLevel intermediate_level = {
     false,
     false,
     false,
+    NULL,
+    0,
+    0,
+    0,
+    0,
 };
 
 const NativeLevel *native_beginner_level(void)

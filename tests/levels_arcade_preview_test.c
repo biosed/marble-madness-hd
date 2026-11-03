@@ -271,7 +271,35 @@ static void verify_level(size_t index, const char *slug)
     assert(native_arcade_preview_known_gaps(index) != NULL);
     assert(fabsf(level->marble_radius - 0.155f) < 0.000001f);
     assert(fabsf(level->time_limit - 60.0f) < 0.000001f);
-    assert(level->finish_rollthrough_enabled);
+    if (index == NATIVE_ARCADE_PREVIEW_PRACTICE) {
+        assert(level->finish_rollthrough_enabled);
+        assert(level->finish_line_count == 3);
+        assert(level->finish_lines[0].axis == NATIVE_FINISH_AXIS_Y);
+        assert(level->finish_lines[0].direction == 1);
+        assert(level->finish_lines[0].coordinate == 16.0f);
+        assert(level->finish_lines[0].tangent_min == 18.0f);
+        assert(level->finish_lines[0].tangent_max == 20.0f);
+        assert(level->finish_lines[1].axis == NATIVE_FINISH_AXIS_Y);
+        assert(level->finish_lines[1].direction == -1);
+        assert(level->finish_lines[1].coordinate == 17.25f);
+        assert(level->finish_lines[2].axis == NATIVE_FINISH_AXIS_X);
+        assert(level->finish_lines[2].direction == 1);
+        assert(level->finish_lines[2].coordinate == 18.0f);
+        assert(level->finish_lines[2].tangent_min == 16.0f);
+        assert(level->finish_lines[2].tangent_max == 17.0f);
+        assert(level->arcade_finish_velocity_x_q19 == 0x1f000);
+        assert(level->arcade_finish_velocity_y_q19 == 0x01800);
+        assert(level->arcade_finish_body_steps == 30);
+    } else {
+        assert(!level->finish_rollthrough_enabled);
+        assert(level->finish_line_count == 1);
+        assert(level->finish_lines[0].axis == NATIVE_FINISH_AXIS_Y);
+        assert(level->finish_lines[0].direction == 1);
+        assert(level->finish_lines[0].coordinate == 27.25f);
+        assert(level->finish_lines[0].tangent_min == 27.5f);
+        assert(level->finish_lines[0].tangent_max == 28.5f);
+        assert(level->arcade_finish_body_steps == 0);
+    }
 
     course = level->course;
     assert(course->route_count >= 2);

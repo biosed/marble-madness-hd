@@ -150,6 +150,23 @@ typedef struct NativeSurfaceSample {
     bool course_asset;
 } NativeSurfaceSample;
 
+typedef enum NativeFinishAxis {
+    NATIVE_FINISH_AXIS_X = 0,
+    NATIVE_FINISH_AXIS_Y = 1,
+} NativeFinishAxis;
+
+/*
+ * A directional, half-open finish segment in world space.  Direction is +1
+ * or -1 along axis; tangent_min is inclusive and tangent_max is exclusive.
+ */
+typedef struct NativeFinishLine {
+    NativeFinishAxis axis;
+    int direction;
+    float coordinate;
+    float tangent_min;
+    float tangent_max;
+} NativeFinishLine;
+
 typedef struct NativeLevel {
     const char *name;
     const CourseSurface *surfaces;
@@ -170,10 +187,17 @@ typedef struct NativeLevel {
     float marble_radius;
     /* Opt in to the fixed-point 30 Hz arcade motion adapter. */
     bool arcade_physics_enabled;
-    /* Keep a one-cell-lagged static course anchor for local respawn. */
+    /* Keep two completed static course cells as local respawn history. */
     bool local_respawn_enabled;
     /* Keep simulating hands-off marble motion after the finish trigger. */
     bool finish_rollthrough_enabled;
+    /* Optional exact finish crossings; absent levels keep the radial trigger. */
+    const NativeFinishLine *finish_lines;
+    size_t finish_line_count;
+    /* Optional exact 30 Hz arcade finish script in signed Q19 body units. */
+    int32_t arcade_finish_velocity_x_q19;
+    int32_t arcade_finish_velocity_y_q19;
+    uint32_t arcade_finish_body_steps;
 } NativeLevel;
 
 typedef enum GameMode {
@@ -280,6 +304,7 @@ typedef struct NativeGame {
     float air_max_clearance;
     bool air_over_void;
     float finish_time;
+    uint32_t arcade_finish_body_steps_remaining;
     Vec3 previous_steelie_position;
     Vec3 steelie_position;
     Vec3 steelie_velocity;

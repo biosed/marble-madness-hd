@@ -310,6 +310,10 @@ static void update_arcade_planar_body(NativeGame *game, float dt,
                 clamped_i8((int32_t)lroundf(level));
         }
         arcade_physics_planar_step(&game->arcade_planar_body, &step);
+        if (game->mode == GAME_FINISHED &&
+            game->arcade_finish_body_steps_remaining > 0) {
+            --game->arcade_finish_body_steps_remaining;
+        }
         target_x = arcade_position_to_world(
             game->arcade_planar_body.position_x);
         target_y = arcade_position_to_world(
@@ -437,6 +441,11 @@ static const NativeLevel practice_level = {
     false,
     false,
     false,
+    NULL,
+    0,
+    0,
+    0,
+    0,
 };
 
 const NativeLevel *native_practice_level(void)
@@ -1195,6 +1204,7 @@ void native_game_start_with_carry(NativeGame *game, float carried_time)
     game->shatter_position = game->marble_position;
     game->fall_time = 0;
     game->finish_time = 0;
+    game->arcade_finish_body_steps_remaining = 0;
     game->falls = 0;
     game->event_count = 0;
     game->grounded = true;
@@ -2197,6 +2207,110 @@ static void resolve_edge_contacts(NativeGame *game)
     }
 }
 
+static bool finish_line_crossed(const NativeGame *game,
+                                const NativeFinishLine *line)
+{
+    float previous_axis;
+    float current_axis;
+    float previous_tangent;
+    float current_tangent;
+    float fraction;
+    float tangent;
+
+    if (line->axis == NATIVE_FINISH_AXIS_X) {
+        previous_axis = game->previous_marble_position.x;
+        current_axis = game->marble_position.x;
+        previous_tangent = game->previous_marble_position.y;
+        current_tangent = game->marble_position.y;
+    } else if (line->axis == NATIVE_FINISH_AXIS_Y) {
+        previous_axis = game->previous_marble_position.y;
+        current_axis = game->marble_position.y;
+        previous_tangent = game->previous_marble_position.x;
+        current_tangent = game->marble_position.x;
+    } else {
+        return false;
+    }
+
+    if (line->direction > 0) {
+        if (!(previous_axis < line->coordinate &&
+              current_axis >= line->coordinate)) {
+            return false;
+        }
+    } else if (line->direction < 0) {
+        if (!(previous_axis >= line->coordinate &&
+              current_axis < line->coordinate)) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    fraction = (line->coordinate - previous_axis) /
+               (current_axis - previous_axis);
+    tangent = previous_tangent +
+              (current_tangent - previous_tangent) * fraction;
+    return tangent >= line->tangent_min && tangent < line->tangent_max;
+}
+
+static bool finish_triggered(const NativeGame *game)
+{
+    size_t i;
+    if (!game->grounded) return false;
+    if (game->level->finish_lines != NULL &&
+        game->level->finish_line_count > 0) {
+        for (i = 0; i < game->level->finish_line_count; ++i) {
+            if (finish_line_crossed(game, &game->level->finish_lines[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+    {
+        float dx = game->marble_position.x - game->level->goal.x;
+        float dy = game->marble_position.y - game->level->goal.y;
+        return dx * dx + dy * dy <=
+               game->level->goal_radius * game->level->goal_radius;
+    }
+}
+
+static bool arcade_finish_script_configured(const NativeGame *game)
+{
+    return game->level->finish_rollthrough_enabled &&
+           game->level->arcade_physics_enabled &&
+           game->level->arcade_finish_body_steps > 0;
+}
+
+static void begin_arcade_finish_script(NativeGame *game)
+{
+    if (!arcade_finish_script_configured(game)) return;
+    sync_arcade_planar_body(game);
+    game->arcade_planar_body.velocity_x =
+        game->level->arcade_finish_velocity_x_q19;
+    game->arcade_planar_body.velocity_y =
+        game->level->arcade_finish_velocity_y_q19;
+    game->marble_velocity.x = (float)(
+        (double)game->arcade_planar_body.velocity_x /
+        arcade_velocity_units_per_world_second);
+    game->marble_velocity.y = (float)(
+        (double)game->arcade_planar_body.velocity_y /
+        arcade_velocity_units_per_world_second);
+    game->arcade_body_time = 0;
+    game->arcade_trackball_x = 0;
+    game->arcade_trackball_y = 0;
+    game->arcade_finish_body_steps_remaining =
+        game->level->arcade_finish_body_steps;
+}
+
+static void stop_arcade_finish_script(NativeGame *game)
+{
+    game->arcade_planar_body.velocity_x = 0;
+    game->arcade_planar_body.velocity_y = 0;
+    game->marble_velocity.x = 0;
+    game->marble_velocity.y = 0;
+    game->marble_velocity.z = 0;
+    game->marble_angular_velocity = (Vec3){0, 0, 0};
+}
+
 static void update_playing(NativeGame *game, float dt, float input_x,
                            float input_y)
 {
@@ -2598,18 +2712,14 @@ static void update_playing(NativeGame *game, float dt, float input_x,
     }
 
     advance_race_clock(game, dt);
-    if (game->mode == GAME_PLAYING) {
-        float dx = game->marble_position.x - game->level->goal.x;
-        float dy = game->marble_position.y - game->level->goal.y;
-        if (game->grounded && dx * dx + dy * dy <=
-                                  game->level->goal_radius * game->level->goal_radius) {
-            game->mode = GAME_FINISHED;
-            game->finish_time = game->elapsed;
-            emit_event(game, GAME_EVENT_FINISH, game->marble_position,
-                       (Vec3){0, 0, 1}, game->time_remaining,
-                       game->current_surface,
-                       game_surface_material(game));
-        }
+    if (game->mode == GAME_PLAYING && finish_triggered(game)) {
+        game->mode = GAME_FINISHED;
+        game->finish_time = game->elapsed;
+        begin_arcade_finish_script(game);
+        emit_event(game, GAME_EVENT_FINISH, game->marble_position,
+                   (Vec3){0, 0, 1}, game->time_remaining,
+                   game->current_surface,
+                   game_surface_material(game));
     }
 }
 
@@ -2680,7 +2790,18 @@ void native_game_update_controls(NativeGame *game, float dt,
         }
     } else if (game->mode == GAME_FINISHED &&
                game->level->finish_rollthrough_enabled) {
-        update_playing(game, dt, 0, 0);
+        if (arcade_finish_script_configured(game)) {
+            if (game->arcade_finish_body_steps_remaining > 0 ||
+                game->arcade_body_time > 0.000001f) {
+                update_playing(game, dt, 0, 0);
+                if (game->arcade_finish_body_steps_remaining == 0 &&
+                    game->arcade_body_time <= 0.000001f) {
+                    stop_arcade_finish_script(game);
+                }
+            }
+        } else {
+            update_playing(game, dt, 0, 0);
+        }
     }
     game->marble_orientation = quaternion_integrate(
         game->marble_orientation, game->marble_angular_velocity, dt);
@@ -2761,6 +2882,27 @@ uint64_t native_game_state_hash(const NativeGame *game)
                       sizeof(game->level->local_respawn_enabled));
     hash = hash_bytes(hash, &game->level->finish_rollthrough_enabled,
                       sizeof(game->level->finish_rollthrough_enabled));
+    hash = hash_bytes(hash, &game->level->finish_line_count,
+                      sizeof(game->level->finish_line_count));
+    for (size_t i = 0;
+         game->level->finish_lines != NULL &&
+         i < game->level->finish_line_count;
+         ++i) {
+        const NativeFinishLine *line = &game->level->finish_lines[i];
+        hash = hash_bytes(hash, &line->axis, sizeof(line->axis));
+        hash = hash_bytes(hash, &line->direction, sizeof(line->direction));
+        hash = hash_bytes(hash, &line->coordinate, sizeof(line->coordinate));
+        hash = hash_bytes(hash, &line->tangent_min,
+                          sizeof(line->tangent_min));
+        hash = hash_bytes(hash, &line->tangent_max,
+                          sizeof(line->tangent_max));
+    }
+    hash = hash_bytes(hash, &game->level->arcade_finish_velocity_x_q19,
+                      sizeof(game->level->arcade_finish_velocity_x_q19));
+    hash = hash_bytes(hash, &game->level->arcade_finish_velocity_y_q19,
+                      sizeof(game->level->arcade_finish_velocity_y_q19));
+    hash = hash_bytes(hash, &game->level->arcade_finish_body_steps,
+                      sizeof(game->level->arcade_finish_body_steps));
     hash = hash_bytes(hash, &game->arcade_planar_body,
                       sizeof(game->arcade_planar_body));
     hash = hash_bytes(hash, &game->arcade_vertical_body,
@@ -2801,6 +2943,8 @@ uint64_t native_game_state_hash(const NativeGame *game)
     hash = hash_bytes(hash, &game->air_over_void,
                       sizeof(game->air_over_void));
     hash = hash_bytes(hash, &game->finish_time, sizeof(game->finish_time));
+    hash = hash_bytes(hash, &game->arcade_finish_body_steps_remaining,
+                      sizeof(game->arcade_finish_body_steps_remaining));
     hash = hash_bytes(hash, &game->camera_x, sizeof(game->camera_x));
     hash = hash_bytes(hash, &game->camera_y, sizeof(game->camera_y));
     hash = hash_bytes(hash, &game->current_surface,
