@@ -45,6 +45,7 @@ FEATURE_RENDER_MASKS = 1 << 5
 FEATURE_ZERO_SENTINEL = 1 << 6
 FEATURE_TERRAIN_RISERS = 1 << 7
 FEATURE_WALL_COLLISION_BOXES = 1 << 8
+FEATURE_ARCADE_TERRAIN_STEPS = 1 << 9
 BASE_FEATURES = (
     FEATURE_CELL_CORNERS_I32 | FEATURE_RENDER_MASKS | FEATURE_ZERO_SENTINEL
 )
@@ -151,9 +152,9 @@ SPECS = {
 # not an arcade-authored checkpoint or timing claim.
 BEGINNER_ROUTE_CELL_SECTIONS = (
     (
-        (27, 13), (23, 17), (23, 23), (25, 25), (25, 32),
+        (27, 13), (23, 15), (23, 17), (23, 23), (25, 24), (25, 25), (25, 32),
         (24, 33), (24, 34), (33, 34), (34, 35), (35, 35),
-        (36, 36), (45, 36), (45, 43), (54, 52), (59, 52),
+        (36, 36), (38, 36), (47, 41), (48, 47), (54, 52), (59, 52),
         (62, 55), (62, 64), (63, 65), (63, 67), (64, 68),
         (65, 68), (65, 62), (67, 60), (67, 59), (68, 59),
         (68, 65), (70, 67), (71, 67), (71, 65), (73, 63),
@@ -629,7 +630,8 @@ def _build_course(
             BASE_FEATURES |
             (FEATURE_EXPLICIT_WALLS if walls else 0) |
             (FEATURE_TERRAIN_RISERS if name == "practice" else 0) |
-            (FEATURE_WALL_COLLISION_BOXES if walls else 0)
+            (FEATURE_WALL_COLLISION_BOXES if walls else 0) |
+            (FEATURE_ARCADE_TERRAIN_STEPS if name == "beginner" else 0)
         ),
         "format": "marble-course",
         "name": f"ARCADE {name.upper()} TERRAIN PREVIEW - ESTIMATED GAMEPLAY",

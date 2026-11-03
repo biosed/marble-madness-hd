@@ -51,6 +51,7 @@ typedef enum NativeCourseFeature {
     NATIVE_COURSE_FEATURE_ZERO_SENTINEL    = UINT32_C(1) << 6,
     NATIVE_COURSE_FEATURE_TERRAIN_RISERS   = UINT32_C(1) << 7,
     NATIVE_COURSE_FEATURE_WALL_COLLISION_BOXES = UINT32_C(1) << 8,
+    NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS = UINT32_C(1) << 9,
 } NativeCourseFeature;
 
 #define NATIVE_COURSE_SUPPORTED_FEATURES                                 \
@@ -62,7 +63,8 @@ typedef enum NativeCourseFeature {
      NATIVE_COURSE_FEATURE_RENDER_MASKS |                               \
      NATIVE_COURSE_FEATURE_ZERO_SENTINEL |                              \
      NATIVE_COURSE_FEATURE_TERRAIN_RISERS |                             \
-     NATIVE_COURSE_FEATURE_WALL_COLLISION_BOXES)
+     NATIVE_COURSE_FEATURE_WALL_COLLISION_BOXES |                       \
+     NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS)
 
 typedef enum NativeCourseTypeFlag {
     NATIVE_COURSE_TYPE_RENDER_TOP     = UINT32_C(1) << 0,
@@ -511,6 +513,47 @@ bool native_course_terrain_riser_face_with_overlay(
     uint32_t patch_id, uint32_t cell_index, uint16_t subindex,
     NativeCourseFace *face);
 
+/*
+ * The arcade's terrain edge rule for one marble position, evaluated from
+ * effective cell corners and the marble's Z only (ROM 0x1C676, 0x1B5C2,
+ * 0x160F6). Words are the ROM's: 8 position words per cell, and absolute raw
+ * heights with 0x4000 at the course origin and 0 for a corner with no floor.
+ * Only the low 16 bits of each input and each effective corner are used,
+ * compared as signed words, and height arithmetic wraps modulo 2^16, as the
+ * 68010's does. The course's support query takes the marble's previous cell
+ * for the lip from its preferred face.
+ */
+enum {
+    NATIVE_COURSE_STEP_WEST = 0,
+    NATIVE_COURSE_STEP_NORTH = 1,
+    NATIVE_COURSE_STEP_EAST = 2,
+    NATIVE_COURSE_STEP_SOUTH = 3,
+};
+
+typedef struct NativeCourseTerrainStepEval {
+    /* 0 flush; 1,2 neighbour high; 3,4 this cell high; even: neighbour flat. */
+    uint8_t edge_flag[4];
+    /* Edge height relative to z_word, valid where edge_flag is nonzero. */
+    int16_t edge_height[4];
+    /* Bits 0..3 a diagonal cell's corner is highest, bits 4..7 this cell's. */
+    uint8_t corner_bits;
+    /* Corner heights H4..H7 relative to z_word, valid where a bit selects them. */
+    int16_t corner_height[4];
+    /* +1 forces velocity >= 0, -1 forces velocity <= 0, 0 leaves it alone. */
+    int8_t x_rule;
+    int8_t y_rule;
+    /* Cardinal lip bits of 0x160F6: West 1, North 2, East 4, South 8. */
+    uint8_t lip_bits;
+    /* Where lip_bits is nonzero: the Z word the lip holds the marble at. */
+    int16_t lip_z_word;
+} NativeCourseTerrainStepEval;
+
+bool native_course_terrain_step_eval(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    int32_t x_word, int32_t y_word,
+    int32_t previous_x_word, int32_t previous_y_word,
+    int32_t z_word, NativeCourseTerrainStepEval *eval);
+
 /* Samples an enabled, upward-facing top triangle at world-space X/Y. */
 bool native_course_sample_top(const NativeCourseAsset *asset,
                               NativeFaceRef ref, double x, double y,
@@ -537,6 +580,11 @@ bool native_course_resolve_sphere_walls(const NativeCourseAsset *asset,
  * Resolve solid undersides, derived wall-column sides and arcade-height
  * terrain risers in a fixed order, then authored explicit walls. Reserved
  * visual fascia geometry is not included.
+ *
+ * With NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS the arcade's terrain edge
+ * rule runs first: each axis it stops restores to its earlier coordinate and
+ * reverses that velocity, with no radius, end cap or lower Z limit. This legacy
+ * call has no earlier position, so it steps back one 1/120 s tick.
  */
 bool native_course_resolve_sphere_barriers(const NativeCourseAsset *asset,
                                            NativeCourseVec3 *position,

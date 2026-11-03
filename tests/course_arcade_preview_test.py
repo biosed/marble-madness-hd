@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -22,18 +23,18 @@ BUILDER_PATH = (
 COMPILER_PATH = ROOT / "tools" / "compile_courses.py"
 EXPECTED_JSON_SHA256 = {
     "practice": "851908ceb0f0ed186122bc944db105da58ca8992a86ed217193165bfbf582705",
-    "beginner": "114b20284c84c0d98cb0c529dbe786a24074e623cf7c2ef7ac5c27aeea013959",
-    "manifest": "fc4fe5d3a32af9b3d0fe62f8c6aec50a5fb6f5edb26b7fbe9fe9310121bd4ceb",
+    "beginner": "f3adcddfba928bad1d6dcd838cb0f1cee6b0cda05dbb4d6a45c789e26cec612e",
+    "manifest": "a8a371a9cce9adf51734acb2fe4527c9b32fa3bd93fc3a97b15d9ec93bfe9857",
 }
 EXPECTED_GENERATED_SHA256 = {
     "native_course_arcade_preview_practice.c": "22c9d9fd9d23ba288a51f78f9eae7cc4f4ad57ff91481d4a482a445feb81937d",
     "native_course_arcade_preview_practice.h": "582c75bef5460334ce3469a06cf48f034a634f4451f0b5a0312ed6c2c5d48dc6",
-    "native_course_arcade_preview_beginner.c": "6c15133ff05d7b95962c5c1a91865e8b9c11070ba7818e5656782fd16c92a32a",
+    "native_course_arcade_preview_beginner.c": "0209d56aff2389b7281f8676054c96520cae74e51773217d063b95793c7f2caa",
     "native_course_arcade_preview_beginner.h": "aaf3d6f948163281a441eb40de4309d05a345777dd65f0cd9e6974df6e13938e",
 }
 EXPECTED_CONTENT_HASHES = {
     "practice": 0x61B4740925E5A40B,
-    "beginner": 0x1D46FB58F11EB9A4,
+    "beginner": 0xC55DFB5534FAB531,
 }
 
 
@@ -198,10 +199,10 @@ class ArcadePreviewCourseTests(unittest.TestCase):
                 estimated = level["estimated_gameplay"]
                 if positions is None:
                     positions = estimated["route_positions_q"]
-                    self.assertEqual(len(positions), 49)
+                    self.assertEqual(len(positions), 52)
                     self.assertEqual(positions[0], [1760, 864, -48])
-                    self.assertEqual(positions[37], [5472, 5536, -1664])
-                    self.assertEqual(positions[38], [5408, 5856, -2048])
+                    self.assertEqual(positions[40], [5472, 5536, -1664])
+                    self.assertEqual(positions[41], [5408, 5856, -2048])
                     self.assertEqual(positions[-1], [7136, 7008, -2144])
                 else:
                     self.assertEqual(estimated["route_positions_q"], positions)
@@ -226,6 +227,27 @@ class ArcadePreviewCourseTests(unittest.TestCase):
             self.manifest["presentation"], "neutral original preview presentation only"
         )
         self.assertFalse(self.manifest["production"]["native_course_ready"])
+
+    def test_arcade_terrain_steps_need_the_decoded_contract(self) -> None:
+        steps = BUILDER.FEATURE_ARCADE_TERRAIN_STEPS
+        self.assertNotEqual(self.beginner["feature_flags"] & steps, 0)
+        self.assertEqual(self.practice["feature_flags"] & steps, 0)
+        self.assertEqual(self.beginner["walls"], [])
+
+        def rejected(source: dict, message: str) -> None:
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                path = root / "course.json"
+                path.write_bytes(BUILDER.canonical_bytes(source))
+                with self.assertRaisesRegex(COMPILER.CourseError, message):
+                    COMPILER.compile_course(path, root / "generated", False)
+
+        with_risers = json.loads(BUILDER.canonical_bytes(self.beginner))
+        with_risers["feature_flags"] |= BUILDER.FEATURE_TERRAIN_RISERS
+        rejected(with_risers, "replace terrain risers")
+        practice = json.loads(BUILDER.canonical_bytes(self.practice))
+        practice["feature_flags"] |= steps
+        rejected(practice, "replace terrain risers")
 
     def test_practice_has_ten_corroborated_proxies_and_beginner_has_none(self) -> None:
         practice = self.manifest_by_symbol["arcade_preview_practice"]

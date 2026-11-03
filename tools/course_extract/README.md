@@ -67,6 +67,58 @@ python3 tools/course_extract/verify_floor.py \
 requires both the image and runs directory explicitly and fails when a named
 capture is absent.
 
+## Beginner terrain step rule
+
+`NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS` runs the arcade's own terrain edge
+rule from effective cell corners and the marble's Z. There is no per-edge data:
+the preview builder only sets the bit, and only for Beginner, whose decoded
+course is one origin patch of 64 Q int32 corner cells with a zero sentinel. It
+replaces terrain risers, so the two cannot be combined. Words are the ROM's:
+8 position words per cell, and raw heights absolute at `0x4000 + Q/8`.
+
+- Edge flags and heights (ROM `0x1C676`): 0 flush, 1 and 2 neighbour high, 3 and
+  4 this cell high; the even values have a flat neighbour and read one corner.
+  East and South sample the far base, which sets each edge's eighths.
+- Reflection (ROM `0x1B5C2`, axis restore `0x1B8B2..0x1B8DE`): a flag 1 or 2
+  side fires only strictly inside its half cell, West `fa<4`, South `fb<4`, East
+  `fa>4`, North `fb>4`, and only at `h>=4`. Eighth 4 never fires. A flag of 3 or
+  4 at `h>=4` fires on the body that enters a higher cell. The corner rule uses
+  bits 0..7 with heights H4..H7. Only velocity into the wall reflects: the axis
+  restores to its earlier coordinate and that speed reverses, with no radius, no
+  end cap and no lower Z limit, so a marble cannot pass under a deck.
+- Lip (ROM `0x160F6`, table `0x2398C`): a flag 1 or 2 side with `0<=h<=3` inside
+  its half cell holds Z at `[0,0,1,2]` below the edge, by the distance in eighths,
+  unless the marble arrived from the opposite side of the cell.
+
+The evaluator reads only the low 16 bits of each input word and each effective
+corner, compares them as signed words, and wraps height arithmetic modulo 2^16,
+as the 68010 does. The gameplay wrappers fail
+closed: a world position or Z with no 16-bit word gets no reflection and no lip.
+
+Replaying logged MAME bodies, driven by input only, through the production C
+gave no flag, height or corner disagreement and no false reflection either way:
+Beginner 271,786 compared bodies, 15,331 reflections; Practice 55,771 compared
+bodies, 4,047 reflections. Bodies beside Beginner's moving terrain or in the ROM's
+band-limit strip are excluded. Practice does not enable the rule; it keeps its
+risers and proxies.
+
+Known limits, each deliberate:
+
+- Diagonal lip bits and the void-edge lip are left out. So is any lip exclusion
+  for a marble that is airborne: the native support query has no such state.
+- The separate `+/-0x2400` eighth-4 impulse is not added: no handler or order
+  has been proved for it.
+- The frozen preview has no dynamic B2 `y=56` wall. The rule reads the corner
+  overlay, and that behaviour is tested at the course layer only.
+- Beginner motion stays legacy, so a stopped axis steps back one 1/120 s tick
+  rather than to the arcade's 30 Hz body start, and native Z is not ROM Z.
+- The lip's arrival exclusion takes the previous cell from the support query's
+  preferred face, which is where the marble last stood: one 1/120 s tick back
+  on the ground. The arcade's is one 30 Hz body back, so the native exclusion
+  needs about four times the speed to reach the half cell in one step. Matching
+  the arcade's window would need `native_game.c` to pass the body start.
+- Side faces are not rendered by this rule, so low-side wedges remain visible.
+
 ## Practice/Beginner dynamic owners
 
 The reviewed mutable-terrain evidence is reproducible from the same assembled

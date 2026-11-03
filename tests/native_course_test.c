@@ -1769,6 +1769,203 @@ static void test_malformed_data(void)
     }
 }
 
+/* Four flat cells at word 0x4000 unless a test changes them. */
+static void step_word_fixture(int32_t corners[16], NativeCoursePatch *patch,
+                              NativeCoursePatchExtension *patch_extension,
+                              NativeCourseExtension *extension,
+                              NativeCourseAsset *asset)
+{
+    memset(corners, 0, sizeof(int32_t) * 16);
+    *patch = (NativeCoursePatch){
+        .id = 91, .columns = 2, .rows = 2, .cell_size_q = 64,
+        .flags = NATIVE_COURSE_PATCH_CELL_CORNERS_I32,
+        .corner_height_count = 16, .cell_count = 4,
+    };
+    *patch_extension = (NativeCoursePatchExtension){
+        .zero_sentinel_delta_q = -131072,
+        .flags = NATIVE_COURSE_PATCH_EXT_ZERO_SENTINEL,
+    };
+    *extension = (NativeCourseExtension){
+        .byte_size = sizeof(*extension),
+        .cell_corner_deltas_q32 = corners,
+        .cell_corner_delta_q32_count = 16,
+        .patch_extensions = patch_extension,
+        .patch_extension_count = 1,
+    };
+    *asset = (NativeCourseAsset){
+        .required_features = NATIVE_COURSE_FEATURE_CELL_CORNERS_I32 |
+                             NATIVE_COURSE_FEATURE_ZERO_SENTINEL |
+                             NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS,
+        .patches = patch, .patch_count = 1,
+        .extension = extension,
+    };
+}
+
+static void test_arcade_terrain_step_corner_words(void)
+{
+    enum {
+        WORD_ZERO_Q = 393216,     /* 0x4000 + Q/8 = 0x10000 */
+        SAME_WORD_Q = 524288,     /* 0x4000 + Q/8 = 0x14000 */
+        SIGNED_LOW_Q = 163840,    /* 0x4000 + Q/8 = 0x9000, signed -0x7000 */
+        TOP_WORD_Q = 131064,      /* 0x4000 + Q/8 = 0x7FFF */
+    };
+    int32_t corners[16];
+    NativeCoursePatch patch;
+    NativeCoursePatchExtension patch_extension;
+    NativeCourseExtension extension;
+    NativeCourseAsset asset;
+    NativeCourseTerrainStepEval eval;
+    NativeCourseTerrainStepEval sentinel_eval;
+
+    puts("arcade terrain step corners are compared as signed words");
+    /* Cells: (0,0)=0, (1,0)=1, (0,1)=2, (1,1)=3; corners P00,P10,P01,P11. */
+    step_word_fixture(corners, &patch, &patch_extension, &extension, &asset);
+    for (int corner = 4; corner < 8; ++corner) corners[corner] = SAME_WORD_Q;
+    CHECK(native_course_terrain_step_eval(&asset, NULL, 6, 4, 4, 4, 0x4000, &eval) &&
+              eval.edge_flag[NATIVE_COURSE_STEP_EAST] == 0 &&
+              eval.edge_height[NATIVE_COURSE_STEP_EAST] == 0 &&
+              eval.lip_bits == 0 && eval.x_rule == 0,
+          "a neighbour exactly +0x10000 raw up is the same word: no edge, no lip");
+
+    step_word_fixture(corners, &patch, &patch_extension, &extension, &asset);
+    for (int corner = 4; corner < 8; ++corner) corners[corner] = SIGNED_LOW_Q;
+    CHECK(native_course_terrain_step_eval(&asset, NULL, 6, 4, 4, 4, 0x4000, &eval) &&
+              eval.edge_flag[NATIVE_COURSE_STEP_EAST] == 4 &&
+              eval.lip_bits == 0 && eval.x_rule == 0,
+          "a neighbour at word 0x9000 orders below word 0x4000");
+    CHECK(native_course_terrain_step_eval(&asset, NULL, 11, 4, 12, 4,
+                                          0x4000 - 8, &eval) &&
+              eval.edge_flag[NATIVE_COURSE_STEP_WEST] == 2 &&
+              eval.edge_height[NATIVE_COURSE_STEP_WEST] == 8 && eval.x_rule == 1,
+          "and from that cell, word 0x4000 is the higher neighbour");
+
+    step_word_fixture(corners, &patch, &patch_extension, &extension, &asset);
+    for (int corner = 4; corner < 8; ++corner) corners[corner] = WORD_ZERO_Q;
+    CHECK(native_course_terrain_step_eval(&asset, NULL, 6, 4, 4, 4, 0x4000, &eval),
+          "a corner whose low word is 0 evaluates");
+    for (int corner = 4; corner < 8; ++corner) corners[corner] = -131072;
+    CHECK(native_course_terrain_step_eval(&asset, NULL, 6, 4, 4, 4, 0x4000,
+                                          &sentinel_eval) &&
+              memcmp(&eval, &sentinel_eval, sizeof(eval)) == 0,
+          "and it reads exactly as the no-floor sentinel");
+
+    /* The vertex shared by all four cells is (0,0) P11. */
+    step_word_fixture(corners, &patch, &patch_extension, &extension, &asset);
+    corners[12] = TOP_WORD_Q;
+    CHECK(native_course_terrain_step_eval(&asset, NULL, 6, 6, 6, 6, 0x4000, &eval) &&
+              (eval.corner_bits & 0x02) != 0 &&
+              eval.corner_height[1] == 0x7FFF - 0x4000,
+          "control: a diagonal corner at word 0x7FFF is the highest");
+    corners[12] = SAME_WORD_Q;
+    CHECK(native_course_terrain_step_eval(&asset, NULL, 6, 6, 6, 6, 0x4000, &eval) &&
+              (eval.corner_bits & 0x22) == 0,
+          "a diagonal corner +0x10000 raw up ties, so that vertex has no corner bit");
+    corners[12] = SIGNED_LOW_Q;
+    CHECK(native_course_terrain_step_eval(&asset, NULL, 6, 6, 6, 6, 0x4000, &eval) &&
+              (eval.corner_bits & 0x02) == 0,
+          "a diagonal corner at word 0x9000 is not the highest");
+    corners[9] = corners[6] = -128; /* (0,1) P10 and (1,0) P01 drop 16 raw. */
+    CHECK(native_course_terrain_step_eval(&asset, NULL, 6, 6, 6, 6, 0x4000, &eval) &&
+              (eval.corner_bits & 0x20) != 0 && (eval.corner_bits & 0x02) == 0 &&
+              eval.corner_height[1] == 0,
+          "so this cell's own corner is, over a signed-low diagonal");
+}
+
+static void test_arcade_terrain_step_contract(void)
+{
+    NativeCourseType types[2] = {
+        {0, 0, 0, 0, 0},
+        {1, 0, 0, 0,
+         NATIVE_COURSE_TYPE_RENDER_TOP |
+         NATIVE_COURSE_TYPE_TOP_COLLISION},
+    };
+    NativeCoursePatch patch = {
+        .id = 90, .columns = 2, .rows = 1, .cell_size_q = 64,
+        .flags = NATIVE_COURSE_PATCH_CELL_CORNERS_I32,
+        .corner_height_count = 8, .cell_count = 2,
+    };
+    /* Cell 1 stands ten raw heights above cell 0. */
+    int32_t corners[8] = {0, 0, 0, 0, 80, 80, 80, 80};
+    uint8_t render_masks[2] = {3, 3};
+    NativeCourseCell cells[2] = {
+        {.region_id = 1, .type_id = 1, .triangle_mask = 3},
+        {.region_id = 1, .type_id = 1, .triangle_mask = 3},
+    };
+    NativeCoursePatchExtension patch_extension = {
+        .zero_sentinel_delta_q = -131072,
+        .flags = NATIVE_COURSE_PATCH_EXT_ZERO_SENTINEL,
+    };
+    NativeCourseExtension extension = {
+        .byte_size = sizeof(extension),
+        .cell_corner_deltas_q32 = corners,
+        .cell_corner_delta_q32_count = 8,
+        .render_triangle_masks = render_masks,
+        .render_triangle_mask_count = 2,
+        .patch_extensions = &patch_extension,
+        .patch_extension_count = 1,
+    };
+    NativeCourseAsset asset = {
+        .required_features = NATIVE_COURSE_FEATURE_CELL_CORNERS_I32 |
+                             NATIVE_COURSE_FEATURE_RENDER_MASKS |
+                             NATIVE_COURSE_FEATURE_ZERO_SENTINEL |
+                             NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS,
+        .types = types, .type_count = 2,
+        .patches = &patch, .patch_count = 1,
+        .cells = cells, .cell_count = 2,
+        .extension = &extension,
+    };
+    NativeCourseAsset malformed = native_course_fixture;
+    NativeCourseExtension empty = {.byte_size = sizeof(empty)};
+    NativeCourseValidationResult result;
+    NativeCourseTerrainStepEval eval;
+
+    puts("arcade terrain step rule");
+    malformed.required_features |= NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS;
+    malformed.content_hash = native_course_content_hash(&malformed);
+    CHECK(!native_course_validate(&malformed, &result) &&
+              result.code == NATIVE_COURSE_INVALID_FEATURES,
+          "the terrain step feature requires v1.1");
+    malformed.version_minor = NATIVE_COURSE_VERSION_MINOR_EXTENDED;
+    malformed.extension = &empty;
+    malformed.content_hash = native_course_content_hash(&malformed);
+    CHECK(!native_course_validate(&malformed, &result) &&
+              result.code == NATIVE_COURSE_INVALID_FEATURES,
+          "the terrain step feature requires its one-patch corner contract");
+    CHECK(!native_course_terrain_step_eval(&native_course_fixture, NULL, 0, 0,
+                                           0, 0, 0x4000, &eval),
+          "the rule does not evaluate a course outside its contract");
+
+    CHECK(native_course_terrain_step_eval(&asset, NULL, 5, 4, 4, 4, 0x4000,
+                                          &eval) &&
+              eval.edge_flag[NATIVE_COURSE_STEP_EAST] == 2 &&
+              eval.edge_height[NATIVE_COURSE_STEP_EAST] == 10 &&
+              eval.x_rule == -1 && eval.y_rule == 0,
+          "any course's corners give the East rule past the low cell's midpoint");
+    CHECK(native_course_terrain_step_eval(&asset, NULL, 4, 4, 3, 4, 0x4000,
+                                          &eval) &&
+              eval.x_rule == 0,
+          "the midpoint itself is free");
+    {
+        NativeCourseVec3 position = {5.5f / 32.0f, 4.5f / 32.0f, 0.155f};
+        NativeCourseVec3 velocity = {1.0f, 0.25f, -0.5f};
+        float restored = position.x - 1.0f / 120.0f;
+        CHECK(native_course_resolve_sphere_barriers(&asset, &position, &velocity,
+                                                    0.155f) &&
+                  position.x == restored && velocity.x == -1.0f &&
+                  position.y == 4.5f / 32.0f && velocity.y == 0.25f &&
+                  position.z == 0.155f && velocity.z == -0.5f,
+              "the barrier restores the stopped axis and reverses only that speed");
+    }
+    {
+        NativeCourseVec3 position = {5.5f / 32.0f, 4.5f / 32.0f, 0.155f};
+        NativeCourseVec3 velocity = {-1.0f, 0.25f, 0.0f};
+        CHECK(!native_course_resolve_sphere_barriers(&asset, &position, &velocity,
+                                                     0.155f) &&
+                  velocity.x == -1.0f,
+              "a marble moving away from the edge is free");
+    }
+}
+
 int main(void)
 {
     test_identity_and_validation();
@@ -1782,6 +1979,8 @@ int main(void)
     test_wall_broadphase_equivalence();
     test_course_barrier_collision();
     test_terrain_riser_collision();
+    test_arcade_terrain_step_contract();
+    test_arcade_terrain_step_corner_words();
     test_raw_zero_terrain_side();
     test_malformed_data();
     if (failures != 0) {

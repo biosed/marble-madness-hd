@@ -1302,6 +1302,537 @@ bool native_course_sample_top(const NativeCourseAsset *asset,
                                                  sample);
 }
 
+static int32_t arcade_position_word(float value)
+{
+    double word = floor((double)value * 32.0);
+    double wrapped;
+    int32_t bits;
+    if (word >= -32768.0 && word <= 32767.0) return (int32_t)word;
+    wrapped = fmod(word, 65536.0);
+    if (wrapped < 0.0) wrapped += 65536.0;
+    bits = (int32_t)wrapped;
+    return bits >= 32768 ? bits - 65536 : bits;
+}
+
+/*
+ * The arcade terrain edge rule. Everything below reads effective corners and
+ * the marble's state; there is no per-edge data. The arcade contract needs one
+ * patch whose cells are the ROM's: 64 Q square, at the origin in X and Y.
+ */
+enum {
+    STEP_WORDS_PER_CELL_LOG2 = 3,
+    STEP_Z_ORIGIN_WORD = 0x4000,
+    STEP_MAX_CELL = 0x7FFF >> STEP_WORDS_PER_CELL_LOG2,
+};
+
+static const int8_t step_lip_table[5] = {0, 0, 1, 2, 4}; /* ROM 0x2398C */
+
+/* 68010 word arithmetic: modulo 2^16, read back as signed. */
+static int16_t step_word_bits(uint32_t value)
+{
+    uint16_t bits = (uint16_t)value;
+    return bits >= 0x8000u ? (int16_t)((int32_t)bits - 0x10000) : (int16_t)bits;
+}
+
+static int16_t step_s16(int32_t value)
+{
+    return step_word_bits((uint32_t)value);
+}
+
+static int16_t step_word_add(int32_t a, int32_t b)
+{
+    return step_word_bits((uint32_t)a + (uint32_t)b);
+}
+
+static int16_t step_word_sub(int32_t a, int32_t b)
+{
+    return step_word_bits((uint32_t)a - (uint32_t)b);
+}
+
+/* A world coordinate's position word; false where no 68010 word exists for it. */
+static bool step_position_word(double value, int32_t *word)
+{
+    double scaled = floor(value * 32.0);
+    if (!(scaled >= -32768.0 && scaled <= 32767.0)) return false;
+    *word = (int32_t)scaled;
+    return true;
+}
+
+static int32_t step_asr(int32_t value, unsigned shift)
+{
+    /* An arithmetic shift, spelled out so it does not rely on C's choice. */
+    return value >= 0 ? value >> shift
+                      : -(int32_t)(((uint32_t)-(value + 1)) >> shift) - 1;
+}
+
+static const NativeCoursePatch *step_patch(
+    const NativeCourseAsset *asset,
+    const NativeCoursePatchExtension **patch_extension)
+{
+    const NativeCoursePatch *patch;
+    if (asset == NULL || asset->patch_count != 1 || asset->patches == NULL ||
+        asset->extension == NULL ||
+        asset->extension->patch_extensions == NULL ||
+        asset->extension->patch_extension_count != 1) {
+        return NULL;
+    }
+    patch = &asset->patches[0];
+    *patch_extension = &asset->extension->patch_extensions[0];
+    if (patch->cell_size_q != 64 || patch->origin_x_q != 0 ||
+        patch->origin_y_q != 0 ||
+        (patch->flags & NATIVE_COURSE_PATCH_CELL_CORNERS_I32) == 0 ||
+        ((*patch_extension)->flags &
+         NATIVE_COURSE_PATCH_EXT_ZERO_SENTINEL) == 0) {
+        return NULL;
+    }
+    return patch;
+}
+
+/* Corner words in course order P00,P10,P01,P11; 0 means no floor. */
+static void step_cell_corners(
+    const NativeCourseAsset *asset, const NativeCoursePatch *patch,
+    const NativeCoursePatchExtension *patch_extension,
+    const NativeCourseCornerOverlay *overlay, int32_t a, int32_t b,
+    int32_t corners[4])
+{
+    uint32_t cell_index;
+    corners[0] = corners[1] = corners[2] = corners[3] = 0;
+    if (a < 0 || b < 0 || a >= (int32_t)patch->columns ||
+        b >= (int32_t)patch->rows) {
+        return;
+    }
+    cell_index = (uint32_t)b * patch->columns + (uint32_t)a;
+    for (uint8_t corner = 0; corner < 4; ++corner) {
+        int32_t delta_q;
+        NativeCourseCornerOverlayResult result = overlay_corner_delta(
+            overlay, patch->id, cell_index, corner, &delta_q);
+        if (result == NATIVE_COURSE_CORNER_UNRESOLVED ||
+            (result == NATIVE_COURSE_CORNER_UNBOUND &&
+             !patch_corner_delta_i32(asset, patch, cell_index, corner,
+                                     &delta_q)) ||
+            delta_q == patch_extension->zero_sentinel_delta_q) {
+            continue;
+        }
+        /*
+         * Q/8 of a 33-bit sum fits int32, even for an extreme overlay value.
+         * The 68010 compares only the low word, so reduce before any test; a
+         * low word of 0 is then no floor, as it is in the ROM.
+         */
+        corners[corner] = step_s16((int32_t)(
+            STEP_Z_ORIGIN_WORD +
+            floor(((double)patch->origin_z_q + (double)delta_q) / 8.0)));
+    }
+}
+
+/* One edge of 0x1C676. East and South start from the far corner (ROM quirk). */
+static void step_edge(int32_t self0, int32_t self1,
+                      int32_t neighbor0, int32_t neighbor1,
+                      int32_t fraction, bool far_base, int32_t z_word,
+                      uint8_t *flag, int16_t *height)
+{
+    bool neighbor_high;
+    bool neighbor_flat;
+    int32_t start;
+    int32_t end;
+    int32_t edge;
+    *flag = 0;
+    *height = 0;
+    if (self0 == neighbor0 && self1 == neighbor1) return;
+    neighbor_high = self1 < neighbor1 || self0 < neighbor0;
+    neighbor_flat = neighbor0 == neighbor1;
+    start = neighbor_high ? neighbor0 : self0;
+    end = neighbor_high ? neighbor1 : self1;
+    edge = far_base ? end : start;
+    if (!neighbor_flat) {
+        edge = step_word_add(
+            edge, step_asr(step_word_sub(end, start) * fraction + 4, 3));
+    }
+    *flag = (uint8_t)((neighbor_high ? 1 : 3) + (neighbor_flat ? 1 : 0));
+    *height = step_word_sub(edge, z_word);
+}
+
+static bool step_highest(int32_t corner, int32_t other0, int32_t other1,
+                         int32_t other2)
+{
+    return other0 < corner && other1 < corner && other2 < corner;
+}
+
+bool native_course_terrain_step_eval(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    int32_t x_word, int32_t y_word,
+    int32_t previous_x_word, int32_t previous_y_word,
+    int32_t z_word, NativeCourseTerrainStepEval *eval)
+{
+    const NativeCoursePatchExtension *extension = NULL;
+    const NativeCoursePatch *patch = step_patch(asset, &extension);
+    int32_t here[4], west[4], north[4], east[4], south[4];
+    int32_t north_west[4], north_east[4], south_east[4], south_west[4];
+    int32_t a, b, fa, fb, d5, d6;
+    const uint8_t *flag;
+    const int16_t *height;
+    const int16_t *corner;
+    uint8_t bits;
+    int table_entry;
+
+    if (patch == NULL || eval == NULL) return false;
+    memset(eval, 0, sizeof(*eval));
+    /* The 68010 sees only the low 16 bits of each input word. */
+    x_word = step_s16(x_word);
+    y_word = step_s16(y_word);
+    previous_x_word = step_s16(previous_x_word);
+    previous_y_word = step_s16(previous_y_word);
+    z_word = step_s16(z_word);
+    a = step_asr(x_word, STEP_WORDS_PER_CELL_LOG2);
+    b = step_asr(y_word, STEP_WORDS_PER_CELL_LOG2);
+    fa = x_word & 7;
+    fb = y_word & 7;
+    d5 = step_asr(previous_x_word, STEP_WORDS_PER_CELL_LOG2) - a;
+    d6 = step_asr(previous_y_word, STEP_WORDS_PER_CELL_LOG2) - b;
+
+    step_cell_corners(asset, patch, extension, overlay, a, b, here);
+    step_cell_corners(asset, patch, extension, overlay, a - 1, b, west);
+    step_cell_corners(asset, patch, extension, overlay, a, b + 1, north);
+    step_cell_corners(asset, patch, extension, overlay, a + 1, b, east);
+    step_cell_corners(asset, patch, extension, overlay, a, b - 1, south);
+    step_cell_corners(asset, patch, extension, overlay, a - 1, b + 1, north_west);
+    step_cell_corners(asset, patch, extension, overlay, a + 1, b + 1, north_east);
+    step_cell_corners(asset, patch, extension, overlay, a + 1, b - 1, south_east);
+    step_cell_corners(asset, patch, extension, overlay, a - 1, b - 1, south_west);
+
+    step_edge(here[0], here[2], west[1], west[3], fb, false, z_word,
+              &eval->edge_flag[NATIVE_COURSE_STEP_WEST],
+              &eval->edge_height[NATIVE_COURSE_STEP_WEST]);
+    step_edge(here[2], here[3], north[0], north[1], fa, false, z_word,
+              &eval->edge_flag[NATIVE_COURSE_STEP_NORTH],
+              &eval->edge_height[NATIVE_COURSE_STEP_NORTH]);
+    step_edge(here[1], here[3], east[0], east[2], fb, true, z_word,
+              &eval->edge_flag[NATIVE_COURSE_STEP_EAST],
+              &eval->edge_height[NATIVE_COURSE_STEP_EAST]);
+    step_edge(here[0], here[1], south[2], south[3], fa, true, z_word,
+              &eval->edge_flag[NATIVE_COURSE_STEP_SOUTH],
+              &eval->edge_height[NATIVE_COURSE_STEP_SOUTH]);
+
+    /* Vertices (a,b+1), (a+1,b+1), (a+1,b), (a,b): diagonal bit, then own. */
+    bits = 0;
+    if (step_highest(north_west[1], here[2], west[3], north[0])) {
+        bits |= 0x01;
+        eval->corner_height[0] = step_word_sub(north_west[1], z_word);
+    }
+    if (step_highest(north_east[0], here[3], north[1], east[2])) {
+        bits |= 0x02;
+        eval->corner_height[1] = step_word_sub(north_east[0], z_word);
+    }
+    if (step_highest(south_east[2], here[1], east[0], south[3])) {
+        bits |= 0x04;
+        eval->corner_height[2] = step_word_sub(south_east[2], z_word);
+    }
+    if (step_highest(south_west[3], here[0], south[2], west[1])) {
+        bits |= 0x08;
+        eval->corner_height[3] = step_word_sub(south_west[3], z_word);
+    }
+    if (step_highest(here[2], north_west[1], west[3], north[0])) {
+        bits |= 0x10;
+        eval->corner_height[0] = step_word_sub(here[2], z_word);
+    }
+    if (step_highest(here[3], north_east[0], north[1], east[2])) {
+        bits |= 0x20;
+        eval->corner_height[1] = step_word_sub(here[3], z_word);
+    }
+    if (step_highest(here[1], south_east[2], east[0], south[3])) {
+        bits |= 0x40;
+        eval->corner_height[2] = step_word_sub(here[1], z_word);
+    }
+    if (step_highest(here[0], south_west[3], south[2], west[1])) {
+        bits |= 0x80;
+        eval->corner_height[3] = step_word_sub(here[0], z_word);
+    }
+    eval->corner_bits = bits;
+
+    /* 0x1B612..0x1B8B2: the rules run in this order; later rules override. */
+    flag = eval->edge_flag;
+    height = eval->edge_height;
+    corner = eval->corner_height;
+    if ((flag[NATIVE_COURSE_STEP_WEST] >= 1 &&
+         flag[NATIVE_COURSE_STEP_WEST] <= 2 && fa < 4 &&
+         height[NATIVE_COURSE_STEP_WEST] >= 4) ||
+        (flag[NATIVE_COURSE_STEP_EAST] > 2 && d5 == 1 &&
+         height[NATIVE_COURSE_STEP_EAST] >= 4)) {
+        eval->x_rule = 1;
+    }
+    if ((flag[NATIVE_COURSE_STEP_NORTH] >= 1 &&
+         flag[NATIVE_COURSE_STEP_NORTH] <= 2 && fb > 4 &&
+         height[NATIVE_COURSE_STEP_NORTH] >= 4) ||
+        (flag[NATIVE_COURSE_STEP_SOUTH] > 2 && d6 == -1 &&
+         height[NATIVE_COURSE_STEP_SOUTH] >= 4)) {
+        eval->y_rule = -1;
+    }
+    if ((flag[NATIVE_COURSE_STEP_EAST] >= 1 &&
+         flag[NATIVE_COURSE_STEP_EAST] <= 2 && fa > 4 &&
+         height[NATIVE_COURSE_STEP_EAST] >= 4) ||
+        (flag[NATIVE_COURSE_STEP_WEST] > 2 && d5 == -1 &&
+         height[NATIVE_COURSE_STEP_WEST] >= 4)) {
+        eval->x_rule = -1;
+    }
+    if ((flag[NATIVE_COURSE_STEP_SOUTH] >= 1 &&
+         flag[NATIVE_COURSE_STEP_SOUTH] <= 2 && fb < 4 &&
+         height[NATIVE_COURSE_STEP_SOUTH] >= 4) ||
+        (flag[NATIVE_COURSE_STEP_NORTH] > 2 && d6 == 1 &&
+         height[NATIVE_COURSE_STEP_NORTH] >= 4)) {
+        eval->y_rule = 1;
+    }
+    if (((bits & 0x01) != 0 && d5 != -1 && d6 != 1 && fa < 4 && fb > 4 &&
+         corner[0] >= 4) ||
+        ((bits & 0x40) != 0 && d5 != 0 && d6 != 0 && corner[2] >= 4)) {
+        eval->x_rule = 1;
+        eval->y_rule = -1;
+    }
+    if (((bits & 0x02) != 0 && d5 != 1 && d6 != 1 && fa > 4 && fb > 4 &&
+         corner[1] >= 4) ||
+        ((bits & 0x80) != 0 && d5 != 0 && d6 != 0 && corner[3] >= 4)) {
+        eval->x_rule = -1;
+        eval->y_rule = -1;
+    }
+    if (((bits & 0x04) != 0 && d5 != 1 && d6 != -1 && fa > 4 && fb < 4 &&
+         corner[2] >= 4) ||
+        ((bits & 0x10) != 0 && d5 != 0 && d6 != 0 && corner[0] >= 4)) {
+        eval->x_rule = -1;
+        eval->y_rule = 1;
+    }
+    if (((bits & 0x08) != 0 && d5 != -1 && d6 != -1 && fa < 4 && fb < 4 &&
+         corner[3] >= 4) ||
+        ((bits & 0x20) != 0 && d5 != 0 && d6 != 0 && corner[1] >= 4)) {
+        eval->x_rule = 1;
+        eval->y_rule = 1;
+    }
+
+    /*
+     * 0x16150..0x16224: a lip bit needs a higher neighbour 0..3 above Z, in the
+     * half cell beside it, unless the marble just arrived from the opposite
+     * side. The lowest table entry over the active bits sets the hold height.
+     */
+    table_entry = -1;
+    for (int side = 0; side < 4; ++side) {
+        static const uint8_t lip_bit[4] = {1, 2, 4, 8};
+        int distance;
+        bool inside;
+        bool opposite_arrival;
+        if (flag[side] < 1 || flag[side] > 2 || height[side] < 0 ||
+            height[side] > 3) {
+            continue;
+        }
+        if (side == NATIVE_COURSE_STEP_WEST) {
+            inside = fa < 4;
+            opposite_arrival = d5 == 1;
+            distance = fa;
+        } else if (side == NATIVE_COURSE_STEP_NORTH) {
+            inside = fb > 4;
+            opposite_arrival = d6 == -1;
+            distance = 7 - fb;
+        } else if (side == NATIVE_COURSE_STEP_EAST) {
+            inside = fa > 4;
+            opposite_arrival = d5 == -1;
+            distance = 7 - fa;
+        } else {
+            inside = fb < 4;
+            opposite_arrival = d6 == 1;
+            distance = fb;
+        }
+        if (!inside || opposite_arrival) continue;
+        eval->lip_bits |= lip_bit[side];
+        if (table_entry < 0 || step_lip_table[distance] < table_entry) {
+            table_entry = step_lip_table[distance];
+            eval->lip_z_word = step_word_sub(
+                step_word_add(z_word, height[side]), table_entry);
+        }
+    }
+    return true;
+}
+
+/* 0x1CC62: the floor as 16.16 at an eighth; fb >= fa picks P00,P11,P01. */
+static int32_t step_floor_long(const int32_t corners[4], int32_t fa, int32_t fb,
+                               int32_t *slope_a, int32_t *slope_b)
+{
+    int64_t value;
+    uint32_t bits;
+    int32_t ga;
+    int32_t gb;
+    if (fb >= fa) {
+        ga = step_word_sub(corners[3], corners[2]);
+        gb = step_word_sub(corners[2], corners[0]);
+    } else {
+        ga = step_word_sub(corners[1], corners[0]);
+        gb = step_word_sub(corners[3], corners[1]);
+    }
+    if (slope_a != NULL) *slope_a = ga;
+    if (slope_b != NULL) *slope_b = gb;
+    value = (int64_t)step_s16(corners[0]) * 65536 +
+            (int64_t)(ga * fa + gb * fb) * 8192;
+    /* Modulo 2^32, as the 68010's long add. */
+    bits = (uint32_t)value;
+    return bits <= (uint32_t)INT32_MAX
+               ? (int32_t)bits
+               : -(int32_t)(UINT32_MAX - bits) - 1;
+}
+
+/*
+ * The marble's Z word. A marble resting on the floor has exactly the ROM's
+ * snapped floor at the earlier eighth, which is what makes endpoint eighths
+ * exact; any other marble uses its own contact height.
+ */
+static bool step_marble_z_word(
+    const NativeCourseAsset *asset, const NativeCoursePatch *patch,
+    const NativeCoursePatchExtension *extension,
+    const NativeCourseCornerOverlay *overlay,
+    int32_t reference_x_word, int32_t reference_y_word,
+    double contact_z, double slope_radius, double tolerance_raw,
+    int32_t *z_word)
+{
+    int32_t corners[4];
+    double contact_word;
+    step_cell_corners(asset, patch, extension, overlay,
+                      step_asr(reference_x_word, STEP_WORDS_PER_CELL_LOG2),
+                      step_asr(reference_y_word, STEP_WORDS_PER_CELL_LOG2),
+                      corners);
+    if (corners[0] != 0 && corners[1] != 0 && corners[2] != 0 &&
+        corners[3] != 0) {
+        int32_t slope_a;
+        int32_t slope_b;
+        int32_t floor_long = step_floor_long(
+            corners, reference_x_word & 7, reference_y_word & 7,
+            &slope_a, &slope_b);
+        /* One raw per cell is a world slope of 1/8. */
+        double slope = sqrt(1.0 + ((double)slope_a * slope_a +
+                                   (double)slope_b * slope_b) / 64.0);
+        double contact_raw = (contact_z - slope_radius * (slope - 1.0)) * 32.0;
+        double floor_raw = (double)floor_long / 65536.0 - STEP_Z_ORIGIN_WORD;
+        if (fabs(contact_raw - floor_raw) <= tolerance_raw) {
+            *z_word = step_asr(floor_long, 16);
+            return true;
+        }
+    }
+    /* A Z with no 68010 word has no edge height, so the rule does not act. */
+    contact_word = STEP_Z_ORIGIN_WORD + floor(contact_z * 32.0);
+    if (!(contact_word >= -32768.0 && contact_word <= 32767.0)) return false;
+    *z_word = (int32_t)contact_word;
+    return true;
+}
+
+/* Hold a marble on a lip: only on a real floor, and only ever upward. */
+static void apply_terrain_step_lip(const NativeCourseAsset *asset,
+                                   const NativeCourseCornerOverlay *overlay,
+                                   const NativeCourseSupportQuery *query,
+                                   NativeCourseTopSample *sample)
+{
+    const NativeCoursePatchExtension *extension = NULL;
+    const NativeCoursePatch *patch;
+    NativeCourseTerrainStepEval eval;
+    int32_t x_word;
+    int32_t y_word;
+    int32_t previous_x_word;
+    int32_t previous_y_word;
+    int32_t z_word;
+    double lip_height;
+    if (asset == NULL ||
+        (asset->required_features &
+         NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS) == 0) {
+        return;
+    }
+    patch = step_patch(asset, &extension);
+    if (patch == NULL) return;
+    if (!step_position_word(query->x, &x_word) ||
+        !step_position_word(query->y, &y_word)) {
+        return;
+    }
+    /*
+     * The arrival exclusion needs only the previous cell. The caller's
+     * preferred face is where the marble last stood, so it supplies that cell.
+     * With no such face, the marble is taken to be in the same cell.
+     */
+    previous_x_word = x_word;
+    previous_y_word = y_word;
+    if (native_course_face_ref_valid(query->preferred) &&
+        query->preferred.patch_id == patch->id &&
+        patch->columns != 0 &&
+        query->preferred.cell_index / patch->columns < patch->rows) {
+        uint32_t column = query->preferred.cell_index % patch->columns;
+        uint32_t row = query->preferred.cell_index / patch->columns;
+        /* A cell beyond the 16-bit word range cannot be an arrival cell. */
+        if (column <= STEP_MAX_CELL && row <= STEP_MAX_CELL) {
+            previous_x_word = (int32_t)(column << STEP_WORDS_PER_CELL_LOG2);
+            previous_y_word = (int32_t)(row << STEP_WORDS_PER_CELL_LOG2);
+        }
+    }
+    /* The query has no radius, so allow for the ramp contact offset here. */
+    if (!step_marble_z_word(asset, patch, extension, overlay,
+                            x_word, y_word, query->probe_z, 0.0, 1.25,
+                            &z_word) ||
+        !native_course_terrain_step_eval(asset, overlay, x_word, y_word,
+                                         previous_x_word, previous_y_word,
+                                         z_word, &eval) ||
+        eval.lip_bits == 0) {
+        return;
+    }
+    lip_height = (double)(eval.lip_z_word - STEP_Z_ORIGIN_WORD) / 32.0;
+    if (lip_height > sample->height) sample->height = lip_height;
+}
+
+static bool resolve_arcade_terrain_steps(
+    const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
+    const NativeCourseVec3 *previous_position, NativeCourseVec3 *position,
+    NativeCourseVec3 *velocity, float radius)
+{
+    const NativeCoursePatchExtension *extension = NULL;
+    const NativeCoursePatch *patch;
+    NativeCourseTerrainStepEval eval;
+    float previous_x;
+    float previous_y;
+    int32_t x_word;
+    int32_t y_word;
+    int32_t previous_x_word;
+    int32_t previous_y_word;
+    int32_t z_word;
+    bool stopped = false;
+
+    if ((asset->required_features &
+         NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS) == 0) {
+        return false;
+    }
+    patch = step_patch(asset, &extension);
+    if (patch == NULL) return false;
+    previous_x = previous_position != NULL
+                     ? previous_position->x
+                     : position->x - velocity->x * (1.0f / 120.0f);
+    previous_y = previous_position != NULL
+                     ? previous_position->y
+                     : position->y - velocity->y * (1.0f / 120.0f);
+    if (!step_position_word(position->x, &x_word) ||
+        !step_position_word(position->y, &y_word) ||
+        !step_position_word(previous_x, &previous_x_word) ||
+        !step_position_word(previous_y, &previous_y_word) ||
+        !step_marble_z_word(asset, patch, extension, overlay,
+                            previous_x_word, previous_y_word,
+                            (double)position->z - radius, radius, 1.0,
+                            &z_word) ||
+        !native_course_terrain_step_eval(
+            asset, overlay, x_word, y_word, previous_x_word,
+            previous_y_word, z_word, &eval)) {
+        return false;
+    }
+    if ((eval.x_rule > 0 && velocity->x < 0.0f) ||
+        (eval.x_rule < 0 && velocity->x > 0.0f)) {
+        position->x = previous_x;
+        velocity->x = -velocity->x;
+        stopped = true;
+    }
+    if ((eval.y_rule > 0 && velocity->y < 0.0f) ||
+        (eval.y_rule < 0 && velocity->y > 0.0f)) {
+        position->y = previous_y;
+        velocity->y = -velocity->y;
+        stopped = true;
+    }
+    return stopped;
+}
+
 bool native_course_find_support_with_overlay(
     const NativeCourseAsset *asset, const NativeCourseCornerOverlay *overlay,
     const NativeCourseSupportQuery *query, NativeCourseTopSample *sample)
@@ -1326,6 +1857,7 @@ bool native_course_find_support_with_overlay(
         (preferred.type_flags & query->forbidden_type_flags) == 0 &&
         fabs(query->probe_z - preferred.height) <= query->preferred_skin) {
         *sample = preferred;
+        apply_terrain_step_lip(asset, overlay, query, sample);
         return true;
     }
 
@@ -1418,6 +1950,7 @@ bool native_course_find_support_with_overlay(
     }
     if (!found) return false;
     *sample = best;
+    apply_terrain_step_lip(asset, overlay, query, sample);
     return true;
 }
 
@@ -1427,18 +1960,6 @@ bool native_course_find_support(const NativeCourseAsset *asset,
 {
     return native_course_find_support_with_overlay(asset, NULL, query,
                                                    sample);
-}
-
-static int32_t arcade_position_word(float value)
-{
-    double word = floor((double)value * 32.0);
-    double wrapped;
-    int32_t bits;
-    if (word >= -32768.0 && word <= 32767.0) return (int32_t)word;
-    wrapped = fmod(word, 65536.0);
-    if (wrapped < 0.0) wrapped += 65536.0;
-    bits = (int32_t)wrapped;
-    return bits >= 32768 ? bits - 65536 : bits;
 }
 
 static int32_t arcade_course_q_position_word(int32_t value_q)
@@ -2109,6 +2630,10 @@ static bool resolve_sphere_barriers_response(
         !isfinite(radius) || radius <= 0.0f) {
         return false;
     }
+    if (resolve_arcade_terrain_steps(asset, overlay, previous_position,
+                                     position, velocity, radius)) {
+        collided = true;
+    }
     /*
      * Three bounded derived-face passes settle edge/corner projections while
      * keeping iteration deterministic.  Each call recomputes its direct-grid
@@ -2606,7 +3131,8 @@ bool native_course_validate(const NativeCourseAsset *asset,
             NATIVE_COURSE_FEATURE_RENDER_MASKS |
             NATIVE_COURSE_FEATURE_ZERO_SENTINEL |
             NATIVE_COURSE_FEATURE_TERRAIN_RISERS |
-            NATIVE_COURSE_FEATURE_WALL_COLLISION_BOXES)) != 0)) ||
+            NATIVE_COURSE_FEATURE_WALL_COLLISION_BOXES |
+            NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS)) != 0)) ||
         (asset->version_minor == NATIVE_COURSE_VERSION_MINOR_EXTENDED &&
          asset->extension == NULL)) {
         validation_result(result, NATIVE_COURSE_INVALID_FEATURES, 0,
@@ -2685,6 +3211,17 @@ bool native_course_validate(const NativeCourseAsset *asset,
                NATIVE_COURSE_FEATURE_WALL_COLLISION_BOXES) != 0) &&
              extension->wall_collision_box_count != asset->wall_count)) {
             validation_result(result, NATIVE_COURSE_INVALID_ARRAY, 0, 1);
+            return false;
+        }
+    }
+    if ((asset->required_features &
+         NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS) != 0) {
+        const NativeCoursePatchExtension *step_extension = NULL;
+        if ((asset->required_features &
+             NATIVE_COURSE_FEATURE_TERRAIN_RISERS) != 0 ||
+            step_patch(asset, &step_extension) == NULL) {
+            validation_result(result, NATIVE_COURSE_INVALID_FEATURES, 0,
+                              NATIVE_COURSE_FEATURE_ARCADE_TERRAIN_STEPS);
             return false;
         }
     }

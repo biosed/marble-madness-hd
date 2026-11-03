@@ -346,6 +346,27 @@ int main(void) {
             "wall collision boxes require their declared feature bit",
         )
 
+        steps_shared_corners = json.loads(json.dumps(original))
+        steps_shared_corners["schema_minor"] = 1
+        steps_shared_corners["feature_flags"] |= 512
+        steps_shared_corners_path = temp / "steps-shared-corners.json"
+        write_json(steps_shared_corners_path, steps_shared_corners)
+        require_rejected(
+            steps_shared_corners_path,
+            temp / "steps-shared-corners-output",
+            "arcade terrain steps need int32 cell corners and a zero sentinel",
+        )
+
+        steps_two_patches = json.loads(json.dumps(extended))
+        steps_two_patches["feature_flags"] |= 512
+        steps_two_patches_path = temp / "steps-two-patches.json"
+        write_json(steps_two_patches_path, steps_two_patches)
+        require_rejected(
+            steps_two_patches_path,
+            temp / "steps-two-patches-output",
+            "arcade terrain steps need exactly one origin patch",
+        )
+
         missing_wall_box = json.loads(json.dumps(boxed))
         del missing_wall_box["walls"][0]["collision_box_q"]
         missing_wall_box_path = temp / "missing-wall-box.json"

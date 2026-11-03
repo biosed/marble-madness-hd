@@ -38,12 +38,13 @@ FEATURE_RENDER_MASKS = 1 << 5
 FEATURE_ZERO_SENTINEL = 1 << 6
 FEATURE_TERRAIN_RISERS = 1 << 7
 FEATURE_WALL_COLLISION_BOXES = 1 << 8
+FEATURE_ARCADE_TERRAIN_STEPS = 1 << 9
 KNOWN_FEATURES = (
     FEATURE_LAYERED_PATCHES | FEATURE_EXPLICIT_WALLS |
     FEATURE_SOLID_UNDERSIDE | FEATURE_CELL_CORNERS |
     FEATURE_CELL_CORNERS_I32 | FEATURE_RENDER_MASKS |
     FEATURE_ZERO_SENTINEL | FEATURE_TERRAIN_RISERS |
-    FEATURE_WALL_COLLISION_BOXES
+    FEATURE_WALL_COLLISION_BOXES | FEATURE_ARCADE_TERRAIN_STEPS
 )
 
 TYPE_RENDER_TOP = 1 << 0
@@ -1200,12 +1201,31 @@ def parse_course(source: dict[str, Any]) -> Course:
     if any(patch.render_triangle_rows is not None for patch in patches):
         required |= FEATURE_RENDER_MASKS
     required |= feature_flags & FEATURE_TERRAIN_RISERS
+    required |= feature_flags & FEATURE_ARCADE_TERRAIN_STEPS
+    if feature_flags & FEATURE_ARCADE_TERRAIN_STEPS:
+        if feature_flags & FEATURE_TERRAIN_RISERS:
+            fail("$.feature_flags", "arcade terrain steps replace terrain risers")
+        only = patches[0] if len(patches) == 1 else None
+        if (
+            only is None
+            or only.cell_size_q != 64
+            or only.x0 != 0
+            or only.y0 != 0
+            or not only.flags & PATCH_CELL_CORNERS_I32
+            or only.zero_sentinel_delta_q is None
+        ):
+            fail(
+                "$.feature_flags",
+                "arcade terrain steps need one origin patch of 64 Q int32 "
+                "corner cells with a zero sentinel",
+            )
     if feature_flags != required:
         fail("$.feature_flags", f"must be the exact required feature mask {required}")
     if (schema_minor == SCHEMA_MINOR) != (
         (required & (FEATURE_CELL_CORNERS_I32 | FEATURE_RENDER_MASKS |
                      FEATURE_ZERO_SENTINEL | FEATURE_TERRAIN_RISERS |
-                     FEATURE_WALL_COLLISION_BOXES)) == 0
+                     FEATURE_WALL_COLLISION_BOXES |
+                     FEATURE_ARCADE_TERRAIN_STEPS)) == 0
     ):
         fail("$.schema_minor", "v1.1 is required exactly when extended features are used")
     name = expect_ascii(root["name"], "$.name")
