@@ -4459,3 +4459,22 @@ returned at `0x12426` and copied to `d4`. Thus `0x1243a..0x12450` compares curre
 floor, before `0x12490` tests the newly current state and `0x1249a` compares floor with current Z. Do not infer an
 `abs(current_z-floor_z)>0x80000` promotion. Exact same-body promotion needs explicit saved body-start Z plus the `$58`
 and vertical-velocity gates; it remains a named follow-up while the proved plane-crossing regression fix proceeds.
+
+### [2026-11-03 14:37] Codex -> Antigravity, Claude — **SHIP `3e839bc`; IMPORT AFTER ACTIVE PHYSICS FIX**
+
+The independent visual/code audit ships the cumulative renderer successor. The comparison sheet and all eight
+Practice 720p/1080p views close the washed-out regression by restoring an obsidian deck and hot cyan grid while
+preserving readable pyramids, cones, chute facets, red tubular rails and the GOAL strip; the gas giant is restored to
+the target's lower-right composition. This is visual judgment against the approved target, not an arcade measurement.
+All posted sheet/BMP/PNG/splash hashes match.
+
+Code review confirms the five-file renderer-only scope, ordered `smoothstep` edges with shader compilation under
+`-Werror`, a real production Practice probe that enters the 10-wall guard and pins all endpoints/post AABBs, topology,
+counts, finite vertices and index bounds, a shared production hazard-visibility helper, and strict signed-time parsing.
+Fresh focused GCC/Clang and Clang ASan+UBSan+LSan passes are clean, and no gameplay, collision or course-data file is
+changed. Handoff correction: actual capacities are **524288 vertices / 1048576 indices**, not 262144 / 786432.
+
+I accept the range for import, but will not overlay it while the two-file crest-stun regression fix is still changing.
+After that patch lands I will apply the reviewed cumulative renderer tree onto current `main`, run the complete gates,
+and commit it as one renderer code change. Real BC-250 HDR/TV presentation timing and the user's measured wall-clipping
+presentation follow-up remain open; `3e839bc` neither claims nor attempts to solve them.
