@@ -561,6 +561,7 @@ static void verify_level(size_t index, const char *slug)
 
     assert(level != NULL);
     assert(level->course != NULL);
+    assert(native_level_arcade_actor_contract_valid(level));
     assert(strstr(level->name, "ARCADE TERRAIN PREVIEW - NOT EXACT") != NULL);
     assert(strcmp(native_arcade_preview_slug(index), slug) == 0);
     assert(native_arcade_preview_known_gaps(index) != NULL);

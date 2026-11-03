@@ -98,19 +98,17 @@ static void test_arcade_planar_adapter(void)
                                 (NativeControls){0});
     first_position_x = game.arcade_planar_body.position_x;
     first_position_y = game.arcade_planar_body.position_y;
-    CHECK(first_position_x == 0x008bfd40 &&
-              first_position_y == 0x008c02c0 &&
-              game.arcade_planar_body.velocity_x == -456 &&
-              game.arcade_planar_body.velocity_y == 304,
-          "the first native body matches the live MAME fixed-point trace");
-
     for (int tick = 0; tick < 3; ++tick) {
         native_game_update_controls(&game, 1.0f / 120.0f,
                                     (NativeControls){0});
     }
-    CHECK(game.arcade_planar_body.position_x == first_position_x &&
-              game.arcade_planar_body.position_y == first_position_y,
-          "one exact arcade body is scheduled across four 120 Hz ticks");
+    CHECK(first_position_x == 0x008bfd40 &&
+              first_position_y == 0x008c02c0 &&
+              game.arcade_planar_body.position_x == first_position_x &&
+              game.arcade_planar_body.position_y == first_position_y &&
+              game.arcade_planar_body.velocity_x == -456 &&
+              game.arcade_planar_body.velocity_y == 304,
+          "the completed first body matches the live MAME fixed-point trace");
     CHECK(fabsf(game.marble_position.x -
                     (float)first_position_x /
                         (4.0f * (float)(1u << ARCADE_PHYSICS_XY_SHIFT))) <
@@ -122,8 +120,10 @@ static void test_arcade_planar_adapter(void)
           "the smoothed native position lands on the exact body target");
 
     native_game_add_trackball_counts(&game, -2, -2);
-    native_game_update_controls(&game, 1.0f / 120.0f,
-                                (NativeControls){0});
+    for (int tick = 0; tick < 4; ++tick) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0});
+    }
     CHECK(game.arcade_planar_body.position_x == 0x008bf8b8 &&
               game.arcade_planar_body.position_y == 0x008c06b0 &&
               game.arcade_planar_body.velocity_x == -855 &&
@@ -136,8 +136,10 @@ static void test_arcade_planar_adapter(void)
     native_game_init(&slope_game, &slope_arcade);
     native_game_start(&slope_game);
     slope_game.countdown_time = 0;
-    native_game_update_controls(&slope_game, 1.0f / 120.0f,
-                                (NativeControls){0});
+    for (int tick = 0; tick < 4; ++tick) {
+        native_game_update_controls(&slope_game, 1.0f / 120.0f,
+                                    (NativeControls){0});
+    }
     CHECK(slope_game.arcade_planar_body.velocity_x == -0x1000 &&
               slope_game.arcade_planar_body.velocity_y == 0,
           "a 2-raw-per-cell native slope feeds the exact arcade impulse");
@@ -158,17 +160,20 @@ static void test_arcade_planar_adapter(void)
         41943040, -8192,
     };
     confinement_game.arcade_vertical_airborne = true;
+    confinement_game.arcade_support_state = ARCADE_SUPPORT_AIRBORNE;
     confinement_game.arcade_body_time = 0;
-    native_game_update_controls(&confinement_game, 1.0f / 120.0f,
-                                (NativeControls){0});
+    for (int tick = 0; tick < 4; ++tick) {
+        native_game_update_controls(&confinement_game, 1.0f / 120.0f,
+                                    (NativeControls){0});
+    }
     CHECK(confinement_game.arcade_planar_body.position_x == 17379366 &&
               confinement_game.arcade_planar_body.position_y == 27073561 &&
               confinement_game.arcade_planar_body.velocity_x == 74540 &&
               confinement_game.arcade_planar_body.velocity_y == -97973,
           "the gameplay adapter applies the exact airborne confinement body");
-    CHECK(confinement_game.arcade_vertical_body.position_z == 41934848 &&
+    CHECK(confinement_game.arcade_vertical_body.position_z == 41910272 &&
               confinement_game.arcade_vertical_body.velocity_z == -32768,
-          "diagonal confinement leaves Z on its independent gravity update");
+          "diagonal confinement leaves Z on its gravity-before-integrate update");
 }
 
 /* Two overlapping course-v1 decks exercise the z-aware production path. */
@@ -408,6 +413,7 @@ static void test_arcade_raw_zero_body_restore(void)
         (double)game.marble_position.z * z_units);
     game.arcade_vertical_body.velocity_z = 0;
     game.arcade_vertical_airborne = true;
+    game.arcade_support_state = ARCADE_SUPPORT_AIRBORNE;
     game.arcade_body_time = 0;
 
     native_game_update_controls(&game, 1.0f / 120.0f,
@@ -416,13 +422,15 @@ static void test_arcade_raw_zero_body_restore(void)
     CHECK(first_substep_x > 0.10f && first_substep_x < 0.125f,
           "the first 120 Hz interpolation substep stays outside the side");
 
-    native_game_update_controls(&game, 1.0f / 120.0f,
-                                (NativeControls){0});
+    for (int tick = 0; tick < 3; ++tick) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0});
+    }
     CHECK(fabsf(game.marble_position.x - 0.10f) < 0.000001f &&
               game.marble_position.x < first_substep_x &&
               game.marble_velocity.x < 0.0f &&
               game.arcade_planar_body.velocity_x < 0,
-          "a substep-two hit restores the 30 Hz body start and reflects");
+          "the authoritative 30 Hz hit restores the body start and reflects");
     CHECK(game.arcade_body_start_x_q19 ==
               (int32_t)llround(0.10 * xy_units),
           "barrier synchronization preserves the source body-start coordinate");
@@ -854,8 +862,10 @@ static void test_finish_rollthrough(void)
         script.arcade_planar_body.velocity_x = incoming_velocities[i];
         script.arcade_planar_body.velocity_y = -incoming_velocities[i] / 5;
         script.arcade_body_time = 0;
-        native_game_update_controls(&script, 1.0f / 120.0f,
-                                    (NativeControls){0});
+        for (unsigned tick = 0; tick < 4; ++tick) {
+            native_game_update_controls(&script, 1.0f / 120.0f,
+                                        (NativeControls){0});
+        }
         CHECK(script.mode == GAME_FINISHED &&
                   has_event(&script, GAME_EVENT_FINISH, NULL) &&
                   script.arcade_planar_body.velocity_x == 0x1f000 &&
@@ -964,6 +974,17 @@ static bool drop_until_event(NativeGame *game, float drop_height,
     game->fall_time = 1.0f / 120.0f;
     game->air_start_z = game->marble_position.z;
     game->air_peak_z = game->marble_position.z;
+    if (game->level->arcade_physics_enabled) {
+        game->arcade_support_state = ARCADE_SUPPORT_AIRBORNE;
+        game->arcade_vertical_airborne = true;
+        game->arcade_grounded_z_q16 = (int32_t)llround(
+            (double)game->marble_position.z * 32.0 *
+            (double)(UINT32_C(1) << ARCADE_PHYSICS_Z_SHIFT));
+        game->arcade_vertical_body.position_z =
+            game->arcade_grounded_z_q16;
+        game->arcade_vertical_body.velocity_z = 0;
+        game->arcade_body_time = 0;
+    }
     for (step = 0; step < 180; ++step) {
         native_game_update_controls(game, 1.0f / 120.0f,
                                     (NativeControls){0, 0, 0});
@@ -971,6 +992,14 @@ static bool drop_until_event(NativeGame *game, float drop_height,
         if (game->grounded && step > 0) return false;
     }
     return false;
+}
+
+static void advance_arcade_ticks(NativeGame *game, unsigned ticks)
+{
+    for (unsigned tick = 0; tick < ticks; ++tick) {
+        native_game_update_controls(game, 1.0f / 120.0f,
+                                    (NativeControls){0});
+    }
 }
 
 static void test_landing_threshold(void)
@@ -1019,11 +1048,93 @@ static void test_arcade_vertical_adapter(void)
     native_game_init(&game, &arcade);
     native_game_start(&game);
     game.countdown_time = 0;
+    CHECK(drop_until_event(&game, 0, GAME_EVENT_DIZZY, &strength) &&
+              game.arcade_stun.active &&
+              game.arcade_stun.level == 0 &&
+              game.arcade_stun.target == 0 &&
+              game.dizzy_time > 0.066f && game.dizzy_time < 0.067f,
+          "a severity-zero landing enters active {0,0} for two bodies");
+    native_game_add_trackball_counts(&game, 8, 0);
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0});
+    CHECK(game.arcade_stun.active && game.arcade_stun.level == 0 &&
+              game.arcade_planar_body.velocity_x == 2728,
+          "severity-zero body one uses level-0 (31/32) input authority");
+    advance_arcade_ticks(&game, 3);
+    CHECK(game.arcade_stun.active && game.arcade_stun.level == 1 &&
+              game.arcade_stun.target == 0,
+          "severity-zero body one completes {0,0}->{1,0}");
+    {
+        const int32_t before = game.arcade_planar_body.velocity_x;
+        native_game_add_trackball_counts(&game, 8, 0);
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0});
+        CHECK(game.arcade_planar_body.velocity_x - before == 2640,
+              "severity-zero body two uses level-1 (30/32) input authority");
+    }
+    advance_arcade_ticks(&game, 3);
+    CHECK(!game.arcade_stun.active && game.arcade_stun.level == 0 &&
+              game.arcade_stun.target == 0 && game.dizzy_time == 0,
+          "severity-zero body two clears {1,0}->{0,0}");
+
+    native_game_init(&game, &arcade);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    game.arcade_stun = (ArcadeStunState){3, 4, true};
+    game.dizzy_time = 0;
+    game.dizzy_severity = 0;
+    CHECK(!drop_until_event(&game, 0, GAME_EVENT_DIZZY, &strength) &&
+              game.arcade_stun.active &&
+              game.arcade_stun.level == 4 &&
+              game.arcade_stun.target == 3 &&
+              !has_event(&game, GAME_EVENT_DIZZY, NULL),
+          "active airborne {3,4} severity-zero re-landing tail-steps to "
+          "{4,3} without repeating DIZZY");
+
+    native_game_init(&game, &arcade);
+    native_game_start(&game);
+    game.countdown_time = 0;
     CHECK(drop_until_event(&game, 6.5f / 32.0f,
                            GAME_EVENT_DIZZY, &strength) &&
-              game.dizzy_time > 0.42f && game.dizzy_time < 0.45f,
-          "a measured 6.5-raw fall produces the short recoverable stun "
+              game.dizzy_time > 0.46f && game.dizzy_time < 0.48f &&
+              game.arcade_stun.active &&
+              game.arcade_stun.level == 0 &&
+              game.arcade_stun.target == 13,
+          "the se48-equivalent landing installs {0,13} for 14 following bodies "
           "(%.3f s)", game.dizzy_time);
+    native_game_add_trackball_counts(&game, 8, 0);
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0});
+    CHECK(game.arcade_planar_body.velocity_x == 2728 &&
+              game.arcade_stun.level == 0 &&
+              game.arcade_stun.target == 13,
+          "severity 13 first recovery body uses level-0 authority");
+    advance_arcade_ticks(&game, 3);
+    CHECK(game.arcade_stun.active && game.arcade_stun.level == 1 &&
+              game.arcade_stun.target == 12,
+          "severity 13 first recovery body ends at {1,12}");
+
+    native_game_init(&game, &arcade);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    CHECK(drop_until_event(&game, 7.5f / 32.0f,
+                           GAME_EVENT_DIZZY, &strength) &&
+              game.dizzy_time > 0.53f && game.dizzy_time < 0.54f &&
+              game.arcade_stun.active &&
+              game.arcade_stun.level == 0 &&
+              game.arcade_stun.target == 15,
+          "the se32-equivalent landing installs {0,15} for 16 following bodies");
+    native_game_add_trackball_counts(&game, 8, 0);
+    native_game_update_controls(&game, 1.0f / 120.0f,
+                                (NativeControls){0});
+    CHECK(game.arcade_planar_body.velocity_x == 2728 &&
+              game.arcade_stun.level == 0 &&
+              game.arcade_stun.target == 15,
+          "severity 15 first recovery body uses level-0 authority");
+    advance_arcade_ticks(&game, 3);
+    CHECK(game.arcade_stun.active && game.arcade_stun.level == 1 &&
+              game.arcade_stun.target == 14,
+          "severity 15 first recovery body ends at {1,14}");
 
     native_game_init(&game, &arcade);
     native_game_start(&game);
@@ -1087,10 +1198,37 @@ static void test_arcade_vertical_adapter(void)
           "(x %.4f z %.4f grounded %d fall %.4f)",
           game.marble_position.x, game.marble_position.z,
           game.grounded, game.fall_time);
+    CHECK(game.arcade_support_state == ARCADE_SUPPORT_EDGE,
+          "the first unsupported body enters strict support state 1");
+    for (unsigned tick = 0; tick < 4; ++tick) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0});
+    }
+    CHECK(game.arcade_support_state == ARCADE_SUPPORT_AIRBORNE,
+          "the following unsupported body enters strict support state 2");
+    state_hash = native_game_state_hash(&game);
+    game.arcade_support_state = ARCADE_SUPPORT_EDGE;
+    CHECK(native_game_state_hash(&game) != state_hash,
+          "deterministic state identity includes the support-state enum");
+    game.arcade_support_state = ARCADE_SUPPORT_AIRBORNE;
     state_hash = native_game_state_hash(&game);
     ++game.arcade_vertical_body.velocity_z;
     CHECK(native_game_state_hash(&game) != state_hash,
           "deterministic state identity includes the arcade vertical body");
+    state_hash = native_game_state_hash(&game);
+    ++game.arcade_grounded_z_q16;
+    CHECK(native_game_state_hash(&game) != state_hash,
+          "deterministic state identity includes the grounded Q16 snapshot");
+    --game.arcade_grounded_z_q16;
+    state_hash = native_game_state_hash(&game);
+    game.arcade_stun.active = true;
+    CHECK(native_game_state_hash(&game) != state_hash,
+          "deterministic state identity includes active {0,0} stun state");
+    game.arcade_stun.active = false;
+    state_hash = native_game_state_hash(&game);
+    game.arcade_stun.level = 1;
+    CHECK(native_game_state_hash(&game) != state_hash,
+          "deterministic state identity includes the integer stun bytes");
 
     arcade.surfaces = &crest;
     arcade.surface_count = 1;
@@ -1126,12 +1264,67 @@ static void test_arcade_vertical_adapter(void)
     game.marble_position.z += 1.0f;
     game.marble_velocity.z = 3.0f;
     game.grounded = false;
+    game.arcade_support_state = ARCADE_SUPPORT_AIRBORNE;
+    game.arcade_vertical_airborne = false;
     native_game_update_controls(&game, 1.0f / 120.0f,
                                 (NativeControls){0});
     CHECK(game.arcade_vertical_airborne &&
               game.arcade_vertical_body.velocity_z == 0x2d333 &&
-              game.marble_velocity.z > 2.9f,
-          "the arcade air body preserves upward departure velocity");
+              game.marble_velocity.z > 2.6f,
+          "the arcade air body applies gravity before its upward displacement");
+}
+
+static void test_arcade_legacy_actor_contract(void)
+{
+    static const Bumper bumper = {
+        0.25f, 0, 1.0f, 20.0f, {255, 64, 64},
+    };
+    NativeLevel arcade = test_level;
+    NativeLevel legacy;
+    NativeGame game;
+    bool bumper_event = false;
+
+    puts("arcade legacy-actor exclusion contract");
+    arcade.name = "ARCADE ACTOR CONTRACT";
+    arcade.spawn = (Vec3){0, 0, 0.155f};
+    arcade.marble_radius = 0.155f;
+    arcade.arcade_physics_enabled = true;
+    arcade.bumpers = &bumper;
+    arcade.bumper_count = 1;
+    arcade.hazards = &popup_test_spec;
+    arcade.hazard_count = 1;
+    arcade.wave_ramps = &wave_test_spec;
+    arcade.wave_ramp_count = 1;
+    CHECK(!native_level_arcade_actor_contract_valid(&arcade),
+          "arcade levels reject legacy bumper, hazard, and wave metadata");
+
+    native_game_init(&game, &arcade);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    CHECK(game.hazard_count == 0 && game.wave_ramp_count == 0 &&
+              !game.steelie_active,
+          "arcade reset disables hazards, waves, and Steelie explicitly");
+    for (unsigned tick = 0; tick < 8; ++tick) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0});
+        bumper_event = bumper_event ||
+                       has_event(&game, GAME_EVENT_BUMPER_HIT, NULL);
+    }
+    CHECK(!bumper_event,
+          "arcade bodies never run the legacy bumper collision path");
+
+    legacy = arcade;
+    legacy.arcade_physics_enabled = false;
+    CHECK(native_level_arcade_actor_contract_valid(&legacy),
+          "legacy 120 Hz levels retain their existing actor contract");
+    arcade.bumpers = NULL;
+    arcade.bumper_count = 0;
+    arcade.hazards = NULL;
+    arcade.hazard_count = 0;
+    arcade.wave_ramps = NULL;
+    arcade.wave_ramp_count = 0;
+    CHECK(native_level_arcade_actor_contract_valid(&arcade),
+          "an actor-free arcade level satisfies the staged contract");
 }
 
 static void test_shatter_lifecycle(void)
@@ -2866,8 +3059,10 @@ static void test_course_v1_gameplay_support(void)
             local_game.arcade_planar_body.velocity_x = 0;
             local_game.arcade_planar_body.velocity_y = 0;
             local_game.arcade_body_time = 0;
-            native_game_update_controls(&local_game, 1.0f / 120.0f,
-                                        (NativeControls){0});
+            for (unsigned tick = 0; tick < 4; ++tick) {
+                native_game_update_controls(&local_game, 1.0f / 120.0f,
+                                            (NativeControls){0});
+            }
         }
         CHECK(local_game.checkpoint_course_face.cell_index == 2 &&
                   local_game.local_respawn_previous_face.cell_index == 3 &&
@@ -2887,9 +3082,13 @@ static void test_course_v1_gameplay_support(void)
         local_game.arcade_planar_body.velocity_y = 0;
         local_game.arcade_body_time = 0.02f;
         local_game.grounded = false;
+        local_game.arcade_support_state = ARCADE_SUPPORT_AIRBORNE;
+        local_game.arcade_vertical_airborne = true;
         local_game.fall_time = 1.11f;
-        native_game_update_controls(&local_game, 1.0f / 120.0f,
-                                    (NativeControls){0});
+        for (unsigned tick = 0; tick < 4 && local_game.falls == 0; ++tick) {
+            native_game_update_controls(&local_game, 1.0f / 120.0f,
+                                        (NativeControls){0});
+        }
         respawn_cells = hypotf(
             fall_position.x - local_game.marble_position.x,
             fall_position.y - local_game.marble_position.y) / 0.25f;
@@ -3347,6 +3546,8 @@ static void test_course_dynamic_overlay_consumers(void)
         (0.25 * 30.0));
     barrier_arcade.arcade_planar_body.velocity_y = 0;
     barrier_arcade.grounded = false;
+    barrier_arcade.arcade_support_state = ARCADE_SUPPORT_AIRBORNE;
+    barrier_arcade.arcade_vertical_airborne = true;
     barrier_arcade.fall_time = 0.1f;
 
     native_game_update_controls(&barrier_dynamic, 1.0f / 120.0f,
@@ -3355,8 +3556,10 @@ static void test_course_dynamic_overlay_consumers(void)
                                 (NativeControls){0, 0, 0});
     native_game_update_controls(&barrier_mismatch, 1.0f / 120.0f,
                                 (NativeControls){0, 0, 0});
-    native_game_update_controls(&barrier_arcade, 1.0f / 120.0f,
-                                (NativeControls){0, 0, 0});
+    for (unsigned tick = 0; tick < 4; ++tick) {
+        native_game_update_controls(&barrier_arcade, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
     CHECK(barrier_dynamic.marble_position.x > 8.65f &&
               barrier_dynamic.marble_velocity.x > -0.2f &&
               barrier_immutable.marble_position.x < 8.3f &&
@@ -3387,6 +3590,7 @@ int main(void)
     test_finish_rollthrough();
     test_landing_threshold();
     test_arcade_vertical_adapter();
+    test_arcade_legacy_actor_contract();
     test_shatter_lifecycle();
     test_marble_rolls_off_edges();
     test_ramp_flight_is_not_a_fall();

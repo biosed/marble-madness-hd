@@ -129,11 +129,10 @@ static float material_restitution(SurfaceMaterial material)
 
 /*
  * The arcade's stun (ROM 0x25C74, 0x25776, 0x18054), confirmed in MAME: severity
- * is twice the fall in raw height units, the stun lasts severity / 30 s, and its
- * level rises then falls at 30 per second, peaking at half the severity. Input is
- * scaled by (31 - level) / 32 and never rotated. The fixed-point arcade adapter
- * uses the measured raw thresholds below. These world-space constants retain the
- * established fallback behavior for levels that have not opted into the adapter.
+ * is abs(saved-grounded-Z - landing-Z) >> 15.  Bytes $56/$57 form the exact
+ * rise/fall envelope, including the entry body, and scale input by
+ * (31 - $56) / 32 without rotation.  The floating constants below belong only
+ * to levels that have not opted into the fixed-point adapter.
  */
 static const float dizzy_severity_per_unit = 11.5f;
 static const float dizzy_min_drop = 1.4f;
@@ -148,9 +147,6 @@ static const float arcade_respawn_cue_duration = 1.6f;
 static const float shatter_impact_speed = 14.0f;
 static const float shatter_min_downward_speed = 12.0f;
 static const float shatter_min_air_time = 0.65f;
-static const float arcade_min_stun_drop_raw = 6.5f;
-static const float arcade_shatter_drop_raw = 32.0f;
-static const float arcade_max_stun_severity = 62.0f;
 static const float arcade_support_drop_raw = 8.0f;
 static const float steelie_spawn_x = 22.6f;
 static const float steelie_spawn_y = 6.2f;
@@ -255,6 +251,12 @@ static void reset_arcade_planar_body(NativeGame *game)
     game->arcade_trackball_x = 0;
     game->arcade_trackball_y = 0;
     sync_arcade_vertical_body(game);
+    game->arcade_grounded_z_q16 =
+        game->arcade_vertical_body.position_z;
+    game->arcade_stun = (ArcadeStunState){0};
+    game->arcade_support_state = game->grounded
+        ? ARCADE_SUPPORT_GROUNDED
+        : ARCADE_SUPPORT_AIRBORNE;
 }
 
 static void sync_arcade_planar_body(NativeGame *game)
@@ -272,9 +274,7 @@ static void sync_arcade_planar_body(NativeGame *game)
 }
 
 static void update_arcade_planar_body(NativeGame *game, float dt,
-                                      const NativeSurfaceSample *sample,
-                                      bool supported, float input_x,
-                                      float input_y,
+                                      float input_x, float input_y,
                                       bool preserve_launch_velocity)
 {
     if (game->arcade_body_time <= 0.000001f) {
@@ -298,26 +298,21 @@ static void update_arcade_planar_body(NativeGame *game, float dt,
         game->arcade_trackball_y = 0;
         step.trackball_x = clamped_i8(trackball_x);
         step.trackball_y = clamped_i8(trackball_y);
-        step.input_enabled = supported;
-        step.airborne = !supported;
+        step.input_enabled = true;
         step.drag_mode = ARCADE_DRAG_DEFAULT;
-        if (supported && sample != NULL) {
-            step.gradient_x = arcade_gradient_from_normal(
-                sample->normal.x, sample->normal.z);
-            step.gradient_y = arcade_gradient_from_normal(
-                sample->normal.y, sample->normal.z);
-        }
-        if (game->dizzy_time > 0) {
-            const float elapsed =
-                game->dizzy_severity / 30.0f - game->dizzy_time;
-            float level = fminf(
-                31.0f,
-                30.0f * fminf(fmaxf(elapsed, 0), game->dizzy_time));
+        if (game->arcade_stun.active) {
             step.player_state = 1;
             step.loss_of_control_counter =
-                clamped_i8((int32_t)lroundf(level));
+                (int8_t)game->arcade_stun.level;
         }
-        arcade_physics_planar_step(&game->arcade_planar_body, &step);
+        if (game->arcade_support_state == ARCADE_SUPPORT_GROUNDED) {
+            sync_arcade_vertical_body(game);
+            game->arcade_grounded_z_q16 =
+                game->arcade_vertical_body.position_z;
+        }
+        arcade_physics_begin_planar_body(
+            &game->arcade_planar_body, &step,
+            game->arcade_support_state);
         if (game->mode == GAME_FINISHED &&
             game->arcade_finish_body_steps_remaining > 0) {
             --game->arcade_finish_body_steps_remaining;
@@ -330,15 +325,18 @@ static void update_arcade_planar_body(NativeGame *game, float dt,
             (target_x - game->marble_position.x) / arcade_body_seconds;
         game->marble_velocity.y =
             (target_y - game->marble_position.y) / arcade_body_seconds;
-        if (supported) {
-            sync_arcade_vertical_body(game);
-        } else {
+        if (game->arcade_support_state != ARCADE_SUPPORT_GROUNDED) {
             if (!game->arcade_vertical_airborne) {
                 begin_arcade_vertical_airborne(
                     game, preserve_launch_velocity);
             }
-            arcade_physics_vertical_air_step(
-                &game->arcade_vertical_body);
+            if (game->arcade_support_state == ARCADE_SUPPORT_EDGE) {
+                arcade_physics_vertical_edge_step(
+                    &game->arcade_vertical_body);
+            } else {
+                arcade_physics_vertical_air_step(
+                    &game->arcade_vertical_body);
+            }
             target_z = arcade_z_position_to_world(
                 game->arcade_vertical_body.position_z);
             game->marble_velocity.z =
@@ -348,6 +346,47 @@ static void update_arcade_planar_body(NativeGame *game, float dt,
         game->arcade_body_time += arcade_body_seconds;
     }
     game->arcade_body_time -= dt;
+}
+
+static void finish_arcade_planar_body(
+    NativeGame *game, const NativeSurfaceSample *sample,
+    ArcadeSupportState support_state)
+{
+    ArcadePlanarStep step = {
+        .drag_mode = ARCADE_DRAG_DEFAULT,
+    };
+    if (support_state == ARCADE_SUPPORT_GROUNDED && sample != NULL) {
+        step.gradient_x = arcade_gradient_from_normal(
+            sample->normal.x, sample->normal.z);
+        step.gradient_y = arcade_gradient_from_normal(
+            sample->normal.y, sample->normal.z);
+    }
+    arcade_physics_finish_planar_body(
+        &game->arcade_planar_body, &step, support_state);
+    game->arcade_support_state = support_state;
+    game->grounded = support_state == ARCADE_SUPPORT_GROUNDED;
+    game->arcade_vertical_airborne = !game->grounded;
+    game->marble_velocity.x = (float)(
+        (double)game->arcade_planar_body.velocity_x /
+        arcade_velocity_units_per_world_second);
+    game->marble_velocity.y = (float)(
+        (double)game->arcade_planar_body.velocity_y /
+        arcade_velocity_units_per_world_second);
+}
+
+static void update_arcade_stun_presentation(NativeGame *game)
+{
+    unsigned remaining =
+        arcade_physics_stun_visible_bodies(&game->arcade_stun);
+    if (remaining == 0) {
+        game->dizzy_time = 0;
+        game->dizzy_severity = 0;
+        return;
+    }
+    game->dizzy_severity =
+        (float)((unsigned)game->arcade_stun.level +
+                (unsigned)game->arcade_stun.target);
+    game->dizzy_time = (float)remaining / 30.0f;
 }
 
 static bool surface_is_safe_checkpoint(const CourseSurface *surface)
@@ -989,6 +1028,11 @@ static bool native_game_surface_sample(const NativeGame *game,
 
 static void reset_wave_ramps(NativeGame *game)
 {
+    if (game->level->arcade_physics_enabled) {
+        game->wave_ramp_count = 0;
+        memset(game->wave_ramps, 0, sizeof(game->wave_ramps));
+        return;
+    }
     game->wave_ramp_count = game->level->wave_ramps != NULL
                                 ? game->level->wave_ramp_count
                                 : 0;
@@ -1019,7 +1063,8 @@ static void reset_steelie(NativeGame *game)
 {
     float ground = 0;
     unsigned surface = 0;
-    game->steelie_active = game->level == native_practice_level();
+    game->steelie_active = !game->level->arcade_physics_enabled &&
+                           game->level == native_practice_level();
     game->steelie_chasing = false;
     game->steelie_grounded = game->steelie_active;
     game->steelie_touching_player = false;
@@ -1049,7 +1094,8 @@ static void reset_steelie(NativeGame *game)
 static void reset_hazards(NativeGame *game)
 {
     size_t i;
-    game->hazard_count = game->level->hazards != NULL
+    game->hazard_count = !game->level->arcade_physics_enabled &&
+                         game->level->hazards != NULL
                              ? game->level->hazard_count
                              : 0;
     if (game->hazard_count > NATIVE_GAME_MAX_HAZARDS) {
@@ -1208,6 +1254,7 @@ void native_game_start_with_carry(NativeGame *game, float carried_time)
     game->race_start_cue_time = 0;
     game->respawn_cue_time = 0;
     game->dizzy_time = 0;
+    game->dizzy_severity = 0;
     game->shatter_time = 0;
     game->shatter_position = game->marble_position;
     game->fall_time = 0;
@@ -1373,9 +1420,10 @@ static void respawn(NativeGame *game, bool emit_fall)
     }
     game->marble_velocity = (Vec3){0, 0, 0};
     game->marble_angular_velocity = (Vec3){0, 0, 0};
-    reset_arcade_planar_body(game);
     game->grounded = true;
+    reset_arcade_planar_body(game);
     game->dizzy_time = 0;
+    game->dizzy_severity = 0;
     game->shatter_time = 0;
     game->fall_time = 0;
     game->respawn_cue_time = game->level->arcade_physics_enabled
@@ -1846,6 +1894,7 @@ static void update_hazard_capture(NativeGame *game, float dt)
 static void update_bumpers(NativeGame *game)
 {
     size_t i;
+    if (game->level->arcade_physics_enabled) return;
     for (i = 0; i < game->level->bumper_count; ++i) {
         const Bumper *bumper = &game->level->bumpers[i];
         float dx = game->marble_position.x - bumper->x;
@@ -2218,6 +2267,12 @@ static void resolve_edge_contacts(NativeGame *game)
 static bool finish_line_crossed(const NativeGame *game,
                                 const NativeFinishLine *line)
 {
+    float body_start_x = game->level->arcade_physics_enabled
+        ? arcade_position_to_world(game->arcade_body_start_x_q19)
+        : game->previous_marble_position.x;
+    float body_start_y = game->level->arcade_physics_enabled
+        ? arcade_position_to_world(game->arcade_body_start_y_q19)
+        : game->previous_marble_position.y;
     float previous_axis;
     float current_axis;
     float previous_tangent;
@@ -2226,14 +2281,14 @@ static bool finish_line_crossed(const NativeGame *game,
     float tangent;
 
     if (line->axis == NATIVE_FINISH_AXIS_X) {
-        previous_axis = game->previous_marble_position.x;
+        previous_axis = body_start_x;
         current_axis = game->marble_position.x;
-        previous_tangent = game->previous_marble_position.y;
+        previous_tangent = body_start_y;
         current_tangent = game->marble_position.y;
     } else if (line->axis == NATIVE_FINISH_AXIS_Y) {
-        previous_axis = game->previous_marble_position.y;
+        previous_axis = body_start_y;
         current_axis = game->marble_position.y;
-        previous_tangent = game->previous_marble_position.x;
+        previous_tangent = body_start_x;
         current_tangent = game->marble_position.x;
     } else {
         return false;
@@ -2335,6 +2390,11 @@ static void update_playing(NativeGame *game, float dt, float input_x,
     bool shattered = false;
     bool launched = false;
     bool arcade_planar_updated = false;
+    bool arcade_body_completed = false;
+    bool arcade_stun_added = false;
+    const bool arcade_stun_was_active = game->arcade_stun.active;
+    ArcadeSupportState arcade_previous_support =
+        game->arcade_support_state;
 
     update_wave_ramps(game);
 
@@ -2398,8 +2458,8 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             } else if (game->level->arcade_physics_enabled) {
                 float slope_x = -normal.x / normal.z;
                 float slope_y = -normal.y / normal.z;
-                update_arcade_planar_body(game, dt, &sample, true,
-                                          input_x, input_y, false);
+                update_arcade_planar_body(game, dt, input_x, input_y,
+                                          false);
                 arcade_planar_updated = true;
                 game->marble_velocity.z = sample.surface_velocity.z +
                     slope_x * (game->marble_velocity.x -
@@ -2459,8 +2519,7 @@ static void update_playing(NativeGame *game, float dt, float input_x,
 
     if (game->level->arcade_physics_enabled &&
         !arcade_planar_updated) {
-        update_arcade_planar_body(game, dt, NULL, false,
-                                  input_x, input_y,
+        update_arcade_planar_body(game, dt, input_x, input_y,
                                   !was_grounded || launched);
     }
     if (!supported && !launched) {
@@ -2473,6 +2532,22 @@ static void update_playing(NativeGame *game, float dt, float input_x,
     }
     game->marble_position = vec3_add(game->marble_position,
                                      vec3_scale(game->marble_velocity, dt));
+
+    if (game->level->arcade_physics_enabled) {
+        arcade_body_completed = game->arcade_body_time <= 0.000001f;
+        if (!arcade_body_completed) {
+            goto arcade_interpolation_only;
+        }
+        game->marble_position.x = arcade_position_to_world(
+            game->arcade_planar_body.position_x);
+        game->marble_position.y = arcade_position_to_world(
+            game->arcade_planar_body.position_y);
+        if (arcade_previous_support != ARCADE_SUPPORT_GROUNDED) {
+            game->marble_position.z = arcade_z_position_to_world(
+                game->arcade_vertical_body.position_z);
+        }
+        supported = false;
+    }
 
     if (game->level->course != NULL) {
         NativeGameCourseOverlays views = game_course_overlays(game);
@@ -2541,33 +2616,37 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             float downward_speed = fmaxf(
                 0, -(game->marble_velocity.z - sample.surface_velocity.z));
             float air_time = game->fall_time;
-            float arcade_drop_raw = 0;
             bool real_fall;
-            bool will_shatter;
+            bool will_shatter = false;
             float restitution;
-            if (game->level->arcade_physics_enabled && !was_grounded) {
+            uint8_t arcade_severity = 0;
+            if (game->level->arcade_physics_enabled &&
+                arcade_previous_support == ARCADE_SUPPORT_AIRBORNE) {
                 float landing_center_z =
                     sample.height + game->marble_radius / normal.z;
-                arcade_drop_raw = fmaxf(
-                    0, (game->air_start_z - landing_center_z) * 32.0f);
+                int32_t landing_z_q16 = rounded_i32(
+                    (double)landing_center_z * arcade_z_units_per_world);
+                arcade_severity = arcade_physics_landing_severity(
+                    game->arcade_grounded_z_q16, landing_z_q16);
+                arcade_stun_added = true;
+                will_shatter = !arcade_physics_add_stun(
+                    &game->arcade_stun, arcade_severity);
             }
             real_fall = game->level->arcade_physics_enabled
-                            ? arcade_drop_raw >= arcade_min_stun_drop_raw
+                            ? arcade_stun_added
                             : game->air_max_clearance >=
                                   real_flight_clearance ||
                                   (game->air_over_void &&
                                    game->air_peak_z -
                                            game->marble_position.z >=
                                        real_fall_height);
-            will_shatter = game->level->arcade_physics_enabled
-                               ? !was_grounded &&
-                                     arcade_drop_raw >=
-                                         arcade_shatter_drop_raw
-                               : !was_grounded && real_fall &&
+            if (!game->level->arcade_physics_enabled) {
+                will_shatter = !was_grounded && real_fall &&
                                      impact_speed >= shatter_impact_speed &&
                                      downward_speed >=
                                          shatter_min_downward_speed &&
                                      air_time >= shatter_min_air_time;
+            }
             restitution = game->level->arcade_physics_enabled
                               ? 0
                               : impact_speed > 0.9f
@@ -2588,6 +2667,8 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             if (game->level->arcade_physics_enabled) {
                 landed = true;
                 sync_arcade_vertical_body(game);
+                finish_arcade_planar_body(
+                    game, &sample, ARCADE_SUPPORT_GROUNDED);
             }
             game->grounded = landed;
             game->fall_time = 0;
@@ -2601,6 +2682,8 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             }
             if (will_shatter) {
                 game->dizzy_time = 0;
+                game->dizzy_severity = 0;
+                game->arcade_stun = (ArcadeStunState){0};
                 game->shatter_time = shatter_duration;
                 game->shatter_position = game->marble_position;
                 game->previous_marble_position = game->marble_position;
@@ -2610,23 +2693,25 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                 shattered = true;
                 emit_event(game, GAME_EVENT_SHATTER, game->marble_position,
                            normal, impact_speed, surface_index, material);
-            } else if (!was_grounded && real_fall &&
+            } else if ((game->level->arcade_physics_enabled
+                            ? arcade_stun_added
+                            : !was_grounded && real_fall) &&
                        (game->level->arcade_physics_enabled ||
                         game->air_start_z - game->marble_position.z >=
                             dizzy_min_drop)) {
-                const bool already_dizzy = game->dizzy_time > 0;
-                float added_severity = game->level->arcade_physics_enabled
-                    ? arcade_drop_raw * 2.0f
-                    : (game->air_start_z - game->marble_position.z) *
-                          dizzy_severity_per_unit;
-                float maximum_severity =
+                const bool already_dizzy =
                     game->level->arcade_physics_enabled
-                        ? arcade_max_stun_severity
-                        : dizzy_max_severity;
-                game->dizzy_severity = fminf(
-                    maximum_severity,
-                    game->dizzy_time * 30.0f + added_severity);
-                game->dizzy_time = game->dizzy_severity / 30.0f;
+                        ? arcade_stun_was_active
+                        : game->dizzy_time > 0;
+                if (!game->level->arcade_physics_enabled) {
+                    float added_severity =
+                        (game->air_start_z - game->marble_position.z) *
+                        dizzy_severity_per_unit;
+                    game->dizzy_severity = fminf(
+                        dizzy_max_severity,
+                        game->dizzy_time * 30.0f + added_severity);
+                    game->dizzy_time = game->dizzy_severity / 30.0f;
+                }
                 if (!already_dizzy) {
                     emit_event(game, GAME_EVENT_DIZZY, game->marble_position,
                                normal, impact_speed, surface_index, material);
@@ -2690,6 +2775,22 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             game->marble_velocity.z = 0;
         }
         game->grounded = false;
+        if (game->level->arcade_physics_enabled) {
+            ArcadeSupportState next_support = arcade_previous_support;
+            if (next_support == ARCADE_SUPPORT_GROUNDED) {
+                next_support = ARCADE_SUPPORT_EDGE;
+            } else {
+                next_support = ARCADE_SUPPORT_AIRBORNE;
+            }
+            if (next_support != arcade_previous_support) {
+                game->arcade_vertical_body.position_z = rounded_i32(
+                    (double)game->marble_position.z *
+                    arcade_z_units_per_world);
+                game->arcade_vertical_body.velocity_z =
+                    -ARCADE_PHYSICS_GRAVITY_STEP;
+            }
+            finish_arcade_planar_body(game, NULL, next_support);
+        }
         resolve_edge_contacts(game);
         if (game->fall_time == 0) {
             game->air_peak_z = game->marble_position.z;
@@ -2706,7 +2807,26 @@ static void update_playing(NativeGame *game, float dt, float input_x,
         } else {
             game->air_over_void = true;
         }
-        game->fall_time += dt;
+        game->fall_time += game->level->arcade_physics_enabled
+                               ? arcade_body_seconds
+                               : dt;
+    }
+
+    if (game->level->arcade_physics_enabled && !shattered) {
+        arcade_physics_finish_stun_body(
+            &game->arcade_stun, arcade_stun_added,
+            arcade_stun_was_active);
+        update_arcade_stun_presentation(game);
+    }
+
+arcade_interpolation_only:
+
+    if (game->level->arcade_physics_enabled &&
+        !arcade_body_completed) {
+        if (game->mode == GAME_PLAYING) {
+            advance_race_clock(game, dt);
+        }
+        return;
     }
 
     if (game->mode != GAME_PLAYING) {
@@ -2760,7 +2880,8 @@ void native_game_update_controls(NativeGame *game, float dt,
     for (size_t i = 0; i < game->wave_ramp_count; ++i) {
         game->wave_ramps[i].previous_tick = game->wave_ramps[i].tick;
     }
-    if (game->dizzy_time > 0) {
+    if (game->dizzy_time > 0 &&
+        !game->level->arcade_physics_enabled) {
         game->dizzy_time = fmaxf(0, game->dizzy_time - dt);
     }
     if (game->mode == GAME_TITLE) {
@@ -2925,6 +3046,12 @@ uint64_t native_game_state_hash(const NativeGame *game)
                       sizeof(game->arcade_body_start_y_q19));
     hash = hash_bytes(hash, &game->arcade_vertical_body,
                       sizeof(game->arcade_vertical_body));
+    hash = hash_bytes(hash, &game->arcade_grounded_z_q16,
+                      sizeof(game->arcade_grounded_z_q16));
+    hash = hash_bytes(hash, &game->arcade_stun,
+                      sizeof(game->arcade_stun));
+    hash = hash_bytes(hash, &game->arcade_support_state,
+                      sizeof(game->arcade_support_state));
     hash = hash_bytes(hash, &game->arcade_body_time,
                       sizeof(game->arcade_body_time));
     hash = hash_bytes(hash, &game->arcade_trackball_x,

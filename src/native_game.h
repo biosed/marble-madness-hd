@@ -185,7 +185,11 @@ typedef struct NativeLevel {
     const NativeCourseAsset *course;
     /* Optional per-level radius; non-finite/non-positive keeps legacy 0.72. */
     float marble_radius;
-    /* Opt in to the fixed-point 30 Hz arcade motion adapter. */
+    /*
+     * Opt in to the fixed-point 30 Hz arcade motion adapter. Legacy bumpers,
+     * hazards, wave ramps, and Steelie are excluded until their exact arcade
+     * actor implementations can participate in the same body transaction.
+     */
     bool arcade_physics_enabled;
     /* Keep two completed static course cells as local respawn history. */
     bool local_respawn_enabled;
@@ -259,6 +263,20 @@ NativeControls native_controls_from_screen(float screen_right,
                                            float screen_down,
                                            uint32_t actions);
 
+/*
+ * Validation predicate for the staged 30 Hz adapter.  Unsupported legacy
+ * actor metadata is suppressed at runtime; true means the level does not rely
+ * on that suppression.  The predicate is advisory for non-arcade levels.
+ */
+static inline bool native_level_arcade_actor_contract_valid(
+    const NativeLevel *level)
+{
+    if (level == NULL) return false;
+    if (!level->arcade_physics_enabled) return true;
+    return level->bumper_count == 0 && level->hazard_count == 0 &&
+           level->wave_ramp_count == 0;
+}
+
 typedef struct NativeGame {
     const NativeLevel *level;
     GameMode mode;
@@ -270,6 +288,9 @@ typedef struct NativeGame {
     int32_t arcade_body_start_x_q19;
     int32_t arcade_body_start_y_q19;
     ArcadeVerticalBody arcade_vertical_body;
+    int32_t arcade_grounded_z_q16;
+    ArcadeStunState arcade_stun;
+    ArcadeSupportState arcade_support_state;
     float arcade_body_time;
     int32_t arcade_trackball_x;
     int32_t arcade_trackball_y;

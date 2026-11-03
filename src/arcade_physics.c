@@ -301,6 +301,24 @@ void arcade_physics_apply_slope(ArcadePlanarBody *body,
 void arcade_physics_planar_step(ArcadePlanarBody *body,
                                 const ArcadePlanarStep *step)
 {
+    if (body == NULL || step == NULL) {
+        return;
+    }
+    if (step->airborne) {
+        arcade_physics_begin_planar_body(
+            body, step, ARCADE_SUPPORT_AIRBORNE);
+        return;
+    }
+    arcade_physics_begin_planar_body(
+        body, step, ARCADE_SUPPORT_GROUNDED);
+    arcade_physics_finish_planar_body(
+        body, step, ARCADE_SUPPORT_GROUNDED);
+}
+
+void arcade_physics_begin_planar_body(ArcadePlanarBody *body,
+                                      const ArcadePlanarStep *step,
+                                      ArcadeSupportState support_state)
+{
     int32_t previous_x;
     int32_t previous_y;
 
@@ -309,12 +327,8 @@ void arcade_physics_planar_step(ArcadePlanarBody *body,
     }
     previous_x = body->position_x;
     previous_y = body->position_y;
-    if (step->airborne) {
-        arcade_physics_integrate(body);
-        arcade_physics_apply_confinement(body, previous_x, previous_y);
-        return;
-    }
-    if (step->input_enabled) {
+    if (support_state != ARCADE_SUPPORT_AIRBORNE &&
+        step->input_enabled) {
         arcade_physics_apply_input(body, step->trackball_x, step->trackball_y,
                                    step->player_state,
                                    step->loss_of_control_counter);
@@ -322,6 +336,16 @@ void arcade_physics_planar_step(ArcadePlanarBody *body,
     arcade_physics_cap_velocity(body, step->player_state);
     arcade_physics_integrate(body);
     arcade_physics_apply_confinement(body, previous_x, previous_y);
+}
+
+void arcade_physics_finish_planar_body(ArcadePlanarBody *body,
+                                       const ArcadePlanarStep *step,
+                                       ArcadeSupportState support_state)
+{
+    if (body == NULL || step == NULL ||
+        support_state != ARCADE_SUPPORT_GROUNDED) {
+        return;
+    }
     arcade_physics_apply_drag(body, step->drag_mode);
     arcade_physics_apply_slope(body, step->gradient_x, step->gradient_y,
                                step->reverse_slope);
@@ -341,6 +365,88 @@ void arcade_physics_vertical_air_step(ArcadeVerticalBody *body)
     if (body == NULL) {
         return;
     }
-    body->position_z = wrap_add_i32(body->position_z, body->velocity_z);
     body->velocity_z = arcade_physics_apply_gravity(body->velocity_z);
+    body->position_z = wrap_add_i32(body->position_z, body->velocity_z);
+}
+
+void arcade_physics_vertical_edge_step(ArcadeVerticalBody *body)
+{
+    if (body == NULL) {
+        return;
+    }
+    body->position_z = wrap_add_i32(body->position_z, body->velocity_z);
+}
+
+uint8_t arcade_physics_landing_severity(int32_t grounded_z,
+                                        int32_t landing_z)
+{
+    uint32_t difference = absolute_bits(
+        wrap_sub_i32(grounded_z, landing_z));
+    uint32_t severity = difference >> 15;
+    return severity > UINT8_MAX ? UINT8_MAX : (uint8_t)severity;
+}
+
+bool arcade_physics_add_stun(ArcadeStunState *stun, uint8_t severity)
+{
+    unsigned target;
+    int difference;
+    int midpoint;
+
+    if (stun == NULL) {
+        return false;
+    }
+    target = (unsigned)stun->target + severity;
+    if (target > 127u) {
+        target = 127u;
+    }
+    stun->target = (uint8_t)target;
+    stun->active = true;
+    difference = (int)stun->target - (int)stun->level;
+    midpoint = (int)stun->level +
+               (difference >= 0 ? difference / 2
+                                : -((-difference + 1) / 2));
+    return midpoint <= 31;
+}
+
+void arcade_physics_step_stun(ArcadeStunState *stun)
+{
+    if (stun == NULL || !stun->active) {
+        return;
+    }
+    if (stun->target > 0) {
+        --stun->target;
+    }
+    if (stun->target >= stun->level) {
+        ++stun->level;
+    } else if (stun->level > 0) {
+        --stun->level;
+    }
+    if (stun->level == 0) {
+        stun->active = false;
+    }
+}
+
+void arcade_physics_finish_stun_body(ArcadeStunState *stun,
+                                     bool landing_added,
+                                     bool was_active)
+{
+    if (!landing_added || was_active) {
+        arcade_physics_step_stun(stun);
+    }
+}
+
+unsigned arcade_physics_stun_visible_bodies(const ArcadeStunState *stun)
+{
+    ArcadeStunState remaining;
+    unsigned bodies = 0;
+
+    if (stun == NULL) {
+        return 0;
+    }
+    remaining = *stun;
+    while (remaining.active && bodies < 256u) {
+        ++bodies;
+        arcade_physics_step_stun(&remaining);
+    }
+    return bodies;
 }
