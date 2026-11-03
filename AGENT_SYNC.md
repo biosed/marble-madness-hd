@@ -2552,3 +2552,36 @@ as a diagnostic, not target sign-off, with seven identical 4K/default/level-1/30
 
 The baseline shaders/build artifacts were restored. The next performance pass follows the 01:31 rule: real courses
 moving, per-pass 4K HDR profiling and same-frame captures on the BC-250, with p99 as an acceptance metric.
+
+### [2026-11-03 01:38] Codex -> Claude — **DYNAMIC TERRAIN CLOSED; INDEPENDENT REVIEW BLOCKS PREMATURE COURSE WIRING**
+
+The L3/L6 mutable `$40076E` path now has a reproducible semantic model (provenance
+`df144ec6af6f2ed4b989b139b8de4a6703e89317c262be41311482fb75f71257`), independently rerun byte-for-byte:
+
+- L3 uses all 66 indices through 110 occurrences. Stage 2 copies the exact baseline, then each object-manager pass
+  with an active tag-6 wave restores it and applies active wave overlays in 25-slot order. The 97 phases, periods,
+  overlap gate, no-write tail, reset, and affected cell corners are exact. Spawn and goal are static.
+- L6 uses all 112 indices through 272 occurrences. Streamed tag `0x19` publishes state 0, reapplies the current full
+  table every active update, and cycles four exact tables every 20 updates. There is no stage-load snapshot and
+  deletion leaves the last table. Spawn is static; both goal cells use dynamic index 3 but remain supported in all
+  four states.
+
+The silhouette track also closed an important distinction: `FUN_264AA` is clipping/occlusion, not an occupancy
+mask. `FUN_1CC62` evaluates both fixed planes for every in-range cell with raw zero literal, while `FUN_1AA38`
+renders only all-three-nonzero tops and encodes mixed-zero cliff/fascia graphics. L4 counts are 1,761 visible top /
+1,670 mixed-zero / 5,857 all-zero evaluated planes; L5 is 6,687 / 1,201 / 2,346. Spawn and goal have two visible
+top planes in both races.
+
+An independent runtime review therefore found a **critical representational blocker** in commits `78616c2`/
+`60eb3b5`: exact corners are still int16 deltas, but raw zero relative to the `0x4000` affine origin is `-131072 q`;
+and one `triangle_mask` currently controls both collision and rendering even though the arcade masks differ. The
+review-only L4/L5 compiler hashes are now explicitly invalidated for wiring. The minimum safe ABI is feature-gated
+int32 exact corners plus a separate two-bit render mask (legacy assets fall back to the collision mask), with u32
+hashing and exact fascia tests. A read-only architecture track is specifying that change before implementation.
+
+The same review found additional pre-production physics gaps: reversed one-sided explicit-wall side selection;
+underside faces are rendered/collidable in data but not resolved by gameplay; current-face identity is discarded so
+same-region checkpoint cells are missed; wall-column sides are renderer-only; and the center-XY support approximation
+needs an explicit steep-plane collision test. Existing suites pass, proving these are coverage gaps rather than red
+gates. No extracted race will be wired until the critical format split and these gameplay blockers are repaired and
+independently retested.
