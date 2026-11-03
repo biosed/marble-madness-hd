@@ -336,7 +336,10 @@ static void test_face_iteration(void)
     unsigned tops = 0;
     unsigned undersides = 0;
     unsigned walls = 0;
+    unsigned wall_columns = 0;
+    unsigned expected_wall_column_subindex = 0;
     bool round_trip = true;
+    bool wall_column_order = true;
 
     puts("canonical face iteration");
     native_course_face_iterator_init(&iterator);
@@ -350,11 +353,23 @@ static void test_face_iteration(void)
         if (face.ref.face_kind == NATIVE_COURSE_FACE_TOP) ++tops;
         if (face.ref.face_kind == NATIVE_COURSE_FACE_UNDERSIDE) ++undersides;
         if (face.ref.face_kind == NATIVE_COURSE_FACE_EXPLICIT_WALL) ++walls;
+        if (face.ref.face_kind == NATIVE_COURSE_FACE_WALL_COLUMN) {
+            if (face.ref.patch_id != 10 || face.ref.cell_index != 6 ||
+                face.ref.subindex != expected_wall_column_subindex) {
+                wall_column_order = false;
+            }
+            ++expected_wall_column_subindex;
+            ++wall_columns;
+        }
     }
     CHECK(tops == 26, "enabled cells emit exactly 26 top triangles");
     CHECK(undersides == 6,
           "the solid bridge emits exactly six underside triangles");
     CHECK(walls == 2, "one explicit wall emits exactly two triangles");
+    CHECK(wall_columns == 8,
+          "one exposed wall column emits four ordered side quads");
+    CHECK(wall_column_order && expected_wall_column_subindex == 8,
+          "wall-column faces iterate stably south/east/north/west then triangle");
     CHECK(round_trip, "every iterated face round-trips through its stable ref");
 
     {
@@ -371,8 +386,17 @@ static void test_face_iteration(void)
     {
         NativeFaceRef reserved = {10, 0, NATIVE_COURSE_FACE_FASCIA, 0};
         NativeFaceRef bad_subindex = {10, 0, NATIVE_COURSE_FACE_TOP, 2};
+        NativeFaceRef bad_column_subindex = {
+            10, 6, NATIVE_COURSE_FACE_WALL_COLUMN, 8};
+        NativeFaceRef first_column = {
+            10, 6, NATIVE_COURSE_FACE_WALL_COLUMN, 0};
+        NativeFaceRef last_column = {
+            10, 6, NATIVE_COURSE_FACE_WALL_COLUMN, 7};
         CHECK(!native_course_face_ref_valid(reserved) &&
-                  !native_course_face_ref_valid(bad_subindex),
+                  !native_course_face_ref_valid(bad_subindex) &&
+                  native_course_face_ref_valid(first_column) &&
+                  native_course_face_ref_valid(last_column) &&
+                  !native_course_face_ref_valid(bad_column_subindex),
               "reserved kinds and illegal subindices are not valid refs");
     }
 }
@@ -998,6 +1022,274 @@ static void test_wall_broadphase_equivalence(void)
     free(walls);
 }
 
+static void test_course_barrier_collision(void)
+{
+    NativeCourseFace face;
+    NativeCourseVec3 normal;
+
+    puts("solid underside and wall-column barriers");
+    CHECK(native_course_face_from_ref(
+              &native_course_fixture,
+              (NativeFaceRef){10, 6, NATIVE_COURSE_FACE_WALL_COLUMN, 2},
+              &face),
+          "wall-column east side is available from the canonical collision builder");
+    normal = face_normal(&face);
+    CHECK(normal.x > 0.999f && fabsf(normal.y) < 0.0001f &&
+              fabsf(normal.z) < 0.0001f,
+          "canonical wall-column winding points outward");
+    CHECK(face.vertices_q[1].z == 48 && face.vertices_q[2].z == 32,
+          "a half-mask diagonal neighbor without the opposite physics edge exposes the raw column base");
+
+    {
+        NativeCourseVec3 position = {0.375f, 0.625f, 1.65f};
+        NativeCourseVec3 velocity = {0, 0, 1};
+        CHECK(native_course_resolve_sphere_barriers(
+                  &native_course_fixture, &position, &velocity, 0.20f),
+              "a sphere below a layered bridge resolves against its solid underside");
+        CHECK(near(position.z, 1.55, 0.0001) &&
+                  near(velocity.z, 0.0, 0.0001),
+              "underside contact pushes downward and removes only inward velocity");
+    }
+    {
+        NativeCourseVec3 position = {0.375f, 0.625f, 1.85f};
+        NativeCourseVec3 velocity = {0, 0, -1};
+        NativeCourseVec3 original_position = position;
+        NativeCourseVec3 original_velocity = velocity;
+        CHECK(!native_course_resolve_sphere_barriers(
+                  &native_course_fixture, &position, &velocity, 0.10f) &&
+                  memcmp(&position, &original_position, sizeof(position)) == 0 &&
+                  memcmp(&velocity, &original_velocity, sizeof(velocity)) == 0,
+              "the solid underside is one-sided and ignores its upper back face");
+    }
+    {
+        NativeCourseVec3 position = {0.20f, 0.80f, 1.70f};
+        NativeCourseVec3 velocity = {1, -1, 1};
+        CHECK(native_course_resolve_sphere_barriers(
+                  &native_course_fixture, &position, &velocity, 0.15f) &&
+                  isfinite(position.x) && isfinite(position.y) &&
+                  isfinite(position.z) && position.z < 1.70f,
+              "closest-point collision resolves an underside vertex beyond the cell XY footprint");
+    }
+    {
+        NativeCourseVec3 position = {0.83f, 0.375f, 0.70f};
+        NativeCourseVec3 velocity = {-1, 0, 0};
+        CHECK(native_course_resolve_sphere_barriers(
+                  &native_course_fixture, &position, &velocity, 0.12f) &&
+                  position.x > 0.869f && fabsf(velocity.x) < 0.0001f,
+              "derived wall-column sides separate an outside sphere and remove inward speed");
+    }
+    {
+        NativeCourseVec3 position = {0.70f, 0.375f, 0.70f};
+        NativeCourseVec3 velocity = {1, 0, 0};
+        NativeCourseVec3 original_position = position;
+        NativeCourseVec3 original_velocity = velocity;
+        CHECK(!native_course_resolve_sphere_barriers(
+                  &native_course_fixture, &position, &velocity, 0.04f) &&
+                  memcmp(&position, &original_position, sizeof(position)) == 0 &&
+                  memcmp(&velocity, &original_velocity, sizeof(velocity)) == 0,
+              "a wall-column side ignores its interior back face");
+    }
+    {
+        NativeCourseAsset sloped = native_course_fixture;
+        NativeCoursePatch patches[2];
+        int16_t heights[28];
+        NativeCourseVec3 point;
+        NativeCourseVec3 position;
+        NativeCourseVec3 velocity;
+        memcpy(patches, native_course_fixture.patches, sizeof(patches));
+        memcpy(heights, native_course_fixture.height_deltas_q,
+               sizeof(heights));
+        for (size_t i = 20; i < 28; i += 2) {
+            heights[i] = 0;
+            heights[i + 1] = 64;
+        }
+        sloped.patches = patches;
+        sloped.height_deltas_q = heights;
+        CHECK(native_course_face_from_ref(
+                  &sloped,
+                  (NativeFaceRef){20, 2, NATIVE_COURSE_FACE_UNDERSIDE, 1},
+                  &face),
+              "sloped solid underside face is generated exactly");
+        normal = face_normal(&face);
+        point = (NativeCourseVec3){
+            (native_course_q_to_float(face.vertices_q[0].x) +
+             native_course_q_to_float(face.vertices_q[1].x) +
+             native_course_q_to_float(face.vertices_q[2].x)) / 3.0f,
+            (native_course_q_to_float(face.vertices_q[0].y) +
+             native_course_q_to_float(face.vertices_q[1].y) +
+             native_course_q_to_float(face.vertices_q[2].y)) / 3.0f,
+            (native_course_q_to_float(face.vertices_q[0].z) +
+             native_course_q_to_float(face.vertices_q[1].z) +
+             native_course_q_to_float(face.vertices_q[2].z)) / 3.0f,
+        };
+        position = (NativeCourseVec3){point.x + normal.x * 0.10f,
+                                      point.y + normal.y * 0.10f,
+                                      point.z + normal.z * 0.10f};
+        velocity = (NativeCourseVec3){-normal.x, -normal.y, -normal.z};
+        CHECK(native_course_resolve_sphere_barriers(
+                  &sloped, &position, &velocity, 0.15f) &&
+                  fabsf((position.x - point.x) * normal.x +
+                        (position.y - point.y) * normal.y +
+                        (position.z - point.z) * normal.z - 0.15f) < 0.0002f &&
+                  fabsf(velocity.x * normal.x + velocity.y * normal.y +
+                        velocity.z * normal.z) < 0.0002f,
+              "sloped underside uses its exact triangle normal for response");
+    }
+
+    {
+        NativeCourseType types[3] = {
+            {0, 0, 0, 0, 0},
+            {1, 0, 0, 256,
+             NATIVE_COURSE_TYPE_RENDER_TOP |
+             NATIVE_COURSE_TYPE_TOP_COLLISION |
+             NATIVE_COURSE_TYPE_WALL_COLUMN |
+             NATIVE_COURSE_TYPE_WALL_COLLISION},
+            {2, 0, 0, 256,
+             NATIVE_COURSE_TYPE_RENDER_TOP |
+             NATIVE_COURSE_TYPE_TOP_COLLISION |
+             NATIVE_COURSE_TYPE_WALL_COLUMN |
+             NATIVE_COURSE_TYPE_WALL_COLLISION},
+        };
+        NativeCoursePatch patch = {
+            .id = 99, .columns = 2, .rows = 1,
+            .cell_size_q = 64,
+            .flags = NATIVE_COURSE_PATCH_CELL_CORNERS,
+            .height_count = 6, .corner_height_count = 8, .cell_count = 2,
+        };
+        int16_t heights[6] = {0};
+        int16_t corners[8] = {0};
+        NativeCourseCell cells[2] = {
+            {.region_id = 1, .type_id = 1, .triangle_mask = 3},
+            {.region_id = 1, .type_id = 2, .triangle_mask = 3},
+        };
+        NativeCourseAsset adjacent = {
+            .required_features = NATIVE_COURSE_FEATURE_CELL_CORNERS,
+            .types = types, .type_count = 3,
+            .patches = &patch, .patch_count = 1,
+            .height_deltas_q = heights, .height_delta_count = 6,
+            .cell_corner_deltas_q = corners, .cell_corner_delta_count = 8,
+            .cells = cells, .cell_count = 2,
+        };
+        CHECK(!native_course_wall_column_face(&adjacent, 99, 0, 2,
+                                               &face) &&
+                  !native_course_wall_column_face(&adjacent, 99, 1, 6,
+                                                   &face),
+              "equal adjacent wall columns omit their buried shared side");
+        types[2].flags = NATIVE_COURSE_TYPE_RENDER_TOP;
+        types[2].wall_height_q = 0;
+        for (int i = 4; i < 8; ++i) corners[i] = 256;
+        CHECK(native_course_wall_column_face(&adjacent, 99, 0, 2,
+                                              &face) &&
+                  face.vertices_q[1].z == 0,
+              "a valid render-only neighbor at equal raw height cannot bury a collidable column side");
+        types[2].flags = NATIVE_COURSE_TYPE_RENDER_TOP |
+                         NATIVE_COURSE_TYPE_TOP_COLLISION;
+        cells[1].triangle_mask = 1;
+        cells[1].diagonal = 0;
+        CHECK(native_course_wall_column_face(&adjacent, 99, 0, 2,
+                                              &face) &&
+                  face.vertices_q[1].z == 0,
+              "diagonal-0 half-mask neighbor without its west physics edge leaves the raw base exposed");
+        cells[1].triangle_mask = 2;
+        cells[1].diagonal = 1;
+        CHECK(native_course_wall_column_face(&adjacent, 99, 0, 2,
+                                              &face) &&
+                  face.vertices_q[1].z == 0,
+              "diagonal-1 half-mask neighbor without its west physics edge leaves the raw base exposed");
+        types[2].flags = NATIVE_COURSE_TYPE_RENDER_TOP |
+                         NATIVE_COURSE_TYPE_TOP_COLLISION |
+                         NATIVE_COURSE_TYPE_WALL_COLUMN |
+                         NATIVE_COURSE_TYPE_WALL_COLLISION;
+        for (int i = 4; i < 8; ++i) corners[i] = 0;
+        cells[1].triangle_mask = 3;
+        cells[1].diagonal = 0;
+        types[2].wall_height_q = 128;
+        CHECK(native_course_wall_column_face(&adjacent, 99, 0, 2,
+                                              &face) &&
+                  face.vertices_q[0].z == 256 &&
+                  face.vertices_q[1].z == 128 &&
+                  !native_course_wall_column_face(&adjacent, 99, 1, 6,
+                                                   &face),
+              "only the taller adjacent column emits the unequal exposed interval");
+        types[1].wall_height_q = 5;
+        cells[1].type_id = 1;
+        {
+            NativeCourseVec3 position = {-0.01f, 0.125f, 0.01f};
+            NativeCourseVec3 velocity = {1, 0, 0};
+            CHECK(native_course_wall_column_face(&adjacent, 99, 0, 6,
+                                                  &face) &&
+                      native_course_resolve_sphere_barriers(
+                          &adjacent, &position, &velocity, 0.02f) &&
+                      position.x < -0.019f && fabsf(velocity.x) < 0.0001f,
+                  "every positive authored Q-height column remains collidable");
+        }
+    }
+
+    {
+        NativeCourseType types[2] = {
+            {0, 0, 0, 0, 0},
+            {1, 0, 0, 0,
+             NATIVE_COURSE_TYPE_RENDER_TOP |
+             NATIVE_COURSE_TYPE_TOP_COLLISION},
+        };
+        NativeCoursePatch patch = {
+            .id = 77, .columns = 1, .rows = 1, .cell_size_q = 64,
+            .flags = NATIVE_COURSE_PATCH_CELL_CORNERS,
+            .height_count = 4, .corner_height_count = 4, .cell_count = 1,
+        };
+        int16_t shared_heights[4] = {0};
+        int16_t corners[4] = {0, 512, 0, 512};
+        NativeCourseCell cell = {
+            .region_id = 1, .type_id = 1, .triangle_mask = 3,
+        };
+        NativeCourseAsset steep = {
+            .required_features = NATIVE_COURSE_FEATURE_CELL_CORNERS,
+            .types = types, .type_count = 2,
+            .patches = &patch, .patch_count = 1,
+            .height_deltas_q = shared_heights, .height_delta_count = 4,
+            .cell_corner_deltas_q = corners, .cell_corner_delta_count = 4,
+            .cells = &cell, .cell_count = 1,
+        };
+        NativeCourseSupportQuery query = {
+            .x = 0.125, .y = 0.125, .probe_z = 1.0,
+            .max_above = 0.01, .max_below = 0.01,
+            .preferred = native_course_invalid_face_ref(),
+        };
+        NativeCourseTopSample before;
+        NativeCourseTopSample after;
+        NativeCourseVec3 position = {0.125f, 0.125f, 1.05f};
+        NativeCourseVec3 velocity = {0.5f, 0, 0};
+        NativeCourseVec3 original_position = position;
+        NativeCourseVec3 original_velocity = velocity;
+        CHECK(native_course_find_support(&steep, &query, &before) &&
+                  before.normal.z < 0.2f &&
+                  !native_course_resolve_sphere_barriers(
+                      &steep, &position, &velocity, 0.05f) &&
+                  native_course_find_support(&steep, &query, &after) &&
+                  memcmp(&before, &after, sizeof(before)) == 0 &&
+                  memcmp(&position, &original_position, sizeof(position)) == 0 &&
+                  memcmp(&velocity, &original_velocity, sizeof(velocity)) == 0,
+              "steep top support remains exact and is not mistaken for a barrier");
+    }
+
+    {
+        NativeCourseVec3 first_position = {0.83f, 0.26f, 0.70f};
+        NativeCourseVec3 first_velocity = {-1, -0.5f, 0.25f};
+        NativeCourseVec3 second_position = first_position;
+        NativeCourseVec3 second_velocity = first_velocity;
+        bool first = native_course_resolve_sphere_barriers(
+            &native_course_fixture, &first_position, &first_velocity, 0.14f);
+        bool second = native_course_resolve_sphere_barriers(
+            &native_course_fixture, &second_position, &second_velocity, 0.14f);
+        CHECK(first && second &&
+                  memcmp(&first_position, &second_position,
+                         sizeof(first_position)) == 0 &&
+                  memcmp(&first_velocity, &second_velocity,
+                         sizeof(first_velocity)) == 0,
+              "three fixed derived passes and one authored-wall pass are bit-deterministic at a compound corner");
+    }
+}
+
 static void test_malformed_data(void)
 {
     NativeCourseAsset malformed;
@@ -1064,6 +1356,7 @@ int main(void)
     test_direct_support_lookup();
     test_explicit_wall_collision();
     test_wall_broadphase_equivalence();
+    test_course_barrier_collision();
     test_malformed_data();
     if (failures != 0) {
         printf("native course tests failed: %u\n", failures);

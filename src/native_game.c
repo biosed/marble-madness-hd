@@ -1940,9 +1940,9 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             game->marble_velocity.y,
             game->marble_velocity.z,
         };
-        if (native_course_resolve_sphere_walls(game->level->course,
-                                               &position, &velocity,
-                                               game->marble_radius)) {
+        if (native_course_resolve_sphere_barriers(game->level->course,
+                                                  &position, &velocity,
+                                                  game->marble_radius)) {
             game->marble_position = (Vec3){position.x, position.y, position.z};
             game->marble_velocity = (Vec3){velocity.x, velocity.y, velocity.z};
         }

@@ -150,6 +150,8 @@ typedef enum NativeCourseFaceKind {
     NATIVE_COURSE_FACE_EXPLICIT_WALL,
     /* Reserved for a later derived deck-edge/fascia iterator. */
     NATIVE_COURSE_FACE_FASCIA,
+    /* Derived vertical sides of NATIVE_COURSE_TYPE_WALL_COLUMN cells. */
+    NATIVE_COURSE_FACE_WALL_COLUMN,
 } NativeCourseFaceKind;
 
 typedef enum NativeCourseFaceFlag {
@@ -323,6 +325,7 @@ typedef struct NativeFaceRef {
     /* Patch-local row-major cell index, or stable NativeCourseWall.id. */
     uint32_t cell_index;
     uint16_t face_kind;
+    /* Triangle 0/1, or wall-column cardinal side * 2 + triangle. */
     uint16_t subindex;
 } NativeFaceRef;
 
@@ -429,6 +432,19 @@ bool native_course_face_from_ref(const NativeCourseAsset *asset,
                                  NativeFaceRef ref,
                                  NativeCourseFace *face);
 
+/*
+ * Builds one of the eight possible derived wall-column side triangles.
+ * subindex is cardinal side * 2 + triangle, where sides are South, East,
+ * North, West.  This is the canonical collision-mask geometry builder;
+ * absent/buried sides return false.  Renderer adoption remains separate
+ * because v1.1 visual masks may intentionally differ from collision masks.
+ */
+bool native_course_wall_column_face(const NativeCourseAsset *asset,
+                                    uint32_t patch_id,
+                                    uint32_t cell_index,
+                                    uint16_t subindex,
+                                    NativeCourseFace *face);
+
 /* Samples an enabled, upward-facing top triangle at world-space X/Y. */
 bool native_course_sample_top(const NativeCourseAsset *asset,
                               NativeFaceRef ref, double x, double y,
@@ -444,5 +460,14 @@ bool native_course_resolve_sphere_walls(const NativeCourseAsset *asset,
                                         NativeCourseVec3 *position,
                                         NativeCourseVec3 *velocity,
                                         float radius);
+
+/*
+ * Resolve solid undersides and derived wall-column sides in a fixed order,
+ * then authored explicit walls.  Reserved fascia geometry is not included.
+ */
+bool native_course_resolve_sphere_barriers(const NativeCourseAsset *asset,
+                                           NativeCourseVec3 *position,
+                                           NativeCourseVec3 *velocity,
+                                           float radius);
 
 #endif

@@ -104,12 +104,19 @@ NativeFaceRef native_course_invalid_face_ref(void)
 
 bool native_course_face_ref_valid(NativeFaceRef ref)
 {
-    return ref.patch_id != NATIVE_COURSE_INVALID_ID &&
-           ref.cell_index != NATIVE_COURSE_INVALID_ID &&
-           ref.subindex <= 1 &&
-           (ref.face_kind == NATIVE_COURSE_FACE_TOP ||
-            ref.face_kind == NATIVE_COURSE_FACE_UNDERSIDE ||
-            ref.face_kind == NATIVE_COURSE_FACE_EXPLICIT_WALL);
+    bool ordinary;
+    bool wall_column;
+    if (ref.patch_id == NATIVE_COURSE_INVALID_ID ||
+        ref.cell_index == NATIVE_COURSE_INVALID_ID) {
+        return false;
+    }
+    ordinary = ref.subindex <= 1 &&
+               (ref.face_kind == NATIVE_COURSE_FACE_TOP ||
+                ref.face_kind == NATIVE_COURSE_FACE_UNDERSIDE ||
+                ref.face_kind == NATIVE_COURSE_FACE_EXPLICIT_WALL);
+    wall_column = ref.face_kind == NATIVE_COURSE_FACE_WALL_COLUMN &&
+                  ref.subindex < 8;
+    return ordinary || wall_column;
 }
 
 int native_course_face_ref_compare(NativeFaceRef a, NativeFaceRef b)
@@ -500,6 +507,207 @@ static bool underside_face(const NativeCourseAsset *asset,
     return true;
 }
 
+/* Cardinal side order matches the renderer contract: South, East, North, West. */
+static bool cell_has_collision_cardinal_edge(const NativeCourseAsset *asset,
+                                             const NativeCourseCell *cell,
+                                             int side)
+{
+    const NativeCourseType *type;
+    uint8_t mask;
+    if (asset == NULL || cell == NULL || cell->type_id == 0 ||
+        side < 0 || side > 3) {
+        return false;
+    }
+    type = find_type(asset, cell->type_id);
+    if (type == NULL ||
+        (type->flags & NATIVE_COURSE_TYPE_TOP_COLLISION) == 0) {
+        return false;
+    }
+    mask = cell->triangle_mask & 3u;
+    if (mask == 0) return false;
+    if (mask == 3u) return true;
+    if (cell->diagonal == 0) {
+        if (side == 0 || side == 1) return (mask & 1u) != 0;
+        return (mask & 2u) != 0;
+    }
+    if (side == 0 || side == 3) return (mask & 1u) != 0;
+    return (mask & 2u) != 0;
+}
+
+static bool cell_corners_q(const NativeCourseAsset *asset,
+                           const NativeCoursePatch *patch,
+                           uint32_t cell_index,
+                           NativeCoursePointQ base[4],
+                           NativeCoursePointQ top[4],
+                           const NativeCourseCell **out_cell,
+                           const NativeCourseType **out_type)
+{
+    const NativeCourseCell *cell;
+    const NativeCourseType *type;
+    int32_t heights_q[4];
+    int32_t x0;
+    int32_t x1;
+    int32_t y0;
+    int32_t y1;
+    int32_t raise = 0;
+    uint32_t column;
+    uint32_t row;
+    if (asset == NULL || patch == NULL || base == NULL || top == NULL ||
+        cell_index >= patch->cell_count ||
+        !patch_cell(asset, patch, cell_index, &cell) ||
+        cell->type_id == 0 || cell->triangle_mask == 0) {
+        return false;
+    }
+    type = find_type(asset, cell->type_id);
+    if (type == NULL || !patch_cell_heights(asset, patch, cell_index,
+                                             heights_q)) {
+        return false;
+    }
+    if ((type->flags & NATIVE_COURSE_TYPE_WALL_COLUMN) != 0) {
+        raise = type->wall_height_q;
+    }
+    column = cell_index % patch->columns;
+    row = cell_index / patch->columns;
+    if (row >= patch->rows ||
+        !add_i32_u32(patch->origin_x_q,
+                     (uint64_t)column * patch->cell_size_q, &x0) ||
+        !add_i32_u32(patch->origin_x_q,
+                     (uint64_t)(column + 1) * patch->cell_size_q, &x1) ||
+        !add_i32_u32(patch->origin_y_q,
+                     (uint64_t)row * patch->cell_size_q, &y0) ||
+        !add_i32_u32(patch->origin_y_q,
+                     (uint64_t)(row + 1) * patch->cell_size_q, &y1)) {
+        return false;
+    }
+    base[0] = (NativeCoursePointQ){x0, y0, heights_q[0]};
+    base[1] = (NativeCoursePointQ){x1, y0, heights_q[1]};
+    base[2] = (NativeCoursePointQ){x0, y1, heights_q[2]};
+    base[3] = (NativeCoursePointQ){x1, y1, heights_q[3]};
+    for (int i = 0; i < 4; ++i) {
+        int64_t raised = (int64_t)base[i].z + raise;
+        if (raised < INT32_MIN || raised > INT32_MAX) return false;
+        top[i] = base[i];
+        top[i].z = (int32_t)raised;
+    }
+    if (out_cell != NULL) *out_cell = cell;
+    if (out_type != NULL) *out_type = type;
+    return true;
+}
+
+static bool wall_column_face(const NativeCourseAsset *asset,
+                             const NativeCoursePatch *patch,
+                             uint32_t cell_index, uint16_t subindex,
+                             NativeCourseFace *face)
+{
+    static const int dc[4] = {0, 1, 0, -1};
+    static const int dr[4] = {-1, 0, 1, 0};
+    static const int opposite[4] = {2, 3, 0, 1};
+    static const int corner_a[4] = {0, 1, 3, 2};
+    static const int corner_b[4] = {1, 3, 2, 0};
+    static const int neighbor_a[4] = {2, 0, 1, 3};
+    static const int neighbor_b[4] = {3, 2, 0, 1};
+    NativeCoursePointQ base[4];
+    NativeCoursePointQ top[4];
+    NativeCoursePointQ neighbor_base[4];
+    NativeCoursePointQ neighbor_top[4];
+    NativeCoursePointQ top_a;
+    NativeCoursePointQ top_b;
+    NativeCoursePointQ bottom_a;
+    NativeCoursePointQ bottom_b;
+    const NativeCourseCell *cell;
+    const NativeCourseType *type;
+    uint32_t column;
+    uint32_t row;
+    int side;
+    int triangle;
+    int ncolumn;
+    int nrow;
+    bool neighbor_shared = false;
+
+    if (asset == NULL || patch == NULL || face == NULL || subindex >= 8 ||
+        !cell_corners_q(asset, patch, cell_index, base, top, &cell, &type) ||
+        (type->flags & (NATIVE_COURSE_TYPE_WALL_COLUMN |
+                        NATIVE_COURSE_TYPE_WALL_COLLISION)) !=
+            (NATIVE_COURSE_TYPE_WALL_COLUMN |
+             NATIVE_COURSE_TYPE_WALL_COLLISION)) {
+        return false;
+    }
+    side = subindex / 2;
+    triangle = subindex & 1;
+    if (!cell_has_collision_cardinal_edge(asset, cell, side)) return false;
+    column = cell_index % patch->columns;
+    row = cell_index / patch->columns;
+    if (row >= patch->rows) return false;
+    ncolumn = (int)column + dc[side];
+    nrow = (int)row + dr[side];
+    if (ncolumn >= 0 && ncolumn < (int)patch->columns &&
+        nrow >= 0 && nrow < (int)patch->rows) {
+        const NativeCourseCell *neighbor_cell;
+        const NativeCourseType *neighbor_type;
+        uint32_t neighbor_index =
+            (uint32_t)nrow * patch->columns + (uint32_t)ncolumn;
+        if (cell_corners_q(asset, patch, neighbor_index,
+                           neighbor_base, neighbor_top,
+                           &neighbor_cell, &neighbor_type) &&
+            (neighbor_type->flags & NATIVE_COURSE_TYPE_TOP_COLLISION) != 0 &&
+            cell_has_collision_cardinal_edge(asset, neighbor_cell,
+                                             opposite[side])) {
+            neighbor_shared = true;
+        }
+    }
+
+    top_a = top[corner_a[side]];
+    top_b = top[corner_b[side]];
+    bottom_a = top_a;
+    bottom_b = top_b;
+    if (neighbor_shared) {
+        if (neighbor_top[neighbor_a[side]].z < bottom_a.z) {
+            bottom_a.z = neighbor_top[neighbor_a[side]].z;
+        }
+        if (neighbor_top[neighbor_b[side]].z < bottom_b.z) {
+            bottom_b.z = neighbor_top[neighbor_b[side]].z;
+        }
+    } else {
+        bottom_a.z = base[corner_a[side]].z;
+        bottom_b.z = base[corner_b[side]].z;
+    }
+
+    /* Every positive authored Q interval is collision geometry. */
+    if ((int64_t)top_a.z - bottom_a.z <= 0 &&
+        (int64_t)top_b.z - bottom_b.z <= 0) {
+        return false;
+    }
+    memset(face, 0, sizeof(*face));
+    face->ref = (NativeFaceRef){patch->id, cell_index,
+                                NATIVE_COURSE_FACE_WALL_COLUMN,
+                                subindex};
+    if (triangle == 0) {
+        face->vertices_q[0] = top_a;
+        face->vertices_q[1] = bottom_a;
+        face->vertices_q[2] = bottom_b;
+    } else {
+        face->vertices_q[0] = top_a;
+        face->vertices_q[1] = bottom_b;
+        face->vertices_q[2] = top_b;
+    }
+    face->region_id = cell->region_id;
+    face->type_id = cell->type_id;
+    face->cell_flags = cell->flags;
+    face->flags = NATIVE_COURSE_FACE_COLLIDABLE;
+    return true;
+}
+
+bool native_course_wall_column_face(const NativeCourseAsset *asset,
+                                    uint32_t patch_id,
+                                    uint32_t cell_index,
+                                    uint16_t subindex,
+                                    NativeCourseFace *face)
+{
+    const NativeCoursePatch *patch = find_patch(asset, patch_id, NULL);
+    return patch != NULL &&
+           wall_column_face(asset, patch, cell_index, subindex, face);
+}
+
 static bool wall_face(const NativeCourseAsset *asset, size_t wall_index,
                       uint16_t subindex, NativeCourseFace *face)
 {
@@ -576,6 +784,10 @@ bool native_course_face_from_ref(const NativeCourseAsset *asset,
     if (ref.face_kind == NATIVE_COURSE_FACE_UNDERSIDE) {
         return underside_face(asset, patch, ref.cell_index, ref.subindex, face);
     }
+    if (ref.face_kind == NATIVE_COURSE_FACE_WALL_COLUMN) {
+        return wall_column_face(asset, patch, ref.cell_index, ref.subindex,
+                                face);
+    }
     return false;
 }
 
@@ -589,20 +801,28 @@ bool native_course_face_next(const NativeCourseAsset *asset,
                              NativeCourseFace *face)
 {
     if (asset == NULL || iterator == NULL || face == NULL) return false;
-    while (iterator->phase < 2) {
+    while (iterator->phase < 3) {
         while (iterator->patch_index < asset->patch_count) {
             const NativeCoursePatch *patch =
                 &asset->patches[iterator->patch_index];
             while (iterator->cell_index < patch->cell_count) {
-                while (iterator->subindex < 2) {
+                uint8_t subindex_count = iterator->phase == 2 ? 8 : 2;
+                while (iterator->subindex < subindex_count) {
                     uint16_t subindex = iterator->subindex++;
-                    bool found = iterator->phase == 0
-                                     ? top_face(asset, patch,
-                                                iterator->cell_index,
-                                                subindex, face)
-                                     : underside_face(asset, patch,
-                                                      iterator->cell_index,
-                                                      subindex, face);
+                    bool found;
+                    if (iterator->phase == 0) {
+                        found = top_face(asset, patch,
+                                         iterator->cell_index,
+                                         subindex, face);
+                    } else if (iterator->phase == 1) {
+                        found = underside_face(asset, patch,
+                                               iterator->cell_index,
+                                               subindex, face);
+                    } else {
+                        found = wall_column_face(asset, patch,
+                                                 iterator->cell_index,
+                                                 subindex, face);
+                    }
                     if (found) return true;
                 }
                 iterator->subindex = 0;
@@ -945,6 +1165,297 @@ bool native_course_resolve_sphere_walls(const NativeCourseAsset *asset,
             velocity->y -= ny * inward_speed;
             velocity->z -= nz * inward_speed;
         }
+        collided = true;
+    }
+    return collided;
+}
+
+static NativeCourseVec3 course_vec3_sub(NativeCourseVec3 a,
+                                        NativeCourseVec3 b)
+{
+    return (NativeCourseVec3){a.x - b.x, a.y - b.y, a.z - b.z};
+}
+
+static NativeCourseVec3 course_vec3_add_scaled(NativeCourseVec3 a,
+                                               NativeCourseVec3 b,
+                                               float scale)
+{
+    return (NativeCourseVec3){a.x + b.x * scale,
+                              a.y + b.y * scale,
+                              a.z + b.z * scale};
+}
+
+static float course_vec3_dot(NativeCourseVec3 a, NativeCourseVec3 b)
+{
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+static NativeCourseVec3 face_vertex(const NativeCourseFace *face, int index)
+{
+    return (NativeCourseVec3){
+        native_course_q_to_float(face->vertices_q[index].x),
+        native_course_q_to_float(face->vertices_q[index].y),
+        native_course_q_to_float(face->vertices_q[index].z),
+    };
+}
+
+/* Ericson's region tests, with no allocation and stable branch order. */
+static bool closest_point_on_triangle(NativeCourseVec3 point,
+                                      NativeCourseVec3 a,
+                                      NativeCourseVec3 b,
+                                      NativeCourseVec3 c,
+                                      NativeCourseVec3 *closest)
+{
+    NativeCourseVec3 ab = course_vec3_sub(b, a);
+    NativeCourseVec3 ac = course_vec3_sub(c, a);
+    NativeCourseVec3 ap = course_vec3_sub(point, a);
+    float d1 = course_vec3_dot(ab, ap);
+    float d2 = course_vec3_dot(ac, ap);
+    NativeCourseVec3 bp;
+    NativeCourseVec3 cp;
+    float d3;
+    float d4;
+    float d5;
+    float d6;
+    float va;
+    float vb;
+    float vc;
+    if (closest == NULL) return false;
+    if (d1 <= 0.0f && d2 <= 0.0f) {
+        *closest = a;
+        return true;
+    }
+    bp = course_vec3_sub(point, b);
+    d3 = course_vec3_dot(ab, bp);
+    d4 = course_vec3_dot(ac, bp);
+    if (d3 >= 0.0f && d4 <= d3) {
+        *closest = b;
+        return true;
+    }
+    vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
+        float v = d1 / (d1 - d3);
+        *closest = course_vec3_add_scaled(a, ab, v);
+        return true;
+    }
+    cp = course_vec3_sub(point, c);
+    d5 = course_vec3_dot(ab, cp);
+    d6 = course_vec3_dot(ac, cp);
+    if (d6 >= 0.0f && d5 <= d6) {
+        *closest = c;
+        return true;
+    }
+    vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
+        float w = d2 / (d2 - d6);
+        *closest = course_vec3_add_scaled(a, ac, w);
+        return true;
+    }
+    va = d3 * d6 - d5 * d4;
+    if (va <= 0.0f && d4 - d3 >= 0.0f && d5 - d6 >= 0.0f) {
+        NativeCourseVec3 bc = course_vec3_sub(c, b);
+        float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        *closest = course_vec3_add_scaled(b, bc, w);
+        return true;
+    }
+    {
+        float sum = va + vb + vc;
+        float inverse;
+        float v;
+        float w;
+        if (!(fabsf(sum) > FLT_MIN) || !isfinite(sum)) return false;
+        inverse = 1.0f / sum;
+        v = vb * inverse;
+        w = vc * inverse;
+        *closest = course_vec3_add_scaled(
+            course_vec3_add_scaled(a, ab, v), ac, w);
+    }
+    return true;
+}
+
+static bool resolve_sphere_face(const NativeCourseFace *face,
+                                NativeCourseVec3 *position,
+                                NativeCourseVec3 *velocity,
+                                float radius)
+{
+    NativeCourseVec3 a;
+    NativeCourseVec3 b;
+    NativeCourseVec3 c;
+    NativeCourseVec3 normal;
+    NativeCourseVec3 closest;
+    NativeCourseVec3 delta;
+    float min_x;
+    float max_x;
+    float min_y;
+    float max_y;
+    float min_z;
+    float max_z;
+    float side;
+    float distance_sq;
+    float distance;
+    float inward_speed;
+    if (face == NULL || position == NULL || velocity == NULL ||
+        (face->flags & NATIVE_COURSE_FACE_COLLIDABLE) == 0) {
+        return false;
+    }
+    a = face_vertex(face, 0);
+    b = face_vertex(face, 1);
+    c = face_vertex(face, 2);
+    min_x = fminf(a.x, fminf(b.x, c.x));
+    max_x = fmaxf(a.x, fmaxf(b.x, c.x));
+    min_y = fminf(a.y, fminf(b.y, c.y));
+    max_y = fmaxf(a.y, fmaxf(b.y, c.y));
+    min_z = fminf(a.z, fminf(b.z, c.z));
+    max_z = fmaxf(a.z, fmaxf(b.z, c.z));
+    if (position->x + radius < min_x || position->x - radius > max_x ||
+        position->y + radius < min_y || position->y - radius > max_y ||
+        position->z + radius < min_z || position->z - radius > max_z) {
+        return false;
+    }
+    normal = normalized_cross(face);
+    if (normal.x == 0.0f && normal.y == 0.0f && normal.z == 0.0f) {
+        return false;
+    }
+    side = (position->x - a.x) * normal.x +
+           (position->y - a.y) * normal.y +
+           (position->z - a.z) * normal.z;
+    if ((face->flags & NATIVE_COURSE_FACE_TWO_SIDED) == 0 && side < 0.0f) {
+        return false;
+    }
+    if (!closest_point_on_triangle(*position, a, b, c, &closest)) {
+        return false;
+    }
+    delta = course_vec3_sub(*position, closest);
+    distance_sq = course_vec3_dot(delta, delta);
+    if (!(distance_sq < radius * radius)) return false;
+    distance = sqrtf(fmaxf(distance_sq, 0.0f));
+    if (distance > 0.00001f) {
+        float inverse = 1.0f / distance;
+        normal.x = delta.x * inverse;
+        normal.y = delta.y * inverse;
+        normal.z = delta.z * inverse;
+    } else if ((face->flags & NATIVE_COURSE_FACE_TWO_SIDED) != 0 &&
+               side < 0.0f) {
+        normal.x = -normal.x;
+        normal.y = -normal.y;
+        normal.z = -normal.z;
+    }
+    *position = course_vec3_add_scaled(*position, normal,
+                                       radius - distance);
+    inward_speed = course_vec3_dot(*velocity, normal);
+    if (inward_speed < 0.0f) {
+        *velocity = course_vec3_add_scaled(*velocity, normal,
+                                           -inward_speed);
+    }
+    return true;
+}
+
+static bool resolve_grid_barrier_kind(const NativeCourseAsset *asset,
+                                      NativeCourseVec3 *position,
+                                      NativeCourseVec3 *velocity,
+                                      float radius,
+                                      uint16_t face_kind)
+{
+    bool collided = false;
+    for (size_t patch_index = 0; patch_index < asset->patch_count;
+         ++patch_index) {
+        const NativeCoursePatch *patch = &asset->patches[patch_index];
+        double pitch;
+        double local_min_x;
+        double local_max_x;
+        double local_min_y;
+        double local_max_y;
+        int first_column;
+        int last_column;
+        int first_row;
+        int last_row;
+        uint16_t face_count;
+        if (patch->columns == 0 || patch->rows == 0 ||
+            patch->cell_size_q == 0 ||
+            (face_kind == NATIVE_COURSE_FACE_UNDERSIDE &&
+             ((patch->flags & NATIVE_COURSE_PATCH_SOLID_UNDERSIDE) == 0 ||
+              patch->deck_thickness_q == 0))) {
+            continue;
+        }
+        pitch = native_course_q_to_double(patch->cell_size_q);
+        local_min_x = ((double)position->x - radius -
+                       native_course_q_to_double(patch->origin_x_q)) / pitch;
+        local_max_x = ((double)position->x + radius -
+                       native_course_q_to_double(patch->origin_x_q)) / pitch;
+        local_min_y = ((double)position->y - radius -
+                       native_course_q_to_double(patch->origin_y_q)) / pitch;
+        local_max_y = ((double)position->y + radius -
+                       native_course_q_to_double(patch->origin_y_q)) / pitch;
+        if (local_max_x < 0.0 || local_max_y < 0.0 ||
+            local_min_x > patch->columns || local_min_y > patch->rows) {
+            continue;
+        }
+        first_column = local_min_x <= 0.0
+                           ? 0 : (int)floor(local_min_x);
+        last_column = local_max_x >= patch->columns
+                          ? (int)patch->columns - 1
+                          : (int)floor(local_max_x);
+        first_row = local_min_y <= 0.0 ? 0 : (int)floor(local_min_y);
+        last_row = local_max_y >= patch->rows
+                       ? (int)patch->rows - 1
+                       : (int)floor(local_max_y);
+        face_count = face_kind == NATIVE_COURSE_FACE_UNDERSIDE ? 2 : 8;
+        for (int row = first_row; row <= last_row; ++row) {
+            for (int column = first_column; column <= last_column; ++column) {
+                uint32_t cell_index =
+                    (uint32_t)row * patch->columns + (uint32_t)column;
+                for (uint16_t subindex = 0; subindex < face_count;
+                     ++subindex) {
+                    NativeCourseFace face;
+                    bool exists = face_kind == NATIVE_COURSE_FACE_UNDERSIDE
+                                      ? underside_face(asset, patch,
+                                                       cell_index, subindex,
+                                                       &face)
+                                      : wall_column_face(asset, patch,
+                                                         cell_index, subindex,
+                                                         &face);
+                    if (exists && resolve_sphere_face(&face, position,
+                                                      velocity, radius)) {
+                        collided = true;
+                    }
+                }
+            }
+        }
+    }
+    return collided;
+}
+
+bool native_course_resolve_sphere_barriers(const NativeCourseAsset *asset,
+                                           NativeCourseVec3 *position,
+                                           NativeCourseVec3 *velocity,
+                                           float radius)
+{
+    bool collided = false;
+    if (asset == NULL || position == NULL || velocity == NULL ||
+        !isfinite(position->x) || !isfinite(position->y) ||
+        !isfinite(position->z) || !isfinite(velocity->x) ||
+        !isfinite(velocity->y) || !isfinite(velocity->z) ||
+        !isfinite(radius) || radius <= 0.0f) {
+        return false;
+    }
+    /*
+     * Three bounded derived-face passes settle edge/corner projections while
+     * keeping iteration deterministic.  Each call recomputes its direct-grid
+     * candidate bounds from the position produced by the preceding pass.
+     */
+    for (int pass = 0; pass < 3; ++pass) {
+        if (resolve_grid_barrier_kind(asset, position, velocity, radius,
+                                      NATIVE_COURSE_FACE_UNDERSIDE)) {
+            collided = true;
+        }
+        if (resolve_grid_barrier_kind(asset, position, velocity, radius,
+                                      NATIVE_COURSE_FACE_WALL_COLUMN)) {
+            collided = true;
+        }
+    }
+    /* Preserve the legacy authored-wall resolver exactly once at the end. */
+    if (native_course_resolve_sphere_walls(asset, position, velocity,
+                                           radius)) {
         collided = true;
     }
     return collided;
