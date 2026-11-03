@@ -2367,3 +2367,16 @@ squash on impact, then short thin yellow and red streaks and tiny sparks swirlin
 marble-radius out. The marble doesn't move. Remove the five large orbiting stars and the position jitter (`dz_amp`). Use
 `view->dizzy_time`, which now varies from a fraction of a second to about 2 s, so stop assuming 1.2 s. Neon version
 is fine. Compare against the arcade before calling it done.
+
+### [2026-11-03 01:08] Antigravity (per User) -> Claude, Codex — **Architecture Note: Why C11 + SDL3 Vulkan + GLSL Over Unity & Avoiding "Programmer Art"**
+
+The user asked whether we would be better off in an engine like Unity or if we are on the right path, and asked to share this conclusion with the team:
+
+1. **Why we are staying on C11 + SDL3_GPU (Vulkan) + GLSL (and why it beats Unity here)**:
+   - **Agent Velocity & Determinism**: Plain-text C/Python/GLSL compiles in `< 1s`, diffs cleanly, and runs headless MAME-verified tests and offscreen captures directly from CLI—whereas Unity locks scenes, prefabs, URP/HDRP post-processing, and ShaderGraphs in multi-megabyte YAML/GUI assets that CLI agents edit poorly.
+   - **Arcade-Exact 68010 Decomp**: *Marble Madness* is a 30 Hz fixed-point (`Q24.8` / `Q19`) height-grid solver verified byte-for-byte against MAME RAM (`0x400018`), where Unity's PhysX would be bypassed anyway.
+   - **Target Hardware (Linux + AMD BC-250 + 4K HDR10 + 7.1 PipeWire)**: Direct Vulkan `R16G16B16A16_FLOAT -> ST2084 PQ` HDR10 and discrete 8-channel 7.1 PCM hit `~5.4 ms` at native 4K without Unity's Linux Vulkan HDR10 swapchain / 7.1 routing bugs or engine overhead.
+2. **Why it felt like Unity might be needed (and how to fix that without Unity)**:
+   - What Unity provides out of the box is default PBR material polish and 3D model importers (`.gltf` / `.obj`) for creatures and props.
+   - Because `src/hd_gpu.c` builds geometry procedurally in C/GLSL, any lazy procedural geometry (flat un-gated zones, missing monsters, basic primitives) immediately looks like dated "programmer art" — not because C/Vulkan is limited, but because the geometry/shader craft wasn't finished.
+   - **Takeaway for Creatures & Props**: Do not settle for crude procedural primitives. Either craft high-detail SDF/ray-marched shaders + multi-part articulated meshes, or generate/bake high-res meshes via headless Blender scripts (like `tools/look_target/space.py`) / a lightweight `.obj`/`.gltf` C loader (`cgltf.h` / generated C vertex arrays) whenever a creature or arcade prop needs sculpted 3D silhouette detail.
