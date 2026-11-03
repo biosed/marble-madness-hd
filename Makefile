@@ -56,6 +56,9 @@ NATIVE_ARCADE_RESPAWN_TEST_OBJECTS := $(BUILD)/native_arcade_respawn_test.o \
 	$(BUILD)/native_arcade_respawn.o
 NATIVE_ARCADE_ACTORS_TEST_OBJECTS := $(BUILD)/native_arcade_actors_test.o \
 	$(BUILD)/native_arcade_actors.o $(BUILD)/arcade_physics.o
+NATIVE_ARCADE_DISPATCH_TEST_OBJECTS := $(BUILD)/native_arcade_dispatch_test.o \
+	$(BUILD)/native_arcade_dispatch.o $(BUILD)/native_arcade_actors.o \
+	$(BUILD)/arcade_physics.o
 NATIVE_ARCADE_RUNTIME_TEST_OBJECTS := $(BUILD)/native_arcade_runtime_test.o \
 	$(BUILD)/native_arcade_stream.o $(BUILD)/native_arcade_actors.o \
 	$(BUILD)/native_course_dynamic.o $(BUILD)/arcade_physics.o \
@@ -112,6 +115,11 @@ $(BUILD)/native_arcade_respawn.o: src/native_arcade_respawn.c \
 
 $(BUILD)/native_arcade_actors.o: src/native_arcade_actors.c \
 		src/native_arcade_actors.h src/arcade_physics.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/native_arcade_dispatch.o: src/native_arcade_dispatch.c \
+		src/native_arcade_dispatch.h src/native_arcade_actors.h \
+		src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/audio_smoke_test.o: tests/audio_smoke.c src/audio.h src/native_game.h | $(BUILD)
@@ -234,6 +242,11 @@ $(BUILD)/native_arcade_actors_test.o: tests/native_arcade_actors_test.c \
 		src/native_arcade_actors.h src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/native_arcade_dispatch_test.o: tests/native_arcade_dispatch_test.c \
+		src/native_arcade_dispatch.h src/native_arcade_actors.h \
+		src/arcade_physics.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/native_arcade_runtime_test.o: tests/native_arcade_runtime_test.c \
 		src/native_arcade_runtime.h src/native_arcade_stream.h \
 		src/native_arcade_actors.h src/native_course_dynamic.h \
@@ -283,6 +296,9 @@ $(BUILD)/native-arcade-respawn-test: $(NATIVE_ARCADE_RESPAWN_TEST_OBJECTS)
 $(BUILD)/native-arcade-actors-test: $(NATIVE_ARCADE_ACTORS_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
+$(BUILD)/native-arcade-dispatch-test: $(NATIVE_ARCADE_DISPATCH_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -lm -o $@
+
 $(BUILD)/native-arcade-runtime-test: $(NATIVE_ARCADE_RUNTIME_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
@@ -296,6 +312,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	$(BUILD)/native-game-test $(BUILD)/native-course-test \
 	$(BUILD)/native-course-dynamic-test $(BUILD)/arcade-physics-test \
 	$(BUILD)/native-arcade-stream-test $(BUILD)/native-arcade-actors-test \
+	$(BUILD)/native-arcade-dispatch-test \
 	$(BUILD)/native-arcade-runtime-test $(BUILD)/native-arcade-respawn-test \
 	$(BUILD)/levels-arcade-preview-test $(BUILD)/beginner-step-rule-test \
 	arcade-preview-assets
@@ -330,6 +347,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/arcade-physics-test
 	./$(BUILD)/native-arcade-stream-test
 	./$(BUILD)/native-arcade-actors-test
+	./$(BUILD)/native-arcade-dispatch-test
 	./$(BUILD)/native-arcade-runtime-test
 	./$(BUILD)/native-arcade-respawn-test
 	./$(BUILD)/levels-arcade-preview-test
