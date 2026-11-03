@@ -5,6 +5,10 @@
  * Ninety minimal body transactions selected from the passive support capture.
  * Aggregate source SHA-256:
  * 72fb6aedd203641aee53d7f974f51e3db70afa345b43eb9ef8f0515c49757b63
+ * The capture does not exercise diagonal masks, table index 4, anchor deltas
+ * >= 2, nonzero surface tags, or the late >8-raw gate; disassembly-derived
+ * synthetic vectors cover those branches in arcade_physics_test instead.
+ * Shortcut finish rows below are pinned goldens, not an end-to-end tape replay.
  */
 typedef struct SupportCaptureFixture {
     uint8_t case_id;

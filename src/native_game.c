@@ -2741,15 +2741,20 @@ static void update_playing(NativeGame *game, float dt, float input_x,
         game->marble_position.y, &sample);
     if (arcade_exact_course) {
         Vec3 normal = {0, 0, 1};
+        Vec3 surface_velocity = {0, 0, 0};
         SurfaceMaterial material = SURFACE_STONE;
-        float impact_speed = fmaxf(0, -game->marble_velocity.z);
+        float impact_speed;
         bool will_shatter = false;
 
         if (on_surface) {
             surface_index = sample.surface_index;
             normal = sample.normal;
+            surface_velocity = sample.surface_velocity;
             material = sample.material;
         }
+        impact_speed = fmaxf(
+            0, -vec3_dot(vec3_sub(game->marble_velocity, surface_velocity),
+                         normal));
         if (supported) {
             float normal_z = normal.z > 0.000001f ? normal.z : 1.0f;
             game->marble_position.z = arcade_contact_z_position_to_world(
@@ -2769,6 +2774,11 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             will_shatter = !arcade_physics_add_stun(
                 &game->arcade_stun,
                 arcade_exact_result.landing_severity);
+            if (!will_shatter && impact_speed > 1.25f) {
+                emit_event(game, GAME_EVENT_IMPACT,
+                           game->marble_position, normal, impact_speed,
+                           surface_index, material);
+            }
             if (will_shatter) {
                 game->dizzy_time = 0;
                 game->dizzy_severity = 0;

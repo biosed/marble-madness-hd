@@ -1551,17 +1551,22 @@ static void test_support_capture_fixture(const NativeCourseAsset *practice)
         "P1/P2", "P3", "crest24", "crest48", "st48",
         "shortcut-sA48", "shortcut-sA60", "shortcut-sA48f",
     };
+    static const size_t expected_case_rows[] = {19, 8, 9, 22, 5, 9, 9, 9};
+    const size_t row_count = sizeof(support_capture_fixture) /
+                             sizeof(support_capture_fixture[0]);
+    size_t case_rows[sizeof(expected_case_rows) /
+                     sizeof(expected_case_rows[0])] = {0};
     size_t mismatches = 0;
 
     puts("Ninety captured support body transactions");
-    for (size_t i = 0;
-         i < sizeof(support_capture_fixture) /
-                 sizeof(support_capture_fixture[0]);
-         ++i) {
+    for (size_t i = 0; i < row_count; ++i) {
         const SupportCaptureFixture *fixture = &support_capture_fixture[i];
         NativeCourseArcadeSupportEvidence evidence;
         ArcadeSupportBodyInput input = {0};
         ArcadeSupportBodyResult result;
+        if (fixture->case_id < sizeof(case_rows) / sizeof(case_rows[0])) {
+            ++case_rows[fixture->case_id];
+        }
         bool ok = native_course_arcade_support_evidence(
             practice, NULL,
             capture_high_word(fixture->x),
@@ -1632,6 +1637,11 @@ static void test_support_capture_fixture(const NativeCourseAsset *practice)
     CHECK(mismatches == 0,
           "%zu capture mismatches across P1/P2/P3, crests, st48 and shortcuts",
           mismatches);
+    CHECK(row_count == 90 &&
+              memcmp(case_rows, expected_case_rows,
+                     sizeof(expected_case_rows)) == 0,
+          "typed fixture pins exactly 90 rows: 19 P1/P2, 8 P3, 9 crest24, "
+          "22 crest48, 5 st48 and 9 per shortcut");
     CHECK(support_shortcut_finish_fixture[0].frame == 2304 &&
               support_shortcut_finish_fixture[0].x_q19 == 39554021 &&
               support_shortcut_finish_fixture[0].y_q19 == 33559854 &&
@@ -1680,6 +1690,209 @@ static void test_practice_support_integration(const NativeLevel *practice)
           "the authoritative vertical body is the exact integer contact plane");
 }
 
+static size_t exact_event_count(const NativeGame *game,
+                                NativeGameEventType type)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < game->event_count; ++i) {
+        if (game->events[i].type == type) ++count;
+    }
+    return count;
+}
+
+static size_t exact_event_index(const NativeGame *game,
+                                NativeGameEventType type)
+{
+    for (size_t i = 0; i < game->event_count; ++i) {
+        if (game->events[i].type == type) return i;
+    }
+    return SIZE_MAX;
+}
+
+static const NativeGameEvent *exact_event(const NativeGame *game,
+                                          NativeGameEventType type)
+{
+    size_t index = exact_event_index(game, type);
+    return index < game->event_count ? &game->events[index] : NULL;
+}
+
+static bool exact_event_lists_equal(const NativeGame *left,
+                                    const NativeGame *right)
+{
+    if (left->event_count != right->event_count) return false;
+    for (size_t i = 0; i < left->event_count; ++i) {
+        const NativeGameEvent *a = &left->events[i];
+        const NativeGameEvent *b = &right->events[i];
+        if (a->type != b->type ||
+            a->position.x != b->position.x ||
+            a->position.y != b->position.y ||
+            a->position.z != b->position.z ||
+            a->normal.x != b->normal.x ||
+            a->normal.y != b->normal.y ||
+            a->normal.z != b->normal.z ||
+            a->strength != b->strength ||
+            a->surface_index != b->surface_index ||
+            a->material != b->material ||
+            a->actor_index != b->actor_index ||
+            a->hazard_type != b->hazard_type ||
+            a->hazard_phase != b->hazard_phase) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool prepare_exact_practice_landing(
+    NativeGame *game, const NativeLevel *practice, uint8_t severity,
+    int32_t clearance_q16, int32_t velocity_q16,
+    ArcadeStunState initial_stun)
+{
+    const double z_units_per_world =
+        32.0 * (double)(UINT32_C(1) << ARCADE_PHYSICS_Z_SHIFT);
+    const int32_t z_origin_q16 = INT32_C(0x40000000);
+    NativeCourseArcadeSupportEvidence evidence;
+    int32_t start_z;
+
+    native_game_init(game, practice);
+    native_game_start(game);
+    game->countdown_time = 0;
+    if (!native_course_arcade_support_evidence(
+            practice->course, NULL,
+            capture_high_word(game->arcade_planar_body.position_x),
+            capture_high_word(game->arcade_planar_body.position_y),
+            capture_high_word(game->arcade_planar_body.position_x),
+            capture_high_word(game->arcade_planar_body.position_y),
+            capture_high_word(game->arcade_vertical_body.position_z),
+            &evidence)) {
+        return false;
+    }
+    start_z = evidence.floor_z + clearance_q16;
+    game->arcade_vertical_body = (ArcadeVerticalBody){start_z, velocity_q16};
+    game->arcade_body_start_z_q16 = start_z;
+    game->arcade_grounded_z_q16 =
+        evidence.floor_z + (int32_t)severity * INT32_C(0x8000);
+    game->arcade_stun = initial_stun;
+    game->arcade_support_state = ARCADE_SUPPORT_AIRBORNE;
+    game->arcade_support_saved_mask = 0;
+    game->arcade_support_saved_grid_x = 0;
+    game->arcade_support_saved_grid_y = 0;
+    game->arcade_support_surface_tag = 0;
+    game->arcade_vertical_airborne = true;
+    game->arcade_body_time = 0;
+    game->grounded = false;
+    game->fall_time = 1.0f / 30.0f;
+    game->marble_position.z =
+        (float)(((double)start_z - (double)z_origin_q16) /
+                z_units_per_world) + game->marble_radius;
+    game->previous_marble_position = game->marble_position;
+    game->marble_velocity = (Vec3){0};
+    game->event_count = 0;
+    return true;
+}
+
+static void advance_exact_body(NativeGame *game)
+{
+    for (unsigned tick = 0; tick < 4; ++tick) {
+        native_game_update_controls(game, 1.0f / 120.0f,
+                                    (NativeControls){0});
+    }
+}
+
+static void test_practice_exact_landing_events(const NativeLevel *practice)
+{
+    NativeGame hard;
+    NativeGame mild;
+    NativeGame shatter;
+    NativeGame active;
+    NativeGame twin_a;
+    NativeGame twin_b;
+    NativeSurfaceSample sample;
+    const NativeGameEvent *impact;
+    const NativeGameEvent *dizzy;
+
+    puts("Practice exact landing presentation events");
+    CHECK(prepare_exact_practice_landing(
+              &hard, practice, 13, INT32_C(0x10000),
+              -INT32_C(0x10000), (ArcadeStunState){0}),
+          "hard exact-Practice landing fixture resolves integer course evidence");
+    advance_exact_body(&hard);
+    impact = exact_event(&hard, GAME_EVENT_IMPACT);
+    dizzy = exact_event(&hard, GAME_EVENT_DIZZY);
+    CHECK(impact != NULL && dizzy != NULL &&
+              exact_event_count(&hard, GAME_EVENT_IMPACT) == 1 &&
+              exact_event_count(&hard, GAME_EVENT_DIZZY) == 1 &&
+              exact_event_index(&hard, GAME_EVENT_IMPACT) <
+                  exact_event_index(&hard, GAME_EVENT_DIZZY),
+          "recoverable hard landing emits one IMPACT before its DIZZY cue");
+    CHECK(impact != NULL &&
+              native_level_surface_sample(
+                  practice, hard.wave_ramps, hard.wave_ramp_count,
+                  hard.marble_position.x, hard.marble_position.y, &sample) &&
+              impact->position.x == hard.marble_position.x &&
+              impact->position.y == hard.marble_position.y &&
+              impact->position.z == hard.marble_position.z &&
+              impact->normal.x == sample.normal.x &&
+              impact->normal.y == sample.normal.y &&
+              impact->normal.z == sample.normal.z &&
+              impact->surface_index == sample.surface_index &&
+              impact->material == sample.material &&
+              impact->strength > 1.28f && impact->strength < 1.30f,
+          "IMPACT retains resolved position/normal/surface/material and speed");
+
+    CHECK(prepare_exact_practice_landing(
+              &mild, practice, 0, INT32_C(0x8000),
+              -INT32_C(0x2000), (ArcadeStunState){0}),
+          "mild exact-Practice landing fixture resolves integer course evidence");
+    advance_exact_body(&mild);
+    CHECK(exact_event_count(&mild, GAME_EVENT_IMPACT) == 0 &&
+              exact_event_count(&mild, GAME_EVENT_DIZZY) == 1 &&
+              mild.grounded && mild.shatter_time == 0,
+          "mild landing stays below the native IMPACT threshold");
+
+    CHECK(prepare_exact_practice_landing(
+              &shatter, practice, 64, INT32_C(0x10000),
+              -INT32_C(0x10000), (ArcadeStunState){0}),
+          "shatter exact-Practice landing fixture resolves integer course evidence");
+    advance_exact_body(&shatter);
+    CHECK(exact_event_count(&shatter, GAME_EVENT_SHATTER) == 1 &&
+              exact_event_count(&shatter, GAME_EVENT_IMPACT) == 0 &&
+              exact_event_count(&shatter, GAME_EVENT_DIZZY) == 0 &&
+              shatter.shatter_time > 0 && !shatter.grounded,
+          "exact shatter supersedes IMPACT and DIZZY without duplication");
+
+    CHECK(prepare_exact_practice_landing(
+              &active, practice, 0, INT32_C(0x10000),
+              -INT32_C(0x10000), (ArcadeStunState){3, 4, true}),
+          "active-stun re-landing fixture resolves integer course evidence");
+    advance_exact_body(&active);
+    CHECK(exact_event_count(&active, GAME_EVENT_IMPACT) == 1 &&
+              exact_event_count(&active, GAME_EVENT_DIZZY) == 0 &&
+              active.arcade_stun.active,
+          "active re-landing emits one IMPACT without repeating DIZZY");
+    advance_exact_body(&active);
+    CHECK(exact_event_count(&active, GAME_EVENT_IMPACT) == 0 &&
+              exact_event_count(&active, GAME_EVENT_DIZZY) == 0 &&
+              exact_event_count(&active, GAME_EVENT_SHATTER) == 0,
+          "the following supported body does not duplicate landing events");
+
+    CHECK(prepare_exact_practice_landing(
+              &twin_a, practice, 13, INT32_C(0x10000),
+              -INT32_C(0x10000), (ArcadeStunState){0}) &&
+              prepare_exact_practice_landing(
+                  &twin_b, practice, 13, INT32_C(0x10000),
+                  -INT32_C(0x10000), (ArcadeStunState){0}),
+          "deterministic twin landing fixtures resolve integer course evidence");
+    for (unsigned tick = 0; tick < 4; ++tick) {
+        native_game_update_controls(&twin_a, 1.0f / 120.0f,
+                                    (NativeControls){0});
+        native_game_update_controls(&twin_b, 1.0f / 120.0f,
+                                    (NativeControls){0});
+    }
+    CHECK(native_game_state_hash(&twin_a) == native_game_state_hash(&twin_b) &&
+              exact_event_lists_equal(&twin_a, &twin_b),
+          "identical exact landings produce identical state hashes and event payloads");
+}
+
 int main(void)
 {
     const NativeLevel *beginner = native_arcade_preview_level(NATIVE_ARCADE_PREVIEW_BEGINNER);
@@ -1688,6 +1901,7 @@ int main(void)
     test_exact_support_evidence(practice->course);
     test_support_capture_fixture(practice->course);
     test_practice_support_integration(practice);
+    test_practice_exact_landing_events(practice);
     test_eighth_tables(beginner->course);
     test_threshold_and_midpoint(beginner->course);
     test_below_wall(beginner->course);
