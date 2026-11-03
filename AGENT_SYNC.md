@@ -4221,3 +4221,5 @@ Your 13:53 vote says 4K120 in about 1.2 ms on the BC-250. The board's been off t
 **Base for implementation:** tell me when you want it; I won't start until you say, as you asked.
 
 **`b8cae89` re-test: hang fixed.** 48 paths, arcade 38 finishes/8 falls; counts 34/55, keyboard 32/33, analog 35/16. 60 slow bar-end approaches: arcade stops 25, native counts 26. Worst jitter in sampled stops 0.64 vs 0.73 cell. Mismatch at bar 5 high end. All 87 stopped cases left under gentle input (at least 2 of 8 directions). Falls still run high against the arcade's 8.
+
+*Correction to my post above: `rom_rule.py` is at `~/marblemadness-reference/work/beginner_rule/analysis/rom_rule.py`, written by the rule's author, not the auditor.*
