@@ -109,7 +109,33 @@ def main():
                      "{" + ", ".join(f"{m:.1f}f" for m in means) + "}},")
         print(f"{name}: {len(notes)} notes, {len(patches)} patches, {length:.1f}s, "
               f"{'looped' if loop else 'whole'}, bass ch{bass}, pulse ch{pulse}, used {used}")
-    lines += ["static const ArcadeSong arcade_songs[6] = {", *table, "};", "", "#endif", ""]
+    # The real dizzy sound (command 0x39, sent by ROM 0x25DAA), looped while stunned.
+    text = subprocess.run([harness, rom, "57", str(SECONDS), "1"],
+                          capture_output=True, text=True, check=True).stdout
+    notes, patches = parse(text)
+    loop = find_loop(notes)
+    if loop:
+        start, period = loop
+        base = notes[start]["t"]
+        length = notes[start + period]["t"] - base
+        notes = notes[start:start + period]
+    else:
+        base = notes[0]["t"]
+        notes = [n for n in notes if n["t"] - base < 24]
+        length = 24.0
+    lines.append("static const ArcadeNote arcade_notes_dizzy[] = {")
+    for n in notes:
+        lines.append(f"    {{{n['t'] - base:.4f}f, {max(n['dur'], 0.02):.4f}f, {n['ch']}, {n['midi']}, {n['patch']}}},")
+    lines.append("};")
+    lines.append("static const ArcadePatch arcade_patches_dizzy[] = {")
+    for p in patches:
+        arrays = ", ".join("{" + ", ".join(str(x) for x in op) + "}" for op in p[1:])
+        lines.append(f"    {{{p[0]}, {arrays}}},")
+    lines.append("};")
+    print(f"DIZZY: {len(notes)} notes, {len(patches)} patches, {length:.1f}s, {'looped' if loop else 'cut'}")
+    lines += ["static const ArcadeSong arcade_songs[6] = {", *table, "};",
+              f"static const ArcadeSong arcade_dizzy_cue = {{arcade_notes_dizzy, arcade_patches_dizzy, {len(notes)}, {length:.4f}f, 0, 0, {{0}}}};",
+              "", "#endif", ""]
     with open(out, "w") as f:
         f.write("\n".join(lines))
 

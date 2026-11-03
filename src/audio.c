@@ -286,6 +286,7 @@ void native_audio_update(NativeAudio *audio, const NativeGame *game)
     p->falling = game->mode == GAME_PLAYING && !game->grounded && v.z < -6.0f;
     /* The beat drops on GO and stops at the finish. */
     p->beat = game->mode == GAME_PLAYING && game->countdown_time <= 0;
+    p->dizzy = game->dizzy_time > 0;
     p->steelie_active = game->steelie_active;
     p->steelie_chasing = game->steelie_chasing;
     p->steelie_grounded = game->steelie_grounded;

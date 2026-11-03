@@ -234,6 +234,7 @@ typedef struct NativeGame {
     float race_start_cue_time;
     float respawn_cue_time;
     float dizzy_time;
+    float dizzy_severity;
     float shatter_time;
     Vec3 shatter_position;
     NativeHazardState hazards[NATIVE_GAME_MAX_HAZARDS];
@@ -246,6 +247,7 @@ typedef struct NativeGame {
     unsigned capturing_hazard;
     float fall_time;
     float air_peak_z;
+    float air_start_z;
     float air_max_clearance;
     bool air_over_void;
     float finish_time;

@@ -285,8 +285,8 @@ static void test_landing_threshold(void)
           "a long hard drop emits GAME_EVENT_DIZZY");
     CHECK(strength >= 7.0f, "dizzy event carries hard impact strength (%.2f)",
           strength);
-    CHECK(game.dizzy_time > 1.99f && game.dizzy_time <= 2.0f,
-          "hard landing starts about 2 seconds of dizziness (%.3f)",
+    CHECK(game.dizzy_time > 1.45f && game.dizzy_time < 1.60f,
+          "a 4-unit fall stuns for severity / 30 seconds, as the arcade does (%.3f)",
           game.dizzy_time);
 }
 
@@ -451,37 +451,57 @@ static void test_dizzy_control_and_decay(void)
 {
     NativeGame normal;
     NativeGame dizzy;
+    NativeGame mild;
+    NativeGame clear;
     NativeGame resting;
     unsigned step;
 
     puts("dizzy control and decay");
     prepare_playing(&normal);
     prepare_playing(&dizzy);
-    dizzy.dizzy_time = 2.0f;
+    /* Exactly at the peak of the worst stun, level 31 leaves no steering. */
+    dizzy.dizzy_severity = 62.0f;
+    dizzy.dizzy_time = 31.0f / 30.0f;
+    for (step = 0; step < 4; ++step) {
+        NativeControls controls = {1, 0, 0};
+        native_game_update_controls(&dizzy, 1.0f / 120.0f, controls);
+    }
+    CHECK(dizzy.marble_velocity.x < 0.05f,
+          "the worst stun nearly removes steering at its peak (%.3f)",
+          dizzy.marble_velocity.x);
     for (step = 0; step < 30; ++step) {
         NativeControls controls = {1, 0, 0};
         native_game_update_controls(&normal, 1.0f / 120.0f, controls);
-        native_game_update_controls(&dizzy, 1.0f / 120.0f, controls);
     }
-    CHECK(dizzy.marble_velocity.x < normal.marble_velocity.x * 0.25f,
-          "dizziness reduces steering authority (%.2f vs %.2f)",
-          dizzy.marble_velocity.x, normal.marble_velocity.x);
-    CHECK(fabsf(dizzy.marble_velocity.y) > 0.001f &&
-              fabsf(dizzy.marble_velocity.y) < 0.5f,
-          "dizziness adds a slight bounded wobble (vy %.3f)",
+    CHECK(fabsf(dizzy.marble_velocity.y) < 0.000001f,
+          "the stun scales input and never turns it, as the arcade does (vy %.6f)",
           dizzy.marble_velocity.y);
 
+    prepare_playing(&mild);
+    mild.dizzy_severity = 16.0f;
+    mild.dizzy_time = 16.0f / 30.0f;
+    prepare_playing(&clear);
+    for (step = 0; step < 32; ++step) {
+        NativeControls controls = {1, 0, 0};
+        native_game_update_controls(&mild, 1.0f / 120.0f, controls);
+        native_game_update_controls(&clear, 1.0f / 120.0f, controls);
+    }
+    CHECK(mild.marble_velocity.x > clear.marble_velocity.x * 0.8f,
+          "a mild stun barely touches steering (%.2f vs %.2f)",
+          mild.marble_velocity.x, clear.marble_velocity.x);
+
     prepare_playing(&resting);
-    resting.dizzy_time = 2.0f;
-    for (step = 0; step < 245; ++step) {
+    resting.dizzy_severity = 62.0f;
+    resting.dizzy_time = 62.0f / 30.0f;
+    for (step = 0; step < 250; ++step) {
         native_game_update_controls(&resting, 1.0f / 120.0f,
                                     (NativeControls){0, 0, 0});
     }
     CHECK(resting.dizzy_time == 0,
-          "dizziness clears after its 2 second recovery window");
+          "the worst stun clears in about 2.07 seconds");
     CHECK(fabsf(resting.marble_position.x) < 0.000001f &&
               fabsf(resting.marble_position.y) < 0.000001f,
-          "wobble never drifts a hands-off marble");
+          "a stun never drifts a hands-off marble");
 }
 
 static void test_steelie_state_and_chase(void)

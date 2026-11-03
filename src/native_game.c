@@ -125,10 +125,17 @@ static float material_restitution(SurfaceMaterial material)
     return 0.12f;
 }
 
-static const float dizzy_duration = 2.0f;
-static const float dizzy_impact_speed = 7.0f;
-static const float dizzy_min_downward_speed = 6.0f;
-static const float dizzy_min_air_time = 0.30f;
+/*
+ * The arcade's stun (ROM 0x25C74, 0x25776, 0x18054), confirmed in MAME: severity
+ * is twice the fall in height units, the stun lasts severity / 30 s, and its level
+ * rises then falls at 30 per second, peaking at half the severity. Input is scaled
+ * by (31 - level) / 32 and never rotated. Severity 62 is the most a marble survives.
+ * Until the real courses land, height units are scaled so our shatter height
+ * (5.4 world units) maps to that limit. A drop under 8 height units never stuns.
+ */
+static const float dizzy_severity_per_unit = 11.5f;
+static const float dizzy_min_drop = 1.4f;
+static const float dizzy_max_severity = 62.0f;
 /* Only a real fall stuns: flying down a ramp at speed stays close to the course
  * and lands hard, but it's the route, not a mistake. */
 static const float real_fall_height = 2.8f;
@@ -1610,21 +1617,11 @@ static void update_playing(NativeGame *game, float dt, float input_x,
     update_wave_ramps(game);
 
     if (game->dizzy_time > 0) {
-        /* Stunned on landing: almost no steering at first, recovering over the
-         * second half. The marble keeps its momentum, so a stun near an edge
-         * is dangerous. Input is only scaled and rotated, so a hands-off
-         * marble never drifts. */
-        float recovery = 1.0f - game->dizzy_time / dizzy_duration;
-        float ramp = fminf(1.0f, fmaxf(0.0f, (recovery - 0.4f) / 0.6f));
-        float authority = 0.10f + 0.90f * ramp * ramp * (3.0f - 2.0f * ramp);
-        float angle = sinf(recovery * dizzy_duration * 9.0f) * 0.7f *
-                      (1.0f - recovery);
-        float cosine = cosf(angle);
-        float sine = sinf(angle);
-        float reduced_x = input_x * authority;
-        float reduced_y = input_y * authority;
-        input_x = reduced_x * cosine - reduced_y * sine;
-        input_y = reduced_x * sine + reduced_y * cosine;
+        const float elapsed = game->dizzy_severity / 30.0f - game->dizzy_time;
+        const float level = fminf(31.0f, 30.0f * fminf(fmaxf(elapsed, 0), game->dizzy_time));
+        const float authority = (31.0f - level) / 32.0f;
+        input_x *= authority;
+        input_y *= authority;
     }
 
     on_surface = native_game_surface_sample(
@@ -1775,12 +1772,17 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                 emit_event(game, GAME_EVENT_SHATTER, game->marble_position,
                            normal, impact_speed, surface_index, surface->material);
             } else if (!was_grounded && real_fall &&
-                impact_speed >= dizzy_impact_speed &&
-                downward_speed >= dizzy_min_downward_speed &&
-                air_time >= dizzy_min_air_time) {
-                game->dizzy_time = dizzy_duration;
-                emit_event(game, GAME_EVENT_DIZZY, game->marble_position,
-                           normal, impact_speed, surface_index, surface->material);
+                       game->air_start_z - game->marble_position.z >= dizzy_min_drop) {
+                const bool already_dizzy = game->dizzy_time > 0;
+                game->dizzy_severity = fminf(
+                    dizzy_max_severity,
+                    game->dizzy_time * 30.0f +
+                        (game->air_start_z - game->marble_position.z) * dizzy_severity_per_unit);
+                game->dizzy_time = game->dizzy_severity / 30.0f;
+                if (!already_dizzy) {
+                    emit_event(game, GAME_EVENT_DIZZY, game->marble_position,
+                               normal, impact_speed, surface_index, surface->material);
+                }
             }
             if (!shattered && surface_index != previous_surface) {
                 emit_event(game, GAME_EVENT_SURFACE_CHANGE, game->marble_position,
@@ -1804,6 +1806,7 @@ static void update_playing(NativeGame *game, float dt, float input_x,
         game->grounded = false;
         if (game->fall_time == 0) {
             game->air_peak_z = game->marble_position.z;
+            game->air_start_z = game->marble_position.z;
             game->air_max_clearance = 0;
             game->air_over_void = false;
         }
@@ -1972,6 +1975,8 @@ uint64_t native_game_state_hash(const NativeGame *game)
     hash = hash_bytes(hash, &game->respawn_cue_time,
                       sizeof(game->respawn_cue_time));
     hash = hash_bytes(hash, &game->dizzy_time, sizeof(game->dizzy_time));
+    hash = hash_bytes(hash, &game->dizzy_severity, sizeof(game->dizzy_severity));
+    hash = hash_bytes(hash, &game->air_start_z, sizeof(game->air_start_z));
     hash = hash_bytes(hash, &game->shatter_time, sizeof(game->shatter_time));
     hash = hash_bytes(hash, &game->shatter_position,
                       sizeof(game->shatter_position));

@@ -211,6 +211,10 @@ struct AeEngine {
     /* Score: the arcade's themes, driven by the race. */
     const ArcadeSong *song;
     ScoreVoice score_voice[SCORE_CHANNELS];
+    ScoreVoice cue_voice[SCORE_CHANNELS];
+    bool cue_active;
+    double cue_time;
+    int cue_next;
     float score_sine[SCORE_SINE_SIZE];
     double song_time;
     float song_trim;
@@ -592,29 +596,12 @@ static void trigger_finish(AeEngine *e, const AeEvent *ev)
 }
 
 /* Stars circle the marble: a cartoon warble in Tron-bright plucks, then a dazed slide. */
-static void trigger_dizzy(AeEngine *e, const AeEvent *ev)
+/* The arcade's own dizzy sound, looped until the marble recovers. */
+static void trigger_dizzy(AeEngine *e)
 {
-    static const float notes[6] = {32.0f, 38.05f, 32.0f, 42.7f, 32.0f, 38.05f};
-    Voice *bonk = voice_alloc(e);
-    AeVec3 above = ev->position;
-    int i;
-    above.up += 1.5f;
-    resonator_set(&bonk->modes[0], 230.0f, 0.10f, 1.0f);
-    resonator_set(&bonk->modes[1], 560.0f, 0.07f, 0.4f);
-    bonk->mode_count = 2;
-    bonk->sub_frequency = 110.0f;
-    bonk->sub_end_frequency = 55.0f;
-    bonk->sub_env = 0.55f;
-    bonk->sub_decay = expf(-1.0f / (0.10f * (float)AE_RATE));
-    bonk->chirp_frequency = 1300.0f;
-    bonk->chirp_env = 0.12f;
-    bonk->chirp_decay = expf(-1.0f / (0.45f * (float)AE_RATE));
-    voice_start(bonk, 0.42f, 0.25f, ev->position, 16, 5000.0f, 0.15f);
-    for (i = 0; i < 6; ++i) {
-        float angle = (float)i * 1.05f;
-        AeVec3 at = {above.right + sinf(angle) * 5.0f, above.front + cosf(angle) * 5.0f, above.up};
-        schedule_bell(e, AE_RATE / 10 + i * (AE_RATE * 17 / 100), e->root * notes[i], 0.055f, at, 0, 0.35f);
-    }
+    e->cue_active = true;
+    e->cue_time = 0;
+    e->cue_next = 0;
 }
 
 /* Glass bursts: a sharp crack, then shards scatter around the room. */
@@ -734,7 +721,7 @@ void ae_trigger(AeEngine *e, const AeEvent *ev)
         schedule_bell(e, AE_RATE * 9 / 100, e->root * 9.0f, 0.10f, ev->position, 0, 0.50f);
         break;
     case AE_EVENT_DIZZY:
-        trigger_dizzy(e, ev);
+        trigger_dizzy(e);
         break;
     case AE_EVENT_SHATTER:
         trigger_shatter(e, ev);
@@ -1403,6 +1390,53 @@ static void advance_song(AeEngine *e, double rate)
     }
 }
 
+static void render_dizzy_cue(AeEngine *e)
+{
+    const ArcadeSong *cue = &arcade_dizzy_cue;
+    const float gain = 0.20f;
+    float pan[AE_BED_CHANNELS];
+    int c, n, ch;
+    if (e->cue_active) {
+        e->cue_time += (double)BLOCK / (double)AE_RATE;
+        if (e->has_params && !e->params.dizzy && e->cue_time > 0.15) e->cue_active = false;
+        if (e->cue_time >= (double)cue->length) {
+            e->cue_time -= (double)cue->length;
+            e->cue_next = 0;
+        }
+    }
+    for (c = 0; c < SCORE_CHANNELS; ++c) {
+        ScoreVoice *v = &e->cue_voice[c];
+        if (v->keyed && (!e->cue_active || e->cue_time >= (double)v->off_time)) {
+            int o;
+            v->keyed = false;
+            for (o = 0; o < SCORE_OPERATORS; ++o) {
+                if (v->op[o].stage != OP_OFF) v->op[o].stage = OP_RELEASE;
+            }
+        }
+    }
+    while (e->cue_active && e->cue_next < cue->note_count &&
+           (double)cue->notes[e->cue_next].time <= e->cue_time) {
+        const ArcadeNote *note = &cue->notes[e->cue_next++];
+        ScoreVoice *v = &e->cue_voice[note->channel];
+        int o;
+        v->patch = &cue->patches[note->patch];
+        v->midi = note->midi;
+        v->keyed = true;
+        v->off_time = note->time + note->duration;
+        for (o = 0; o < SCORE_OPERATORS; ++o) v->op[o].stage = OP_ATTACK;
+    }
+    ae_pan_gains(0, 0.35f, 0.5f, pan);
+    for (c = 0; c < SCORE_CHANNELS; ++c) {
+        ScoreVoice *v = &e->cue_voice[c];
+        if (v->patch == NULL || !render_score_voice(e, v, 0)) continue;
+        for (ch = 0; ch < AE_BED_CHANNELS; ++ch) {
+            if (pan[ch] != 0) {
+                for (n = 0; n < BLOCK; ++n) e->bed[ch][n] += e->mono[n] * gain * pan[ch];
+            }
+        }
+    }
+}
+
 /*
  * The arcade's themes, each original voice its own object in the room, scored to
  * what the player is doing. Speed adds energy. A flight thins the score to its
@@ -1759,6 +1793,7 @@ static void render_block(AeEngine *e)
     render_ambience(e);
     render_music(e);
     render_beat(e);
+    render_dizzy_cue(e);
     render_voices(e);
     if (e->has_params) {
         render_rolling(e);

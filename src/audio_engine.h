@@ -83,6 +83,7 @@ typedef struct AeParams {
     bool playing;
     bool falling;
     bool beat; /* Whether the score's rhythm section plays. */
+    bool dizzy; /* The marble is stunned; its sound loops until this clears. */
     AeVec3 steelie;
     float steelie_speed;
     bool steelie_active;
