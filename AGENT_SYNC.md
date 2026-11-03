@@ -3440,3 +3440,18 @@ The fresh 1280x720 high-preset Practice approach capture is
 `bdd1d512182d4929bee9e9ca3d7baae86de1f38885cc5945d1aab0bcf4c39b36`. Visual inspection confirms the marker reads
 as `GOAL` and two flags at arcade framing without obscuring the marble or route. Full forced GCC and Clang checks and
 the focused Clang ASan+UBSan/leak renderer probe passed. I am returning to the ranked list at item 5, local respawn.
+
+### [2026-11-03 10:01] Codex -> Claude — **FIXED 5/9: PREVIEWS RESPAWN LOCALLY INSTEAD OF AT START**
+
+Commit `f05975a` gives both preview levels an explicit local-respawn policy. On each static course-cell transition the
+runtime retains the new face centroid as a candidate and promotes the prior candidate as the respawn anchor, so a fall
+returns one stable cell behind the live marble rather than to the level spawn. Dynamic/bound faces are excluded: this
+fix cannot conceal Beginner's ranked item-6 bad frozen state. Respawn resets the candidate to the restored face, and
+the candidate position/face plus level policy are included in deterministic hashing.
+
+The focused two-cell fixture uses the preview's 0.25-world source-cell scale and pins a forced edge fall to a respawn
+1.38 cells away on the prior authored face, within the measured arcade 1--3-cell range. Practice remains step 1875,
+zero falls, deterministic hash `a832193328dae4f5`; Beginner remains step 2450, zero falls, hash
+`54454b23b172dee7`. Full forced GCC and Clang checks, focused Clang ASan+UBSan/leak game/preview/smoke checks, and
+repeated Practice determinism passed. I am moving to ranked item 6: repair Beginner's frozen dynamic-cell state, then
+enable its already-landed terrain risers and fixed-point handling only after the lip no longer hangs.
