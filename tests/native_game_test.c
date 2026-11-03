@@ -79,6 +79,7 @@ static void test_arcade_planar_adapter(void)
     NativeLevel slope_arcade;
     CourseSurface slope = test_surface;
     NativeGame game;
+    NativeGame confinement_game;
     NativeGame slope_game;
     int32_t first_position_x;
     int32_t first_position_y;
@@ -140,6 +141,34 @@ static void test_arcade_planar_adapter(void)
     CHECK(slope_game.arcade_planar_body.velocity_x == -0x1000 &&
               slope_game.arcade_planar_body.velocity_y == 0,
           "a 2-raw-per-cell native slope feeds the exact arcade impulse");
+
+    native_game_init(&confinement_game, &arcade);
+    native_game_start(&confinement_game);
+    confinement_game.countdown_time = 0;
+    confinement_game.grounded = false;
+    confinement_game.marble_position = (Vec3){
+        17391083.0f / (4.0f * (float)(1u << ARCADE_PHYSICS_XY_SHIFT)),
+        27085278.0f / (4.0f * (float)(1u << ARCADE_PHYSICS_XY_SHIFT)),
+        20.0f,
+    };
+    confinement_game.arcade_planar_body = (ArcadePlanarBody){
+        17391083, 27085278, -97973, 74540,
+    };
+    confinement_game.arcade_vertical_body = (ArcadeVerticalBody){
+        41943040, -8192,
+    };
+    confinement_game.arcade_vertical_airborne = true;
+    confinement_game.arcade_body_time = 0;
+    native_game_update_controls(&confinement_game, 1.0f / 120.0f,
+                                (NativeControls){0});
+    CHECK(confinement_game.arcade_planar_body.position_x == 17379366 &&
+              confinement_game.arcade_planar_body.position_y == 27073561 &&
+              confinement_game.arcade_planar_body.velocity_x == 74540 &&
+              confinement_game.arcade_planar_body.velocity_y == -97973,
+          "the gameplay adapter applies the exact airborne confinement body");
+    CHECK(confinement_game.arcade_vertical_body.position_z == 41934848 &&
+              confinement_game.arcade_vertical_body.velocity_z == -32768,
+          "diagonal confinement leaves Z on its independent gravity update");
 }
 
 /* Two overlapping course-v1 decks exercise the z-aware production path. */

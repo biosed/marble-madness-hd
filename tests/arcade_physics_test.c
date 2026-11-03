@@ -1,6 +1,7 @@
 #include "arcade_physics.h"
 
 #include <inttypes.h>
+#include <limits.h>
 #include <stdio.h>
 
 static int failures;
@@ -130,6 +131,98 @@ static void test_loss_of_control_input(void)
           "state 1 quantizes and halves input at counter 15");
 }
 
+static void test_diagonal_confinement(void)
+{
+    const ArcadePlanarStep airborne = {.airborne = true};
+    ArcadePlanarBody body;
+    int32_t previous_x;
+    int32_t previous_y;
+
+    puts("global diagonal confinement");
+    body = (ArcadePlanarBody){
+        17391083, 27085278, -97973, 74540,
+    };
+    arcade_physics_planar_step(&body, &airborne);
+    CHECK(body.position_x == 17379366 && body.position_y == 27073561 &&
+              body.velocity_x == 74540 && body.velocity_y == -97973,
+          "aA matches the bit-exact MAME position and velocity swap");
+
+    body = (ArcadePlanarBody){
+        17849833, 27401946, -98832, 85862,
+    };
+    arcade_physics_planar_step(&body, &airborne);
+    CHECK(body.position_x == 17843348 && body.position_y == 27395461 &&
+              body.velocity_x == 85862 && body.velocity_y == -98832,
+          "aB matches the bit-exact MAME position and velocity swap");
+
+    {
+        ArcadePlanarBody expected = {
+            17391083, 27085278, -97973, 74540,
+        };
+        const ArcadePlanarStep grounded = {0};
+        body = expected;
+        arcade_physics_integrate(&expected);
+        CHECK(arcade_physics_apply_confinement(
+                  &expected, 17391083, 27085278),
+              "the grounded ordering fixture reaches the upper boundary");
+        arcade_physics_apply_drag(&expected, ARCADE_DRAG_DEFAULT);
+        arcade_physics_planar_step(&body, &grounded);
+        CHECK(body.position_x == expected.position_x &&
+                  body.position_y == expected.position_y &&
+                  body.velocity_x == expected.velocity_x &&
+                  body.velocity_y == expected.velocity_y,
+              "grounded confinement runs after integration and before drag");
+    }
+
+    previous_x = INT32_C(100) * INT32_C(0x10000);
+    previous_y = INT32_C(248) * INT32_C(0x10000) + INT32_C(0xffff);
+    body = (ArcadePlanarBody){previous_x, previous_y, 0, 1};
+    arcade_physics_planar_step(&body, &airborne);
+    CHECK(body.position_x == previous_x && body.position_y == previous_y &&
+              body.velocity_x == 1 && body.velocity_y == 0,
+          "upper crossing from strip word 284 to 285 preserves old normal");
+
+    previous_x = INT32_C(100) * INT32_C(0x10000) + INT32_C(0xffff);
+    previous_y = -INT32_C(32) * INT32_C(0x10000);
+    body = (ArcadePlanarBody){previous_x, previous_y, 1, 0};
+    arcade_physics_planar_step(&body, &airborne);
+    CHECK(body.position_x == previous_x && body.position_y == previous_y &&
+              body.velocity_x == 0 && body.velocity_y == 1,
+          "lower crossing from strip word 4 to 3 preserves old normal");
+
+    body = (ArcadePlanarBody){
+        INT32_C(100) * INT32_C(0x10000),
+        -INT32_C(32) * INT32_C(0x10000), 1, 0,
+    };
+    CHECK(!arcade_physics_apply_confinement(&body, 7, 9) &&
+              body.velocity_x == 1 && body.velocity_y == 0,
+          "inclusive lower strip word 4 does not hit");
+    body = (ArcadePlanarBody){
+        INT32_C(100) * INT32_C(0x10000),
+        INT32_C(248) * INT32_C(0x10000), 0, 1,
+    };
+    CHECK(!arcade_physics_apply_confinement(&body, 7, 9) &&
+              body.velocity_x == 0 && body.velocity_y == 1,
+          "inclusive upper strip word 284 does not hit");
+    body = (ArcadePlanarBody){
+        INT32_C(100) * INT32_C(0x10000),
+        INT32_C(249) * INT32_C(0x10000), 1, 0,
+    };
+    CHECK(!arcade_physics_apply_confinement(&body, 7, 9),
+          "an outside body moving inward is not reflected");
+
+    body = (ArcadePlanarBody){
+        INT32_C(100) * INT32_C(0x10000),
+        INT32_C(249) * INT32_C(0x10000),
+        INT32_MAX - 2, INT32_MAX,
+    };
+    CHECK(arcade_physics_apply_confinement(&body, 123, 456) &&
+              body.position_x == 121 && body.position_y == 454 &&
+              body.velocity_x == INT32_MAX &&
+              body.velocity_y == INT32_MAX - 2,
+          "tangent uses wrapped velocity sum before arithmetic shift");
+}
+
 int main(void)
 {
     test_approx_norm_and_cap();
@@ -137,6 +230,7 @@ int main(void)
     test_live_mame_flat_trace();
     test_slope_and_gravity();
     test_loss_of_control_input();
+    test_diagonal_confinement();
     if (failures != 0) {
         fprintf(stderr, "%d arcade physics test(s) failed\n", failures);
         return 1;

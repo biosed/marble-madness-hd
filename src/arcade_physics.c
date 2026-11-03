@@ -160,6 +160,42 @@ void arcade_physics_integrate(ArcadePlanarBody *body)
     body->position_y = wrap_add_i32(body->position_y, body->velocity_y);
 }
 
+bool arcade_physics_apply_confinement(ArcadePlanarBody *body,
+                                      int32_t previous_x,
+                                      int32_t previous_y)
+{
+    int32_t x_high;
+    int32_t y_high;
+    int32_t strip_position;
+    int32_t old_velocity_x;
+    int32_t old_velocity_y;
+    int32_t tangent;
+
+    if (body == NULL) {
+        return false;
+    }
+    x_high = sign_extend_word(
+        (uint16_t)((uint32_t)body->position_x >> 16));
+    y_high = sign_extend_word(
+        (uint16_t)((uint32_t)body->position_y >> 16));
+    strip_position = sign_extend_word((uint16_t)(
+        (uint16_t)y_high - (uint16_t)x_high + UINT16_C(0x0088)));
+    old_velocity_x = body->velocity_x;
+    old_velocity_y = body->velocity_y;
+    if (!((strip_position < 4 && old_velocity_x > old_velocity_y) ||
+          (strip_position > 0x011c && old_velocity_y > old_velocity_x))) {
+        return false;
+    }
+
+    body->velocity_x = old_velocity_y;
+    body->velocity_y = old_velocity_x;
+    tangent = arithmetic_shift_right(
+        wrap_add_i32(old_velocity_x, old_velocity_y), 1);
+    body->position_x = wrap_add_i32(previous_x, tangent);
+    body->position_y = wrap_add_i32(previous_y, tangent);
+    return true;
+}
+
 static uint32_t interpolated_drag(uint32_t magnitude)
 {
     unsigned index = (unsigned)((magnitude >> 15) & UINT32_C(0x0f));
@@ -265,11 +301,17 @@ void arcade_physics_apply_slope(ArcadePlanarBody *body,
 void arcade_physics_planar_step(ArcadePlanarBody *body,
                                 const ArcadePlanarStep *step)
 {
+    int32_t previous_x;
+    int32_t previous_y;
+
     if (body == NULL || step == NULL) {
         return;
     }
+    previous_x = body->position_x;
+    previous_y = body->position_y;
     if (step->airborne) {
         arcade_physics_integrate(body);
+        arcade_physics_apply_confinement(body, previous_x, previous_y);
         return;
     }
     if (step->input_enabled) {
@@ -279,6 +321,7 @@ void arcade_physics_planar_step(ArcadePlanarBody *body,
     }
     arcade_physics_cap_velocity(body, step->player_state);
     arcade_physics_integrate(body);
+    arcade_physics_apply_confinement(body, previous_x, previous_y);
     arcade_physics_apply_drag(body, step->drag_mode);
     arcade_physics_apply_slope(body, step->gradient_x, step->gradient_y,
                                step->reverse_slope);

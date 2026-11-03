@@ -68,6 +68,14 @@ void arcade_physics_cap_velocity(ArcadePlanarBody *body,
 
 void arcade_physics_integrate(ArcadePlanarBody *body);
 
+/*
+ * Apply the original global diagonal playfield confinement after XY
+ * integration.  previous_x/previous_y are the full pre-body Q19 positions.
+ */
+bool arcade_physics_apply_confinement(ArcadePlanarBody *body,
+                                      int32_t previous_x,
+                                      int32_t previous_y);
+
 void arcade_physics_apply_drag(ArcadePlanarBody *body,
                                ArcadeDragMode mode);
 
