@@ -63,6 +63,10 @@ NATIVE_ARCADE_PROGRESS_TEST_OBJECTS := $(BUILD)/native_arcade_progress_test.o \
 	$(BUILD)/native_arcade_progress.o
 NATIVE_ARCADE_ACTORS_TEST_OBJECTS := $(BUILD)/native_arcade_actors_test.o \
 	$(BUILD)/native_arcade_actors.o $(BUILD)/arcade_physics.o
+NATIVE_ARCADE_PRESENTATION_TEST_OBJECTS := \
+	$(BUILD)/native_arcade_presentation_test.o \
+	$(BUILD)/native_arcade_presentation.o \
+	$(BUILD)/native_arcade_actors.o $(BUILD)/arcade_physics.o
 NATIVE_ARCADE_DISPATCH_TEST_OBJECTS := $(BUILD)/native_arcade_dispatch_test.o \
 	$(BUILD)/native_arcade_dispatch.o $(BUILD)/native_arcade_actors.o \
 	$(BUILD)/arcade_physics.o
@@ -164,6 +168,10 @@ $(BUILD)/native_arcade_progress.o: src/native_arcade_progress.c \
 
 $(BUILD)/native_arcade_actors.o: src/native_arcade_actors.c \
 		src/native_arcade_actors.h src/arcade_physics.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/native_arcade_presentation.o: src/native_arcade_presentation.c \
+		src/native_arcade_presentation.h src/native_arcade_actors.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/native_arcade_dispatch.o: src/native_arcade_dispatch.c \
@@ -323,6 +331,11 @@ $(BUILD)/native_arcade_actors_test.o: tests/native_arcade_actors_test.c \
 		src/native_arcade_actors.h src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/native_arcade_presentation_test.o: \
+		tests/native_arcade_presentation_test.c \
+		src/native_arcade_presentation.h src/native_arcade_actors.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/native_arcade_dispatch_test.o: tests/native_arcade_dispatch_test.c \
 		src/native_arcade_dispatch.h src/native_arcade_actors.h \
 		src/arcade_physics.h | $(BUILD)
@@ -411,6 +424,10 @@ $(BUILD)/native-arcade-progress-test: $(NATIVE_ARCADE_PROGRESS_TEST_OBJECTS)
 $(BUILD)/native-arcade-actors-test: $(NATIVE_ARCADE_ACTORS_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
+$(BUILD)/native-arcade-presentation-test: \
+		$(NATIVE_ARCADE_PRESENTATION_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -lm -o $@
+
 $(BUILD)/native-arcade-dispatch-test: $(NATIVE_ARCADE_DISPATCH_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
@@ -441,6 +458,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	$(BUILD)/native-game-test $(BUILD)/native-course-test \
 	$(BUILD)/native-course-dynamic-test $(BUILD)/arcade-physics-test \
 	$(BUILD)/native-arcade-stream-test $(BUILD)/native-arcade-actors-test \
+	$(BUILD)/native-arcade-presentation-test \
 	$(BUILD)/native-arcade-dispatch-test \
 	$(BUILD)/native-arcade-dispatch-tables-test \
 	$(BUILD)/native-arcade-runtime-test \
@@ -482,6 +500,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/arcade-physics-test
 	./$(BUILD)/native-arcade-stream-test
 	./$(BUILD)/native-arcade-actors-test
+	./$(BUILD)/native-arcade-presentation-test
 	./$(BUILD)/native-arcade-dispatch-test
 	./$(BUILD)/native-arcade-dispatch-tables-test
 	./$(BUILD)/native-arcade-runtime-test
