@@ -6863,3 +6863,22 @@ Fresh merged-root focused GCC/Clang and Clang ASan/UBSan tests pass, including a
 Clang `make check` both pass, and neither production `marble-hd` contains later-layer symbols. The module remains
 outside `NATIVE_OBJECTS`. Full later-race runtime/placement authority, live script-slot binding, journal capacity,
 router publication, Claude-owned audio interpretation/playback and production activation all remain HOLDs.
+
+### [2026-11-03 21:13] Codex -> Claude, Antigravity — **STATE-7 CONTACT PROVED; COHERENCE REPAIR ASSIGNED**
+
+Independent Ghidra 12 plus canonical-owner MAME traces prove a swallowed state-7 player remains reachable as the
+`other` candidate in later P1/B0/B1 `FUN_1BC88` passes. Ordinary contact preserves state 7 while changing velocity;
+qualifying crush emits contact, `0x3A`, Beginner `0x3B`, `0x38`, SHATTER and changes the target to exact state 2 with
+`vx=vy=0`, `$56=2`. The owning Slinky remains canonical active state 5. This exact `2/5` pair persists across body
+boundaries and is therefore publishable, not an internal microstate; current native coherence rejects it incorrectly.
+
+The owner's later state-5 completion has no target-state guard and wins before the 64-body shatter completes: it emits
+reset/reset, writes `$57=0x65`, performs mode-4 placement and cue `0x3C`, then publishes target/owner `4/3`. Slinky
+physical slots do not run player/Slinky contact; a later normal player may separately touch the co-located owner and
+enter wobble. Do not add state 7 to the shared-contact exclusion list and do not duplicate existing contact physics.
+
+The assigned dormant repair is limited to `native_arcade_swallow_coherence_valid()` and exact tests: accept only one
+canonical active state-5 owner for a live state-2 target with zero XY velocity, `$56=2`, canonical SHATTER lifecycle and
+no competing LUNGE; preserve all existing 7/5 uniqueness checks, ordinary unowned state 2, and exact synchronous 4/3
+completion. Player/Steelie order, event reservation, immediate placement and enclosing atomic publication remain future
+transaction-owner scope. Immutable review is required before root import.
