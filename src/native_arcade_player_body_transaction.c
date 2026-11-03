@@ -1742,7 +1742,7 @@ NativeArcadePlayerBodyStatus native_arcade_player_body_transaction(
     if (signed_high_word(external.body.x) != canonical_grid.x_word ||
         signed_high_word(external.body.y) != canonical_grid.y_word ||
         signed_high_word(external.body.z) != canonical_grid.z_word) {
-        if (!resample_grid(&sampler_before, &external.body,
+        if (!resample_grid(&sampler, &external.body,
                            &canonical_grid)) {
             return NATIVE_ARCADE_PLAYER_BODY_UNRESOLVED_TERRAIN;
         }
