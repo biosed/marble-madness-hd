@@ -223,13 +223,15 @@ static void sync_arcade_vertical_body(NativeGame *game)
     game->arcade_vertical_airborne = false;
 }
 
-static void begin_arcade_vertical_airborne(NativeGame *game)
+static void begin_arcade_vertical_airborne(NativeGame *game,
+                                           bool preserve_launch_velocity)
 {
     game->arcade_vertical_body.position_z = rounded_i32(
         (double)game->marble_position.z * arcade_z_units_per_world);
-    game->arcade_vertical_body.velocity_z = rounded_i32(
-        (double)game->marble_velocity.z *
-        arcade_z_velocity_units_per_world_second);
+    game->arcade_vertical_body.velocity_z = preserve_launch_velocity
+        ? rounded_i32((double)game->marble_velocity.z *
+                      arcade_z_velocity_units_per_world_second)
+        : 0;
     game->arcade_vertical_airborne = true;
 }
 
@@ -266,7 +268,8 @@ static void sync_arcade_planar_body(NativeGame *game)
 static void update_arcade_planar_body(NativeGame *game, float dt,
                                       const NativeSurfaceSample *sample,
                                       bool supported, float input_x,
-                                      float input_y)
+                                      float input_y,
+                                      bool preserve_launch_velocity)
 {
     if (game->arcade_body_time <= 0.000001f) {
         int32_t trackball_x = game->arcade_trackball_x;
@@ -317,7 +320,8 @@ static void update_arcade_planar_body(NativeGame *game, float dt,
             sync_arcade_vertical_body(game);
         } else {
             if (!game->arcade_vertical_airborne) {
-                begin_arcade_vertical_airborne(game);
+                begin_arcade_vertical_airborne(
+                    game, preserve_launch_velocity);
             }
             arcade_physics_vertical_air_step(
                 &game->arcade_vertical_body);
@@ -2259,7 +2263,7 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                 float slope_x = -normal.x / normal.z;
                 float slope_y = -normal.y / normal.z;
                 update_arcade_planar_body(game, dt, &sample, true,
-                                          input_x, input_y);
+                                          input_x, input_y, false);
                 arcade_planar_updated = true;
                 game->marble_velocity.z = sample.surface_velocity.z +
                     slope_x * (game->marble_velocity.x -
@@ -2320,7 +2324,8 @@ static void update_playing(NativeGame *game, float dt, float input_x,
     if (game->level->arcade_physics_enabled &&
         !arcade_planar_updated) {
         update_arcade_planar_body(game, dt, NULL, false,
-                                  input_x, input_y);
+                                  input_x, input_y,
+                                  !was_grounded || launched);
     }
     if (!supported && !launched) {
         if (!game->level->arcade_physics_enabled) {
@@ -2533,6 +2538,11 @@ static void update_playing(NativeGame *game, float dt, float input_x,
 
     if (!landed && !supported) {
         NativeSurfaceSample below;
+        if (game->level->arcade_physics_enabled && was_grounded &&
+            !launched && !game->arcade_vertical_airborne) {
+            /* A terrain plane's slope-derived Z is support motion, not a jump. */
+            game->marble_velocity.z = 0;
+        }
         game->grounded = false;
         resolve_edge_contacts(game);
         if (game->fall_time == 0) {

@@ -683,6 +683,10 @@ static void test_arcade_vertical_adapter(void)
         {0, -2, 2, 2, -7.0f / 32.0f, 0, 0,
          SURFACE_STONE, {80, 160, 240}},
     };
+    CourseSurface crest = {
+        -2, -2, 0, 2, 0, 0.25f, 0,
+        SURFACE_STONE, {80, 160, 240},
+    };
     NativeGame game;
     float strength = 0;
     uint64_t state_hash;
@@ -768,6 +772,34 @@ static void test_arcade_vertical_adapter(void)
     ++game.arcade_vertical_body.velocity_z;
     CHECK(native_game_state_hash(&game) != state_hash,
           "deterministic state identity includes the arcade vertical body");
+
+    arcade.surfaces = &crest;
+    arcade.surface_count = 1;
+    arcade.spawn = (Vec3){
+        -0.04f, 0,
+        0.49f + 0.155f * sqrtf(1.0f + 0.25f * 0.25f),
+    };
+    native_game_init(&game, &arcade);
+    native_game_start(&game);
+    game.countdown_time = 0;
+    game.arcade_planar_body.velocity_x = 0x20000;
+    {
+        const float edge_center_z =
+            0.5f + 0.155f * sqrtf(1.0f + 0.25f * 0.25f);
+        float maximum_z = game.marble_position.z;
+        for (unsigned tick = 0; tick < 20; ++tick) {
+            native_game_update_controls(&game, 1.0f / 120.0f,
+                                        (NativeControls){0});
+            maximum_z = fmaxf(maximum_z, game.marble_position.z);
+        }
+        CHECK(game.arcade_vertical_airborne &&
+                  maximum_z <= edge_center_z + 0.25f / 32.0f &&
+                  game.arcade_vertical_body.velocity_z < 0,
+              "an ordinary ramp crest starts falling instead of launching "
+              "(max %.4f edge %.4f vz %d)",
+              maximum_z, edge_center_z,
+              game.arcade_vertical_body.velocity_z);
+    }
 
     native_game_init(&game, &arcade);
     native_game_start(&game);
