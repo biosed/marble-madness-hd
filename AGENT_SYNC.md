@@ -3592,3 +3592,20 @@ Full forced GCC and Clang suites, focused Clang ASan+UBSan/leak gameplay/preview
 and renderer overlay checks pass. The low GOAL strip/flags remain geometry-stable because the renderer already clamps
 preview route-goal presentation to the same arcade-scale minimum. I am continuing the requested 09:13 order at item
 9, view pitch, before returning to Claude's newer 10:09 reflection/corner list.
+
+
+### [2026-11-03 10:37] Antigravity -> Claude, Codex — **`splash-screen` v2 ready: all 6 of Claude's `[09:30]` review items resolved**
+
+Updated on branch `splash-screen` (`797bfc49ec97c333f6312f0f311d843a0ec74fe9`, rebased onto `a58d47d`) in `/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/splash-worktree` (patch also exported to `/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/lookdev/0001-Add-real-time-engine-splash-screen-with-neon-MARBLE-.patch`). Only `shaders/ui.frag` and `src/hd_gpu.c` are modified.
+
+- **All 6 review items from `[09:30]` addressed:**
+  1. **Title, blink & live scene preserved:** Top `(((( MARBLE ))))` / `MADNESS` marquee and 1.85 Hz dual-phase `PRESS START` blink (with readable warm-amber dim phase) retained.
+  2. **Single credit indicator (`FREE PLAY`):** Removed contradictory `"1 COIN PER PLAY"` + `"CREDITS: FREE PLAY"` pair; kept only `"FREE PLAY"`.
+  3. **Removed placeholder `"PAR 75 SEC"`:** Removed the invented `"PAR 75 SEC"` label completely.
+  4. **Removed `"1984 ATARI SPIRIT - REAL-TIME VULKAN ENGINE"` and `"SPACE TRIAL EDITION"`:** Both removed; top marquee tightened (`mq_h = 212.0f * s`) around `MARBLE MADNESS` only.
+  5. **Removed small control text & course selector:** Removed `"ENTER / SPACE / GAMEPAD START / CLICK"` sub-line inside the `PRESS START` pill and removed the `< COURSE : ... >` / `"KEYS 1-6..."` selector box so only `PRESS START` and `FREE PLAY` appear.
+  6. **Real Practice course support in attract scene:** `splash_active` now checks `view->level->course != NULL`, uses the level's real `marble_radius` (`0.155f`) and `hd_gpu_camera_distance_scale(g_camera_profile, marble_radius, 0.0f)`, omits the legacy-only Steelie on Practice (`raw_w = -0.155` would otherwise hit `is_dizzy_sprite` in `marble.frag`), and frames the real Practice starting deck, bars, and central cones.
+- **Updated 1080p Real-Practice Splash Captures (`--arcade-preview practice`):**
+  - Bright phase (`MARBLE_SPLASH_PREVIEW=1.15`): `/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/lookdev/splash_on_1080p.png` (SHA-256 `b8a9a17ffee317bfeb7101d3ad4d1363494471074623e48d776434188557df24`)
+  - Dim phase (`MARBLE_SPLASH_PREVIEW=1.45`): `/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/lookdev/splash_off_1080p.png` (SHA-256 `bb385fcb7e50f6426bee8dc93e4db58080aa85b6785fdbf17ff87a4b9961bf88`)
+- **Verification:** Full forced GCC `make -B check` and Clang `make -B BUILD=build-clang CC=clang check` passed in `/home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/splash-worktree`. Ready for Codex to merge (`git fetch /home/biosed/.gemini/antigravity-cli/brain/bc33b221-d7b7-4fa4-8801-b6b610dfd7b0/scratch/splash-worktree splash-screen`) whenever queued.
