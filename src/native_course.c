@@ -1429,9 +1429,22 @@ bool native_course_find_support(const NativeCourseAsset *asset,
                                                    sample);
 }
 
-static bool point_inside_exclusive(float value, float minimum, float maximum)
+static int32_t arcade_position_word(float value)
 {
-    return value > minimum && value < maximum;
+    double word = floor((double)value * 32.0);
+    double wrapped;
+    int32_t bits;
+    if (word >= -32768.0 && word <= 32767.0) return (int32_t)word;
+    wrapped = fmod(word, 65536.0);
+    if (wrapped < 0.0) wrapped += 65536.0;
+    bits = (int32_t)wrapped;
+    return bits >= 32768 ? bits - 65536 : bits;
+}
+
+static int32_t arcade_course_q_position_word(int32_t value_q)
+{
+    /* Course Q24.8 world units map to the arcade's 1/8-cell position word. */
+    return (int32_t)floor((double)value_q / 8.0);
 }
 
 enum {
@@ -1444,16 +1457,16 @@ static unsigned arcade_wall_box_axes(
     const NativeCourseVec3 *attempted_position,
     const NativeCourseVec3 *velocity)
 {
-    float min_x = native_course_q_to_float(box->min_x_q);
-    float min_y = native_course_q_to_float(box->min_y_q);
-    float max_x = native_course_q_to_float(box->max_x_q);
-    float max_y = native_course_q_to_float(box->max_y_q);
-    float cap_width = native_course_q_to_float(
+    int32_t min_x = arcade_course_q_position_word(box->min_x_q);
+    int32_t min_y = arcade_course_q_position_word(box->min_y_q);
+    int32_t max_x = arcade_course_q_position_word(box->max_x_q);
+    int32_t max_y = arcade_course_q_position_word(box->max_y_q);
+    int32_t cap_width = arcade_course_q_position_word(
         NATIVE_COURSE_V1_CELL_SIZE_Q);
-    bool current_inside_x = point_inside_exclusive(
-        attempted_position->x, min_x, max_x);
-    bool current_inside_y = point_inside_exclusive(
-        attempted_position->y, min_y, max_y);
+    int32_t current_x = arcade_position_word(attempted_position->x);
+    int32_t current_y = arcade_position_word(attempted_position->y);
+    bool current_inside_x = current_x > min_x && current_x < max_x;
+    bool current_inside_y = current_y > min_y && current_y < max_y;
     bool primary_x;
     unsigned axes;
 
@@ -1463,19 +1476,21 @@ static unsigned arcade_wall_box_axes(
     /*
      * Decoded arcade handlers always raise the authored normal-axis flag.
      * They additionally raise the tangent flag only in the first or last
-     * one-raw-cell cap and only while moving outward through that cap.  Wall
-     * winding and TWO_SIDED do not participate in this exact-box path.
+     * eight-position-word cap (one raw course cell) and only while moving
+     * from beyond that endpoint into the rail footprint.  Motion leaving the
+     * rail through an endpoint keeps its tangent component.  Wall winding and
+     * TWO_SIDED do not participate in this exact-box path.
      */
     axes = primary_x ? ARCADE_WALL_AXIS_X : ARCADE_WALL_AXIS_Y;
     if (primary_x) {
-        if ((attempted_position->y < min_y + cap_width && velocity->y < 0.0f) ||
-            (attempted_position->y > max_y - cap_width && velocity->y > 0.0f)) {
+        if ((current_y < min_y + cap_width && velocity->y > 0.0f) ||
+            (current_y > max_y - cap_width && velocity->y < 0.0f)) {
             axes |= ARCADE_WALL_AXIS_Y;
         }
-    } else if ((attempted_position->x < min_x + cap_width &&
-                velocity->x < 0.0f) ||
-               (attempted_position->x > max_x - cap_width &&
-                velocity->x > 0.0f)) {
+    } else if ((current_x < min_x + cap_width &&
+                velocity->x > 0.0f) ||
+               (current_x > max_x - cap_width &&
+                velocity->x < 0.0f)) {
         axes |= ARCADE_WALL_AXIS_X;
     }
     return axes;
