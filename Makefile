@@ -74,6 +74,21 @@ NATIVE_ARCADE_DISPATCH_TABLES_TEST_OBJECTS := \
 	$(BUILD)/native_arcade_dispatch_tables_test.o \
 	$(BUILD)/native_arcade_dispatch_tables.o \
 	$(BUILD)/native_arcade_dispatch_tables_data.o
+NATIVE_ARCADE_TRANSACTION_CONTRACT_TEST_OBJECTS := \
+	$(BUILD)/native_arcade_transaction_contract_test.o \
+	$(BUILD)/native_arcade_occupancy.o \
+	$(BUILD)/native_arcade_dispatch.o \
+	$(BUILD)/native_arcade_dispatch_tables.o \
+	$(BUILD)/native_arcade_runtime.o \
+	$(BUILD)/native_arcade_stream.o \
+	$(BUILD)/native_arcade_actors.o \
+	$(BUILD)/native_course_dynamic.o \
+	$(BUILD)/arcade_physics.o \
+	$(BUILD)/levels_arcade_preview.o \
+	$(BUILD)/native_course_arcade_preview_practice.o \
+	$(BUILD)/native_course_arcade_preview_beginner.o \
+	$(ARCADE_DYNAMIC_OBJECT) $(BUILD)/native_course.o \
+	$(ARCADE_RUNTIME_DATA_OBJECTS)
 NATIVE_ARCADE_RUNTIME_TEST_OBJECTS := $(BUILD)/native_arcade_runtime_test.o \
 	$(BUILD)/native_arcade_stream.o $(BUILD)/native_arcade_actors.o \
 	$(BUILD)/native_course_dynamic.o $(BUILD)/arcade_physics.o \
@@ -347,6 +362,15 @@ $(BUILD)/native_arcade_dispatch_tables_test.o: \
 		src/native_arcade_actors.h src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/native_arcade_transaction_contract_test.o: \
+		tests/native_arcade_transaction_contract_test.c \
+		src/native_arcade_occupancy.h src/native_arcade_dispatch.h \
+		src/native_arcade_dispatch_tables.h src/native_arcade_actors.h \
+		src/native_arcade_progress.h src/native_arcade_runtime.h \
+		src/native_course_dynamic.h src/levels_arcade_preview.h \
+		src/native_game.h $(ARCADE_DYNAMIC_H) | $(BUILD)
+	$(CC) $(CPPFLAGS) -I$(ARCADE_PREVIEW_GENERATED_DIR) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/native_arcade_runtime_test.o: tests/native_arcade_runtime_test.c \
 		src/native_arcade_runtime.h src/native_arcade_stream.h \
 		src/native_arcade_actors.h src/native_arcade_dispatch_tables.h \
@@ -435,6 +459,10 @@ $(BUILD)/native-arcade-dispatch-tables-test: \
 		$(NATIVE_ARCADE_DISPATCH_TABLES_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
+$(BUILD)/native-arcade-transaction-contract-test: \
+		$(NATIVE_ARCADE_TRANSACTION_CONTRACT_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -lm -o $@
+
 $(BUILD)/native-arcade-runtime-test: $(NATIVE_ARCADE_RUNTIME_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
@@ -461,6 +489,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	$(BUILD)/native-arcade-presentation-test \
 	$(BUILD)/native-arcade-dispatch-test \
 	$(BUILD)/native-arcade-dispatch-tables-test \
+	$(BUILD)/native-arcade-transaction-contract-test \
 	$(BUILD)/native-arcade-runtime-test \
 	$(BUILD)/native-arcade-runtime-binding-test \
 	$(BUILD)/native-arcade-respawn-test \
@@ -503,6 +532,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/native-arcade-presentation-test
 	./$(BUILD)/native-arcade-dispatch-test
 	./$(BUILD)/native-arcade-dispatch-tables-test
+	./$(BUILD)/native-arcade-transaction-contract-test
 	./$(BUILD)/native-arcade-runtime-test
 	./$(BUILD)/native-arcade-runtime-binding-test
 	./$(BUILD)/native-arcade-respawn-test
