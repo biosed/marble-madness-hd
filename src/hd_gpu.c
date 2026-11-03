@@ -1932,7 +1932,7 @@ static const NativeCourseAsset *get_demo_course_asset(void)
     return &asset;
 }
 
-/* --- 3D WipEout / Tron Finish Gate Arch & Goal Target Bullseye --- */
+/* --- Arcade-scale finish strip and flags --- */
 
 static FinishGatePose compute_finish_gate_pose(const NativeLevel *level,
                                                const NativeCourseAsset *course,
@@ -2144,8 +2144,8 @@ static uint64_t mesh_probe_hash_float(uint64_t hash, float value)
     return mesh_probe_hash_u32(hash, bits);
 }
 
-static void mb_add_finish_gate_arch(MeshBuilder *mb,
-                                    const FinishGatePose *pose);
+static void mb_add_finish_goal_marker(MeshBuilder *mb,
+                                      const FinishGatePose *pose);
 
 bool hd_gpu_probe_course_mesh(const RenderView *view,
                               HdGpuCourseMeshProbe *probe)
@@ -2186,7 +2186,14 @@ bool hd_gpu_probe_course_mesh(const RenderView *view,
         probe->first_terrain_triangle_z[2] = mb.verts[2].z;
     }
     finish_pose = compute_finish_gate_pose(level, course, overlay);
-    mb_add_finish_gate_arch(&mb, &finish_pose);
+    mb_add_finish_goal_marker(&mb, &finish_pose);
+    probe->finish_vertex_count = mb.vcount - probe->terrain_vertex_count;
+    probe->finish_index_count = mb.icount - probe->terrain_index_count;
+    for (i = probe->terrain_vertex_count; i < mb.vcount; ++i) {
+        probe->finish_height = fmaxf(
+            probe->finish_height,
+            mb.verts[i].z - finish_pose.center.z);
+    }
 
     hash = mesh_probe_hash_u32(hash, mb.vcount);
     hash = mesh_probe_hash_u32(hash, mb.icount);
@@ -2284,259 +2291,133 @@ static void mb_add_finish_frustum(MeshBuilder *mb, Vec3 origin,
     mb_add_quad(mb, b01, b11, t11, t01, n_right, u0, v0, u1, v1, cr, cg, cb, mat);
 }
 
-static void mb_add_finish_gate_arch(MeshBuilder *mb, const FinishGatePose *pose)
+static void mb_add_finish_goal_letters(MeshBuilder *mb, Vec3 origin,
+                                       float dir_x, float dir_y,
+                                       float f_center)
+{
+    static const uint8_t glyphs[4][5] = {
+        {0x7u, 0x4u, 0x5u, 0x5u, 0x7u}, /* G */
+        {0x7u, 0x5u, 0x5u, 0x5u, 0x7u}, /* O */
+        {0x2u, 0x5u, 0x7u, 0x5u, 0x5u}, /* A */
+        {0x4u, 0x4u, 0x4u, 0x4u, 0x7u}, /* L */
+    };
+    const float cell = 0.060f;
+    const float gap = 0.045f;
+    const float glyph_width = 3.0f * cell;
+    const float word_width = 4.0f * glyph_width + 3.0f * gap;
+    const Vec3 n_up = {0.0f, 0.0f, 1.0f};
+    int glyph;
+    int row;
+    int column;
+
+    for (glyph = 0; glyph < 4; ++glyph) {
+        float glyph_left = -0.5f * word_width +
+            (float)glyph * (glyph_width + gap);
+        for (row = 0; row < 5; ++row) {
+            for (column = 0; column < 3; ++column) {
+                float f;
+                float r;
+                float half;
+                Vec3 p00;
+                Vec3 p10;
+                Vec3 p11;
+                Vec3 p01;
+                if ((glyphs[glyph][row] &
+                     (UINT8_C(1) << (unsigned)(2 - column))) == 0) {
+                    continue;
+                }
+                f = f_center + (2.0f - (float)row) * cell;
+                r = glyph_left + ((float)column + 0.5f) * cell;
+                half = cell * 0.42f;
+                p00 = finish_local_pt(origin, dir_x, dir_y,
+                                      f - half, r - half, 0.031f);
+                p10 = finish_local_pt(origin, dir_x, dir_y,
+                                      f + half, r - half, 0.031f);
+                p11 = finish_local_pt(origin, dir_x, dir_y,
+                                      f + half, r + half, 0.031f);
+                p01 = finish_local_pt(origin, dir_x, dir_y,
+                                      f - half, r + half, 0.031f);
+                mb_add_quad(mb, p00, p10, p11, p01, n_up,
+                            0.0f, 0.0f, 1.0f, 1.0f,
+                            0.025f, 0.045f, 0.070f, 6.0f);
+            }
+        }
+    }
+}
+
+static void mb_add_finish_goal_marker(MeshBuilder *mb,
+                                      const FinishGatePose *pose)
 {
     Vec3 origin;
-    float g_rad, dir_x, dir_y, span_half;
-    float f_gate;
-    Vec3 n_up = {0.0f, 0.0f, 1.0f};
-    int s_idx, k;
+    float dir_x;
+    float dir_y;
+    float span_half;
+    float f_line;
+    int side_index;
 
     if (pose == NULL) return;
     origin = pose->center;
-    g_rad = pose->radius;
     dir_x = pose->dir_x;
     dir_y = pose->dir_y;
-    span_half = pose->span_half;
-    f_gate = -g_rad * 0.72f;
+    span_half = clamp_f(
+        fmaxf(0.72f, pose->radius * 1.10f), 0.72f, 1.10f);
+    span_half = fminf(span_half, pose->span_half);
+    f_line = -fminf(0.28f, pose->radius * 0.28f);
 
     /*
-     * 1. Raised 3D Finish Line Threshold Strip across the Gate Entrance (f = f_gate)
-     *    Checkered center threshold bar (mat_id = 3.0) flanked by white-hot cyan & gold Tron light rails (mat_id = 4.0)
+     * The arcade finish is a low GOAL strip with two small flags. Keep the
+     * marker below four preview-marble diameters so it cannot hide the
+     * approach at arcade framing.
      */
-    mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                          f_gate - 0.34f, -span_half + 0.18f, f_gate + 0.34f, span_half - 0.18f, 0.004f,
-                          f_gate - 0.32f, -span_half + 0.18f, f_gate + 0.32f, span_half - 0.18f, 0.024f,
-                          0.0f, 0.0f, 1.0f, span_half * 2.0f,
-                          0.20f, 0.96f, 0.82f, 3.0f);
-    /* Front & rear glowing threshold neon rails */
-    mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                          f_gate - 0.42f, -span_half + 0.12f, f_gate - 0.34f, span_half - 0.12f, 0.005f,
-                          f_gate - 0.41f, -span_half + 0.12f, f_gate - 0.35f, span_half - 0.12f, 0.036f,
-                          0.0f, 0.0f, 1.0f, 1.0f,
-                          1.00f, 0.78f, 0.16f, 4.0f);
-    mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                          f_gate + 0.34f, -span_half + 0.12f, f_gate + 0.42f, span_half - 0.12f, 0.005f,
-                          f_gate + 0.35f, -span_half + 0.12f, f_gate + 0.41f, span_half - 0.12f, 0.036f,
-                          0.0f, 0.0f, 1.0f, 1.0f,
-                          0.16f, 0.98f, 0.86f, 4.0f);
+    mb_add_finish_frustum(
+        mb, origin, dir_x, dir_y,
+        f_line - 0.21f, -span_half, f_line + 0.21f, span_half, 0.003f,
+        f_line - 0.21f, -span_half, f_line + 0.21f, span_half, 0.024f,
+        0.0f, 0.0f, 4.0f, 1.0f,
+        0.96f, 0.70f, 0.08f, 3.0f);
+    mb_add_finish_frustum(
+        mb, origin, dir_x, dir_y,
+        f_line - 0.235f, -span_half, f_line - 0.205f, span_half, 0.004f,
+        f_line - 0.235f, -span_half, f_line - 0.205f, span_half, 0.030f,
+        0.0f, 0.0f, 1.0f, 1.0f,
+        0.98f, 0.84f, 0.22f, 4.0f);
+    mb_add_finish_frustum(
+        mb, origin, dir_x, dir_y,
+        f_line + 0.205f, -span_half, f_line + 0.235f, span_half, 0.004f,
+        f_line + 0.205f, -span_half, f_line + 0.235f, span_half, 0.030f,
+        0.0f, 0.0f, 1.0f, 1.0f,
+        0.98f, 0.84f, 0.22f, 4.0f);
+    mb_add_finish_goal_letters(mb, origin, dir_x, dir_y, f_line);
 
-    /*
-     * 2. Approach Funnel Neon Guide Rails & 3 WipEout Finish Chevrons leading into the Gate
-     */
-    for (s_idx = -1; s_idx <= 1; s_idx += 2) {
-        float side = (float)s_idx;
-        float r_in0  = side * (span_half * 1.04f - 0.04f);
-        float r_out0 = side * (span_half * 1.04f + 0.04f);
-        float r_in1  = side * (span_half - 0.04f);
-        float r_out1 = side * (span_half + 0.04f);
-        float rl0 = fminf(r_in0, r_out0), rr0 = fmaxf(r_in0, r_out0);
-        float rl1 = fminf(r_in1, r_out1), rr1 = fmaxf(r_in1, r_out1);
-        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                              f_gate - 2.35f, rl0, f_gate - 0.44f, rr1, 0.004f,
-                              f_gate - 2.35f, rl0, f_gate - 0.44f, rr1, 0.034f,
-                              0.0f, 0.0f, 1.0f, 1.0f,
-                              0.18f, 0.96f, 0.82f, 4.0f);
-        (void)rr0; (void)rl1;
-    }
+    for (side_index = -1; side_index <= 1; side_index += 2) {
+        float side = (float)side_index;
+        float pole_r = side * span_half;
+        float flag_inner_r = pole_r - side * 0.30f;
+        float r0 = fminf(pole_r, flag_inner_r);
+        float r1 = fmaxf(pole_r, flag_inner_r);
 
-    for (k = 0; k < 3; ++k) {
-        float fc = f_gate - 2.05f + (float)k * 0.62f;
-        float hw = fminf(span_half * 0.46f, 1.15f);
-        float sw = 0.42f;
-        float th = 0.18f;
-        float order = (float)k * 0.28f;
-        Vec3 p0 = finish_local_pt(origin, dir_x, dir_y, fc - sw,        -hw, 0.016f);
-        Vec3 p1 = finish_local_pt(origin, dir_x, dir_y, fc + sw * 0.5f, 0.0f, 0.016f);
-        Vec3 p2 = finish_local_pt(origin, dir_x, dir_y, fc - sw,         hw, 0.016f);
-        Vec3 p3 = finish_local_pt(origin, dir_x, dir_y, fc - (sw + th),  hw, 0.016f);
-        Vec3 p4 = finish_local_pt(origin, dir_x, dir_y, fc + sw * 0.5f - th, 0.0f, 0.016f);
-        Vec3 p5 = finish_local_pt(origin, dir_x, dir_y, fc - (sw + th), -hw, 0.016f);
-        mb_add_quad(mb, p0, p1, p4, p5, n_up, order, 0.0f, order, 1.0f, 1.0f, 0.42f, 0.05f, 8.0f);
-        mb_add_quad(mb, p1, p2, p3, p4, n_up, order, 0.0f, order, 1.0f, 1.0f, 0.42f, 0.05f, 8.0f);
-    }
-
-    /*
-     * 3. 3D Concentric Glowing Target Bullseye Rings around level->goal (f = 0, r = 0)
-     */
-    {
-        enum { RING_SEGS = 28 };
-        float r_outer_in  = g_rad - 0.048f;
-        float r_outer_out = g_rad + 0.048f;
-        float r_inner_in  = g_rad * 0.48f - 0.040f;
-        float r_inner_out = g_rad * 0.48f + 0.040f;
-        for (k = 0; k < RING_SEGS; ++k) {
-            float a0 = (float)k * TAU_F / (float)RING_SEGS;
-            float a1 = (float)(k + 1) * TAU_F / (float)RING_SEGS;
-            float c0 = cosf(a0), s0 = sinf(a0);
-            float c1 = cosf(a1), s1 = sinf(a1);
-
-            /* Outer Goal Trigger Ring (Cyan-Mint) */
-            Vec3 q00 = finish_local_pt(origin, dir_x, dir_y, c0 * r_outer_in,  s0 * r_outer_in,  0.018f);
-            Vec3 q10 = finish_local_pt(origin, dir_x, dir_y, c1 * r_outer_in,  s1 * r_outer_in,  0.018f);
-            Vec3 q11 = finish_local_pt(origin, dir_x, dir_y, c1 * r_outer_out, s1 * r_outer_out, 0.018f);
-            Vec3 q01 = finish_local_pt(origin, dir_x, dir_y, c0 * r_outer_out, s0 * r_outer_out, 0.018f);
-            mb_add_quad(mb, q00, q10, q11, q01, n_up, 0.0f, 0.0f, 1.0f, 1.0f,
-                        0.16f, 0.98f, 0.84f, 4.0f);
-
-            /* Inner Bullseye Ring (Arcade Gold) */
-            Vec3 i00 = finish_local_pt(origin, dir_x, dir_y, c0 * r_inner_in,  s0 * r_inner_in,  0.020f);
-            Vec3 i10 = finish_local_pt(origin, dir_x, dir_y, c1 * r_inner_in,  s1 * r_inner_in,  0.020f);
-            Vec3 i11 = finish_local_pt(origin, dir_x, dir_y, c1 * r_inner_out, s1 * r_inner_out, 0.020f);
-            Vec3 i01 = finish_local_pt(origin, dir_x, dir_y, c0 * r_inner_out, s0 * r_inner_out, 0.020f);
-            mb_add_quad(mb, i00, i10, i11, i01, n_up, 0.0f, 0.0f, 1.0f, 1.0f,
-                        1.00f, 0.78f, 0.16f, 4.0f);
-        }
-    }
-
-    /*
-     * 4. Twin Canted WipEout / Tron Gate Pylons (Left & Right at r = +/- span_half)
-     */
-    for (s_idx = -1; s_idx <= 1; s_idx += 2) {
-        float side = (float)s_idx;
-        float r_base = side * span_half;
-        float r_mid  = side * (span_half - 0.24f);
-        float r_top  = side * (span_half - 0.64f);
-        float r_fin  = side * (span_half - 0.50f);
-
-        float b_rl = fminf(r_base - 0.24f, r_base + 0.24f);
-        float b_rr = fmaxf(r_base - 0.24f, r_base + 0.24f);
-        float m_rl = fminf(r_mid  - 0.18f, r_mid  + 0.18f);
-        float m_rr = fmaxf(r_mid  - 0.18f, r_mid  + 0.18f);
-        float t_rl = fminf(r_top  - 0.16f, r_top  + 0.16f);
-        float t_rr = fmaxf(r_top  - 0.16f, r_top  + 0.16f);
-        float f_rl = fminf(r_fin  - 0.10f, r_fin  + 0.10f);
-        float f_rr = fmaxf(r_fin  - 0.10f, r_fin  + 0.10f);
-
-        /* 4A. Armored Dark-Metal Pylon Base Pedestal (h = 0.0 .. 0.34) */
-        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                              f_gate - 0.46f, b_rl - 0.06f, f_gate + 0.46f, b_rr + 0.06f, 0.0f,
-                              f_gate - 0.38f, b_rl,         f_gate + 0.38f, b_rr,         0.34f,
-                              0.0f, 0.4f, 1.0f, 1.6f,
-                              0.18f, 0.94f, 0.80f, 6.0f);
-        /* Base glowing neon collar bands (gold lower, cyan upper) */
-        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                              f_gate - 0.47f, b_rl - 0.07f, f_gate + 0.47f, b_rr + 0.07f, 0.06f,
-                              f_gate - 0.46f, b_rl - 0.06f, f_gate + 0.46f, b_rr + 0.06f, 0.12f,
-                              0.0f, 0.0f, 1.0f, 1.0f,
-                              4.80f, 3.60f, 0.70f, 9.0f);
-        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                              f_gate - 0.41f, b_rl - 0.02f, f_gate + 0.41f, b_rr + 0.02f, 0.25f,
-                              f_gate - 0.40f, b_rl - 0.01f, f_gate + 0.40f, b_rr + 0.01f, 0.31f,
-                              0.0f, 0.0f, 1.0f, 1.0f,
-                              0.65f, 4.80f, 4.10f, 9.0f);
-
-        /* 4B. Lower Canted Main Pylon Strut (h = 0.32 .. 1.54) */
-        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                              f_gate - 0.34f, b_rl, f_gate + 0.34f, b_rr, 0.32f,
-                              f_gate - 0.26f, m_rl, f_gate + 0.26f, m_rr, 1.54f,
-                              0.0f, 0.5f, 1.0f, 2.5f,
-                              0.18f, 0.94f, 0.80f, 6.0f);
-        /* Inner & Outer Vertical Neon Energy Spines on Lower Strut */
-        {
-            float r_in_b  = r_base - side * 0.25f;
-            float r_in_m  = r_mid  - side * 0.19f;
-            float r_out_b = r_base + side * 0.25f;
-            float r_out_m = r_mid  + side * 0.19f;
-            mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                                  f_gate - 0.10f, r_in_b - 0.025f, f_gate + 0.10f, r_in_b + 0.025f, 0.34f,
-                                  f_gate - 0.08f, r_in_m - 0.025f, f_gate + 0.08f, r_in_m + 0.025f, 1.54f,
-                                  0.0f, 0.0f, 1.0f, 1.0f,
-                                  0.20f, 1.00f, 0.88f, 4.0f);
-            mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                                  f_gate - 0.09f, r_out_b - 0.022f, f_gate + 0.09f, r_out_b + 0.022f, 0.34f,
-                                  f_gate - 0.07f, r_out_m - 0.022f, f_gate + 0.07f, r_out_m + 0.022f, 1.54f,
-                                  0.0f, 0.0f, 1.0f, 1.0f,
-                                  1.00f, 0.78f, 0.16f, 4.0f);
-            /* Front (-f) approach-facing neon spine */
-            mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                                  f_gate - 0.36f, r_base - 0.05f, f_gate - 0.31f, r_base + 0.05f, 0.34f,
-                                  f_gate - 0.28f, r_mid  - 0.04f, f_gate - 0.23f, r_mid  + 0.04f, 1.54f,
-                                  0.0f, 0.0f, 1.0f, 1.0f,
-                                  1.00f, 0.80f, 0.18f, 4.0f);
-        }
-
-        /* 4C. Upper Angled Pylon Knee & Arch Shoulder (h = 1.52 .. 2.34) */
-        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                              f_gate - 0.26f, m_rl, f_gate + 0.26f, m_rr, 1.52f,
-                              f_gate - 0.24f, t_rl, f_gate + 0.24f, t_rr, 2.34f,
-                              0.0f, 0.5f, 1.0f, 2.2f,
-                              0.18f, 0.94f, 0.80f, 6.0f);
-        {
-            float r_in_m = r_mid - side * 0.19f;
-            float r_in_t = r_top - side * 0.17f;
-            mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                                  f_gate - 0.08f, r_in_m - 0.025f, f_gate + 0.08f, r_in_m + 0.025f, 1.52f,
-                                  f_gate - 0.08f, r_in_t - 0.025f, f_gate + 0.08f, r_in_t + 0.025f, 2.34f,
-                                  0.0f, 0.0f, 1.0f, 1.0f,
-                                  0.20f, 1.00f, 0.88f, 4.0f);
-            mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                                  f_gate - 0.28f, r_mid - 0.04f, f_gate - 0.23f, r_mid + 0.04f, 1.52f,
-                                  f_gate - 0.26f, r_top - 0.04f, f_gate - 0.21f, r_top + 0.04f, 2.34f,
-                                  0.0f, 0.0f, 1.0f, 1.0f,
-                                  1.00f, 0.80f, 0.18f, 4.0f);
-        }
-
-        /* 4D. Dorsal WipEout Crown Fin & Skyward Beacon Tip (h = 2.32 .. 2.98) */
-        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                              f_gate - 0.22f, f_rl, f_gate + 0.22f, f_rr, 2.32f,
-                              f_gate - 0.12f, f_rl + 0.03f, f_gate + 0.16f, f_rr - 0.03f, 2.86f,
-                              0.0f, 0.5f, 1.0f, 1.5f,
-                              0.18f, 0.94f, 0.80f, 6.0f);
-        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                              f_gate - 0.13f, f_rl + 0.02f, f_gate + 0.17f, f_rr - 0.02f, 2.85f,
-                              f_gate - 0.09f, f_rl + 0.04f, f_gate + 0.13f, f_rr - 0.04f, 3.02f,
-                              0.0f, 0.0f, 1.0f, 1.0f,
-                              5.20f, 4.20f, 0.95f, 9.0f);
-    }
-
-    /*
-     * 5. Overhead 3D Checkered & Neon Finish Gantry Crossbar (h = 2.08 .. 2.54)
-     */
-    {
-        float cross_r = span_half - 0.48f;
-        /* Core dark-metallic WipEout gantry beam */
-        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                              f_gate - 0.26f, -cross_r, f_gate + 0.26f, cross_r, 2.08f,
-                              f_gate - 0.26f, -cross_r, f_gate + 0.26f, cross_r, 2.54f,
-                              0.0f, 0.6f, 1.0f, 1.8f,
-                              0.18f, 0.94f, 0.80f, 6.0f);
-
-        /* 3D Checkered Racing Banner Panels on Front (-f), Back (+f) & Top Roof (+h) of the Arch */
-        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                              f_gate - 0.285f, -cross_r + 0.10f, f_gate - 0.255f, cross_r - 0.10f, 2.13f,
-                              f_gate - 0.285f, -cross_r + 0.10f, f_gate - 0.255f, cross_r - 0.10f, 2.49f,
-                              0.0f, 0.0f, 1.0f, cross_r * 2.0f,
-                              0.20f, 0.96f, 0.82f, 3.0f);
-        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                              f_gate + 0.255f, -cross_r + 0.10f, f_gate + 0.285f, cross_r - 0.10f, 2.13f,
-                              f_gate + 0.255f, -cross_r + 0.10f, f_gate + 0.285f, cross_r - 0.10f, 2.49f,
-                              0.0f, 0.0f, 1.0f, cross_r * 2.0f,
-                              0.20f, 0.96f, 0.82f, 3.0f);
-        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                              f_gate - 0.22f, -cross_r + 0.08f, f_gate + 0.22f, cross_r - 0.08f, 2.535f,
-                              f_gate - 0.20f, -cross_r + 0.08f, f_gate + 0.20f, cross_r - 0.08f, 2.565f,
-                              0.0f, 0.0f, 1.0f, cross_r * 2.0f,
-                              0.20f, 0.96f, 0.82f, 3.0f);
-
-        /* Upper & Lower Full-Span Neon Framing Rails (Gold Top Crown + Cyan Portal Underside) */
-        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                              f_gate - 0.29f, -cross_r - 0.04f, f_gate + 0.29f, cross_r + 0.04f, 2.50f,
-                              f_gate - 0.27f, -cross_r - 0.04f, f_gate + 0.27f, cross_r + 0.04f, 2.56f,
-                              0.0f, 0.0f, 1.0f, 1.0f,
-                              1.00f, 0.80f, 0.18f, 4.0f);
-        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                              f_gate - 0.29f, -cross_r - 0.04f, f_gate + 0.29f, cross_r + 0.04f, 2.04f,
-                              f_gate - 0.27f, -cross_r - 0.04f, f_gate + 0.27f, cross_r + 0.04f, 2.11f,
-                              0.0f, 0.0f, 1.0f, 1.0f,
-                              0.18f, 0.98f, 0.88f, 4.0f);
-
-        /* Center Keystone Beacon Emblem on the Overhead Arch */
-        mb_add_finish_frustum(mb, origin, dir_x, dir_y,
-                              f_gate - 0.31f, -0.32f, f_gate + 0.31f, 0.32f, 2.02f,
-                              f_gate - 0.29f, -0.22f, f_gate + 0.29f, 0.22f, 2.66f,
-                              0.0f, 0.0f, 1.0f, 1.0f,
-                              5.00f, 4.00f, 0.90f, 9.0f);
+        mb_add_finish_frustum(
+            mb, origin, dir_x, dir_y,
+            f_line - 0.025f, pole_r - 0.025f,
+            f_line + 0.025f, pole_r + 0.025f, 0.010f,
+            f_line - 0.020f, pole_r - 0.020f,
+            f_line + 0.020f, pole_r + 0.020f, 0.620f,
+            0.0f, 0.0f, 1.0f, 1.0f,
+            0.30f, 0.34f, 0.38f, 6.0f);
+        mb_add_finish_frustum(
+            mb, origin, dir_x, dir_y,
+            f_line - 0.025f, r0, f_line + 0.025f, r1, 0.365f,
+            f_line - 0.022f, r0, f_line + 0.022f, r1, 0.590f,
+            0.0f, 0.0f, 2.0f, 2.0f,
+            0.96f, 0.70f, 0.08f, 3.0f);
+        mb_add_finish_frustum(
+            mb, origin, dir_x, dir_y,
+            f_line - 0.040f, pole_r - 0.040f,
+            f_line + 0.040f, pole_r + 0.040f, 0.590f,
+            f_line - 0.028f, pole_r - 0.028f,
+            f_line + 0.028f, pole_r + 0.028f, 0.650f,
+            0.0f, 0.0f, 1.0f, 1.0f,
+            0.98f, 0.84f, 0.22f, 4.0f);
     }
 }
 
@@ -2640,9 +2521,9 @@ static bool rebuild_course_mesh(HdGpuState *st, const RenderView *view)
         mb_add_tron_trail_ribbon(&mb, level);
     }
 
-    /* 3D WipEout / Tron Finish Gate Arch, Threshold Strip & Target Bullseye */
-    mb_add_finish_gate_arch(&mb,
-                            (level != NULL || course != NULL) ? &finish_pose : NULL);
+    /* Arcade-scale GOAL strip and flags. */
+    mb_add_finish_goal_marker(
+        &mb, (level != NULL || course != NULL) ? &finish_pose : NULL);
 
     /* Record shadow caster index count before appending the enclosing Space Skybox */
     new_shadow_index_count = mb.icount;

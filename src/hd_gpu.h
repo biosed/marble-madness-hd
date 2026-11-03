@@ -47,6 +47,9 @@ typedef struct HdGpuCourseMeshProbe {
     uint32_t index_count;
     uint32_t terrain_vertex_count;
     uint32_t terrain_index_count;
+    uint32_t finish_vertex_count;
+    uint32_t finish_index_count;
+    float finish_height;
     float first_terrain_triangle_z[3];
 } HdGpuCourseMeshProbe;
 

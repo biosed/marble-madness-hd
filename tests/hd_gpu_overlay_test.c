@@ -197,19 +197,26 @@ int main(void)
            current_probe.first_terrain_triangle_z[0],
            current_probe.first_terrain_triangle_z[1],
            current_probe.first_terrain_triangle_z[2]);
-    CHECK(immutable_probe.vertex_count == 1306 &&
-              immutable_probe.index_count == 1956 &&
-              current_probe.vertex_count == 1306 &&
-              current_probe.index_count == 1956 &&
+    CHECK(immutable_probe.vertex_count == 570 &&
+              immutable_probe.index_count == 852 &&
+              current_probe.vertex_count == 570 &&
+              current_probe.index_count == 852 &&
               immutable_probe.topology_hash ==
-                  UINT64_C(0x8a41e7d717615ff1) &&
+                  UINT64_C(0xb9c95d74d2fe400d) &&
               current_probe.topology_hash ==
-                  UINT64_C(0x8a41e7d717615ff1) &&
+                  UINT64_C(0xb9c95d74d2fe400d) &&
               immutable_probe.terrain_vertex_count == 194 &&
               immutable_probe.terrain_index_count == 288 &&
               current_probe.terrain_vertex_count == 194 &&
               current_probe.terrain_index_count == 288,
           "immutable and resolved-overlay CPU mesh counts are pinned");
+    CHECK(immutable_probe.finish_vertex_count == 376 &&
+              immutable_probe.finish_index_count == 564 &&
+              current_probe.finish_vertex_count == 376 &&
+              current_probe.finish_index_count == 564 &&
+              fabsf(immutable_probe.finish_height - 0.650f) < 0.000001f &&
+              fabsf(current_probe.finish_height - 0.650f) < 0.000001f,
+          "finish marker is pinned to a low strip and two small flags");
     CHECK(immutable_probe.first_terrain_triangle_z[0] == 0.0f &&
               immutable_probe.first_terrain_triangle_z[1] == 0.0f &&
               immutable_probe.first_terrain_triangle_z[2] == 0.0f &&
@@ -243,12 +250,15 @@ int main(void)
            (unsigned long long)unresolved_probe.content_hash,
            (unsigned long long)unresolved_probe.topology_hash,
            unresolved_probe.vertex_count, unresolved_probe.index_count);
-    CHECK(unresolved_probe.vertex_count == 1112 &&
-              unresolved_probe.index_count == 1668 &&
+    CHECK(unresolved_probe.vertex_count == 376 &&
+              unresolved_probe.index_count == 564 &&
               unresolved_probe.topology_hash ==
-                  UINT64_C(0x7256050ea1da84f3) &&
+                  UINT64_C(0xa48c97bfba2f6540) &&
               unresolved_probe.terrain_vertex_count == 0 &&
-              unresolved_probe.terrain_index_count == 0,
+              unresolved_probe.terrain_index_count == 0 &&
+              unresolved_probe.finish_vertex_count == 376 &&
+              unresolved_probe.finish_index_count == 564 &&
+              fabsf(unresolved_probe.finish_height - 0.650f) < 0.000001f,
           "unresolved-overlay suppression mesh counts are pinned");
     unresolved.course_overlay_previous.context = &unresolved;
     CHECK(hd_gpu_probe_course_mesh(&unresolved, &repeated_probe) &&
