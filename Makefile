@@ -73,6 +73,10 @@ NATIVE_ARCADE_EVENT_JOURNAL_TEST_OBJECTS := \
 NATIVE_ARCADE_DISPATCH_TEST_OBJECTS := $(BUILD)/native_arcade_dispatch_test.o \
 	$(BUILD)/native_arcade_dispatch.o $(BUILD)/native_arcade_actors.o \
 	$(BUILD)/arcade_physics.o
+NATIVE_ARCADE_PLAYER_LIFECYCLE_TEST_OBJECTS := \
+	$(BUILD)/native_arcade_player_lifecycle_test.o \
+	$(BUILD)/native_arcade_player_lifecycle.o \
+	$(BUILD)/arcade_physics.o
 NATIVE_ARCADE_DISPATCH_TABLES_TEST_OBJECTS := \
 	$(BUILD)/native_arcade_dispatch_tables_test.o \
 	$(BUILD)/native_arcade_dispatch_tables.o \
@@ -202,6 +206,12 @@ $(BUILD)/native_arcade_event_journal.o: \
 $(BUILD)/native_arcade_dispatch.o: src/native_arcade_dispatch.c \
 		src/native_arcade_dispatch.h src/native_arcade_actors.h \
 		src/arcade_physics.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/native_arcade_player_lifecycle.o: \
+		src/native_arcade_player_lifecycle.c \
+		src/native_arcade_player_lifecycle.h src/native_arcade_dispatch.h \
+		src/native_arcade_actors.h src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/native_arcade_dispatch_tables.o: \
@@ -373,6 +383,12 @@ $(BUILD)/native_arcade_dispatch_test.o: tests/native_arcade_dispatch_test.c \
 		src/arcade_physics.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/native_arcade_player_lifecycle_test.o: \
+		tests/native_arcade_player_lifecycle_test.c \
+		src/native_arcade_player_lifecycle.h src/native_arcade_dispatch.h \
+		src/native_arcade_actors.h src/arcade_physics.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/native_arcade_dispatch_tables_test.o: \
 		tests/native_arcade_dispatch_tables_test.c \
 		src/native_arcade_dispatch_tables.h src/native_arcade_dispatch.h \
@@ -476,6 +492,10 @@ $(BUILD)/native-arcade-event-journal-test: \
 $(BUILD)/native-arcade-dispatch-test: $(NATIVE_ARCADE_DISPATCH_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
+$(BUILD)/native-arcade-player-lifecycle-test: \
+		$(NATIVE_ARCADE_PLAYER_LIFECYCLE_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -o $@
+
 $(BUILD)/native-arcade-dispatch-tables-test: \
 		$(NATIVE_ARCADE_DISPATCH_TABLES_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -o $@
@@ -510,6 +530,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	$(BUILD)/native-arcade-presentation-test \
 	$(BUILD)/native-arcade-event-journal-test \
 	$(BUILD)/native-arcade-dispatch-test \
+	$(BUILD)/native-arcade-player-lifecycle-test \
 	$(BUILD)/native-arcade-dispatch-tables-test \
 	$(BUILD)/native-arcade-transaction-contract-test \
 	$(BUILD)/native-arcade-runtime-test \
@@ -554,6 +575,7 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/native-arcade-presentation-test
 	./$(BUILD)/native-arcade-event-journal-test
 	./$(BUILD)/native-arcade-dispatch-test
+	./$(BUILD)/native-arcade-player-lifecycle-test
 	./$(BUILD)/native-arcade-dispatch-tables-test
 	./$(BUILD)/native-arcade-transaction-contract-test
 	./$(BUILD)/native-arcade-runtime-test
@@ -566,9 +588,13 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 	./$(BUILD)/arcade-input-windup-test
 	./$(BUILD)/arcade-input-sdl-test
 
-.PHONY: native-arcade-event-journal-check
+.PHONY: native-arcade-event-journal-check native-arcade-player-lifecycle-check
 native-arcade-event-journal-check: $(BUILD)/native-arcade-event-journal-test
 	./$(BUILD)/native-arcade-event-journal-test
+
+native-arcade-player-lifecycle-check: \
+		$(BUILD)/native-arcade-player-lifecycle-test
+	./$(BUILD)/native-arcade-player-lifecycle-test
 
 dist: CFLAGS := $(filter-out -Werror,$(CFLAGS))
 dist: dist-core
