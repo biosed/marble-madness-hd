@@ -34,8 +34,7 @@ $(BUILD)/marble-hd: $(BUILD)/hd_gpu.o
 
 HD_GPU_OVERLAY_TEST_OBJECTS := $(BUILD)/hd_gpu_overlay_test.o \
 	$(BUILD)/hd_gpu.o $(BUILD)/native_game.o $(BUILD)/levels.o \
-	$(BUILD)/levels_beginner_intermediate.o $(BUILD)/levels_aerial_silly.o \
-	$(BUILD)/levels_ultimate.o $(BUILD)/levels_arcade_preview.o \
+	$(BUILD)/levels_arcade_preview.o \
 	$(BUILD)/native_course_arcade_preview_practice.o \
 	$(BUILD)/native_course_arcade_preview_beginner.o \
 	$(BUILD)/native_course.o \

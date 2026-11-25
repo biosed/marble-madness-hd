@@ -6,11 +6,18 @@
 #include <stdint.h>
 
 #include "arcade_physics.h"
+#include "native_arcade_actors.h"
+#include "native_arcade_dispatch.h"
+#include "native_arcade_dispatch_tables.h"
+#include "native_arcade_later_tables.h"
+#include "native_arcade_occupancy.h"
+#include "native_arcade_player_lifecycle.h"
+#include "native_arcade_progress.h"
+#include "native_arcade_respawn.h"
+#include "native_arcade_stream.h"
 #include "native_course.h"
 #include "native_course_dynamic.h"
 #include "screen_basis.h"
-
-typedef struct NativeArcadeRuntime NativeArcadeRuntime;
 
 typedef struct Vec3 {
     float x;
@@ -204,8 +211,12 @@ typedef struct NativeLevel {
     int32_t arcade_finish_velocity_x_q19;
     int32_t arcade_finish_velocity_y_q19;
     uint32_t arcade_finish_body_steps;
-    /* ROM-free evidence descriptor only; NULL keeps every production path dormant. */
-    const NativeArcadeRuntime *arcade_runtime;
+    const NativeCourseDynamicSidecar *dynamic_sidecar;
+    bool has_arcade_race;
+    uint8_t arcade_race;
+    const NativeArcadeRegionTable *arcade_region;
+    const NativeArcadeRespawnTable *arcade_respawn;
+    const NativeArcadeDispatcherTable *arcade_dispatcher;
 } NativeLevel;
 
 typedef enum GameMode {
@@ -366,6 +377,21 @@ typedef struct NativeGame {
     bool steelie_chasing;
     bool steelie_grounded;
     bool steelie_touching_player;
+    NativeArcadeProgress arcade_progress;
+    NativeArcadeStreamController arcade_stream;
+    uint32_t arcade_stream_frame_counter;
+    NativeArcadeActors arcade_actors;
+    NativeArcadeDispatchSlots arcade_dispatch_slots;
+    NativeArcadeDispatchTimers arcade_dispatch_timers;
+    NativeArcadePlayerLifecycle arcade_lifecycle;
+    uint8_t arcade_player_state;
+    uint8_t arcade_silly_catapult_cooldown;
+    bool arcade_region_finished;
+    bool marble_hidden;
+    bool steelie2_active;
+    Vec3 previous_steelie2_position;
+    Vec3 steelie2_position;
+    float steelie2_radius;
 } NativeGame;
 
 const NativeLevel *native_practice_level(void);
@@ -389,6 +415,9 @@ bool native_level_surface_sample(const NativeLevel *level,
                                  const NativeWaveRampState *wave_ramps,
                                  size_t wave_ramp_count, float x, float y,
                                  NativeSurfaceSample *sample);
+bool native_game_surface_sample_at(const NativeGame *game, bool previous_tick,
+                                   float x, float y,
+                                   NativeSurfaceSample *sample);
 uint64_t native_game_state_hash(const NativeGame *game);
 
 #endif

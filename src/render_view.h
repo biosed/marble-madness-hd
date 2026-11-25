@@ -83,6 +83,11 @@ typedef struct RenderView {
     Quaternion steelie_orientation;
     float steelie_radius;
     unsigned steelie_surface;
+    bool steelie2_active;
+    Vec3 previous_steelie2_position;
+    Vec3 steelie2_position;
+    float steelie2_radius;
+    bool marble_hidden;
 
     unsigned current_surface;
     unsigned falls;
@@ -178,6 +183,11 @@ static inline RenderView native_game_render_view(const NativeGame *game,
         .steelie_orientation = game->steelie_orientation,
         .steelie_radius = game->steelie_radius,
         .steelie_surface = game->steelie_surface,
+        .steelie2_active = game->steelie2_active,
+        .previous_steelie2_position = game->previous_steelie2_position,
+        .steelie2_position = game->steelie2_position,
+        .steelie2_radius = game->steelie2_radius,
+        .marble_hidden = game->marble_hidden,
         .current_surface = game->current_surface,
         .falls = game->falls,
         .grounded = game->grounded,

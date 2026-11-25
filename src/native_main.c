@@ -246,31 +246,61 @@ typedef struct AutoplayState {
     size_t course_route_index;
     unsigned observed_falls;
     bool initialized;
+    Vec3 last_position;
+    bool has_last_position;
 } AutoplayState;
 
 static bool autoplay_course_target(const NativeGame *game,
                                    AutoplayState *state,
                                    float *target_x,
-                                   float *target_y)
+                                   float *target_y,
+                                   float *target_z_out)
 {
     const NativeCourseAsset *course = game->level->course;
     size_t index;
     float radius;
+    float jump_dist = state->has_last_position
+        ? hypotf(game->marble_position.x - state->last_position.x,
+                 game->marble_position.y - state->last_position.y)
+        : 0.0f;
+    bool full_arcade =
+        game->level->has_arcade_race && game->level->arcade_race >= 1;
+    bool fallen = state->observed_falls != game->falls;
+    bool jumped = full_arcade && state->has_last_position && jump_dist > 0.85f;
+    bool height_shifted = false;
 
     if (course == NULL || course->route == NULL || course->route_count < 2) {
         return false;
     }
-    /* Re-acquire the closest route node after a checkpoint respawn. */
-    if (!state->initialized || state->observed_falls != game->falls) {
+    if (full_arcade && state->initialized && game->grounded &&
+        state->course_route_index < course->route_count) {
+        float cur_target_z = native_course_q_to_float(
+            course->route[state->course_route_index].z_q);
+        float marble_contact_z = game->marble_position.z - game->marble_radius;
+        if (fabsf(cur_target_z - marble_contact_z) > 1.30f) {
+            height_shifted = true;
+        }
+    }
+    /* Re-acquire the closest route node after a fall respawn or teleport/catapult. */
+    if (!state->initialized || fallen || jumped || height_shifted) {
         float nearest_distance_squared = INFINITY;
         size_t nearest = 0;
+        float marble_contact_z = game->marble_position.z - game->marble_radius;
         for (size_t i = 0; i < course->route_count; ++i) {
             float node_x = native_course_q_to_float(course->route[i].x_q);
             float node_y = native_course_q_to_float(course->route[i].y_q);
+            float node_z = native_course_q_to_float(course->route[i].z_q);
             float node_dx = node_x - game->marble_position.x;
             float node_dy = node_y - game->marble_position.y;
             float node_distance_squared =
                 node_dx * node_dx + node_dy * node_dy;
+            if (fabsf(node_z - marble_contact_z) > 1.2f) {
+                node_distance_squared += 1000.0f;
+            }
+            if ((jumped || height_shifted) && !fallen && state->initialized &&
+                i < state->course_route_index) {
+                node_distance_squared += 500.0f;
+            }
             if (node_distance_squared < nearest_distance_squared) {
                 nearest_distance_squared = node_distance_squared;
                 nearest = i;
@@ -286,17 +316,51 @@ static bool autoplay_course_target(const NativeGame *game,
 
     while (index + 1 < course->route_count) {
         const NativeCourseRouteNode *node = &course->route[index];
+        const NativeCourseRouteNode *next = &course->route[index + 1];
         float node_x = native_course_q_to_float(node->x_q);
         float node_y = native_course_q_to_float(node->y_q);
+        float node_z = native_course_q_to_float(node->z_q);
+        float next_x = native_course_q_to_float(next->x_q);
+        float next_y = native_course_q_to_float(next->y_q);
+        float next_z = native_course_q_to_float(next->z_q);
         float dx = node_x - game->marble_position.x;
         float dy = node_y - game->marble_position.y;
+        float seg_x = next_x - node_x;
+        float seg_y = next_y - node_y;
+        float seg_len = hypotf(seg_x, seg_y);
+        bool passed = false;
         radius = native_course_q_to_float(node->radius_q);
-        if (dx * dx + dy * dy > radius * radius) break;
+        if (dx * dx + dy * dy <= radius * radius) {
+            passed = true;
+        } else if (game->level->has_arcade_race &&
+                   game->level->arcade_race >= 1 &&
+                   seg_len > 0.01f && seg_len < 3.5f &&
+                   fabsf(next_z - node_z) < 0.75f &&
+                   fabsf((game->marble_position.z - game->marble_radius) -
+                         node_z) < 0.65f) {
+            float tx = seg_x / seg_len;
+            float ty = seg_y / seg_len;
+            float px = game->marble_position.x - node_x;
+            float py = game->marble_position.y - node_y;
+            float along = px * tx + py * ty;
+            float perp = fabsf(px * -ty + py * tx);
+            if (along >= 0.0f && along <= seg_len + 0.20f && perp <= 0.22f) {
+                passed = true;
+            }
+        }
+        if (!passed) break;
         ++index;
     }
     state->course_route_index = index;
     *target_x = native_course_q_to_float(course->route[index].x_q);
     *target_y = native_course_q_to_float(course->route[index].y_q);
+    if (target_z_out != NULL) {
+        *target_z_out = native_course_q_to_float(course->route[index].z_q);
+    }
+    if (!game->marble_hidden) {
+        state->last_position = game->marble_position;
+        state->has_last_position = true;
+    }
     return true;
 }
 
@@ -315,7 +379,7 @@ static uint32_t autoplay_input(const NativeGame *game, AutoplayState *state)
     float horizontal;
     float vertical;
     uint32_t input = 0;
-    if (!autoplay_course_target(game, state, &target_x, &target_y)) {
+    if (!autoplay_course_target(game, state, &target_x, &target_y, NULL)) {
         if (surface + 1 < game->level->surface_count) {
             const CourseSurface *current = &game->level->surfaces[surface];
             const CourseSurface *next = &game->level->surfaces[surface + 1];
@@ -349,10 +413,27 @@ static uint32_t autoplay_input(const NativeGame *game, AutoplayState *state)
     dy = target_y - game->marble_position.y;
     distance = sqrtf(dx * dx + dy * dy);
     if (distance < 0.001f) distance = 0.001f;
-    desired_x = dx / distance * fminf(7.0f, 2.5f + distance * 1.2f);
-    desired_y = dy / distance * fminf(7.0f, 2.5f + distance * 1.2f);
-    control_x = desired_x - game->marble_velocity.x * 0.95f;
-    control_y = desired_y - game->marble_velocity.y * 0.95f;
+    {
+        float speed_cap =
+            (game->level->course != NULL &&
+             game->level->arcade_physics_enabled &&
+             game->level->has_arcade_race &&
+             game->level->arcade_race >= 1)
+                ? 4.2f
+                : 7.0f;
+        float speed_damp =
+            (game->level->course != NULL &&
+             game->level->arcade_physics_enabled &&
+             game->level->has_arcade_race &&
+             game->level->arcade_race >= 1)
+                ? 1.15f
+                : 0.95f;
+        float desired_mag = fminf(speed_cap, 2.5f + distance * 1.2f);
+        desired_x = dx / distance * desired_mag;
+        desired_y = dy / distance * desired_mag;
+        control_x = desired_x - game->marble_velocity.x * speed_damp;
+        control_y = desired_y - game->marble_velocity.y * speed_damp;
+    }
     for (size_t i = 0; i < game->level->bumper_count; ++i) {
         const Bumper *bumper = &game->level->bumpers[i];
         float away_x = game->marble_position.x - bumper->x;
@@ -367,15 +448,28 @@ static uint32_t autoplay_input(const NativeGame *game, AutoplayState *state)
     }
     for (size_t i = 0; i < game->hazard_count; ++i) {
         const NativeHazardState *hazard = &game->hazards[i];
-        const NativeHazardSpec *spec = &game->level->hazards[i];
+        float hazard_radius =
+            (game->level->hazards != NULL && i < game->level->hazard_count)
+                ? game->level->hazards[i].radius
+                : (hazard->effective_radius > 0.01f
+                       ? hazard->effective_radius
+                       : 0.22f);
         bool popup_bumper = hazard->type == HAZARD_POPUP_BUMPER;
+        float scale = fmaxf(0.20f, game->marble_radius / 0.72f);
         int point_count = !popup_bumper &&
                                   (hazard->phase == HAZARD_WINDUP ||
                                    hazard->phase == HAZARD_AIRBORNE ||
                                    hazard->phase == HAZARD_DISSOLVE ||
                                    hazard->phase == HAZARD_MOVING)
                               ? 2 : 1;
-        if (!hazard->active || hazard->surface_index != surface) continue;
+        if (!hazard->active) continue;
+        if (game->level->course != NULL) {
+            if (fabsf(game->marble_position.z - hazard->position.z) > 0.85f) {
+                continue;
+            }
+        } else if (hazard->surface_index != surface) {
+            continue;
+        }
         for (int point = 0; point < point_count; ++point) {
             Vec3 avoid = hazard->position;
             if (point != 0) {
@@ -397,8 +491,8 @@ static uint32_t autoplay_input(const NativeGame *game, AutoplayState *state)
             float away_x = game->marble_position.x - avoid.x;
             float away_y = game->marble_position.y - avoid.y;
             float away_distance = hypotf(away_x, away_y);
-            float influence = spec->radius + game->marble_radius +
-                              (popup_bumper ? 1.3f : 2.4f);
+            float influence = hazard_radius + game->marble_radius +
+                              (popup_bumper ? 1.3f : 2.4f) * scale;
             if (away_distance < influence) {
                 float normal_x = 1.0f;
                 float normal_y = 0;
@@ -413,6 +507,23 @@ static uint32_t autoplay_input(const NativeGame *game, AutoplayState *state)
             }
         }
     }
+    for (int s = 0; s < 2; ++s) {
+        bool active = s == 0 ? game->steelie_active : game->steelie2_active;
+        Vec3 sp = s == 0 ? game->steelie_position : game->steelie2_position;
+        float sr = s == 0 ? game->steelie_radius : game->steelie2_radius;
+        if (!active || fabsf(game->marble_position.z - sp.z) > 0.85f) continue;
+        float away_x = game->marble_position.x - sp.x;
+        float away_y = game->marble_position.y - sp.y;
+        float away_distance = hypotf(away_x, away_y);
+        float influence = sr + game->marble_radius + 0.65f;
+        if (away_distance < influence) {
+            float nx = away_distance > 0.001f ? away_x / away_distance : 1.0f;
+            float ny = away_distance > 0.001f ? away_y / away_distance : 0.0f;
+            float avoidance = (influence - away_distance) * 8.0f;
+            control_x += nx * avoidance;
+            control_y += ny * avoidance;
+        }
+    }
     horizontal = marble_screen_right(control_x, control_y) /
                  MARBLE_SCREEN_AXIS;
     vertical = marble_screen_down(control_x, control_y) /
@@ -424,6 +535,257 @@ static uint32_t autoplay_input(const NativeGame *game, AutoplayState *state)
     return input;
 }
 
+static bool use_proportional_arcade_autoplay(const Options *options,
+                                             const NativeGame *game)
+{
+    return !arcade_preview_selected(options) && options->autoplay &&
+           game->level != NULL && game->level->has_arcade_race &&
+           game->level->arcade_race >= 1;
+}
+
+static NativeControls autoplay_arcade_controls(const NativeGame *game,
+                                               AutoplayState *state)
+{
+    const NativeCourseAsset *course = game->level->course;
+    float target_x = game->level->goal.x;
+    float target_y = game->level->goal.y;
+    float target_z = game->level->goal.z;
+    float dx;
+    float dy;
+    float distance;
+    float speed_cap = 6.2f;
+    float desired_mag;
+    float control_x;
+    float control_y;
+    NativeSurfaceSample cur_sample;
+    bool have_cur_sample;
+
+    if (game->marble_hidden || game->countdown_time > 0.0f ||
+        game->respawn_cue_time > 0.0f) {
+        return (NativeControls){0, 0, 0};
+    }
+
+    autoplay_course_target(game, state, &target_x, &target_y, &target_z);
+    have_cur_sample = native_game_surface_sample_at(
+        game, false, game->marble_position.x, game->marble_position.y,
+        &cur_sample);
+
+    dx = target_x - game->marble_position.x;
+    dy = target_y - game->marble_position.y;
+    distance = hypotf(dx, dy);
+    if (distance < 0.001f) distance = 0.001f;
+
+    if (game->level->arcade_race == 5 && have_cur_sample) {
+        if (cur_sample.dynamic && cur_sample.height < -1.50f) {
+            float cell_cx =
+                (floorf(game->marble_position.x * 4.0f) + 0.5f) * 0.25f;
+            float cell_cy =
+                (floorf(game->marble_position.y * 4.0f) + 0.5f) * 0.25f;
+            float hold_x = (cell_cx - game->marble_position.x) * 4.0f -
+                           game->marble_velocity.x * 2.0f;
+            float hold_y = (cell_cy - game->marble_position.y) * 4.0f -
+                           game->marble_velocity.y * 2.0f;
+            float mag = hypotf(hold_x, hold_y);
+            if (mag > 1.0f) {
+                hold_x /= mag;
+                hold_y /= mag;
+            }
+            return (NativeControls){hold_x, hold_y, 0};
+        } else {
+            float look_d = fminf(distance, 0.38f);
+            float look_x = game->marble_position.x + (dx / distance) * look_d;
+            float look_y = game->marble_position.y + (dy / distance) * look_d;
+            NativeSurfaceSample look_sample;
+            if (native_game_surface_sample_at(game, false, look_x, look_y,
+                                              &look_sample) &&
+                look_sample.dynamic &&
+                cur_sample.height - look_sample.height > 0.30f) {
+                float hold_x = -game->marble_velocity.x * 2.5f;
+                float hold_y = -game->marble_velocity.y * 2.5f;
+                float mag = hypotf(hold_x, hold_y);
+                if (mag > 1.0f) {
+                    hold_x /= mag;
+                    hold_y /= mag;
+                }
+                return (NativeControls){hold_x, hold_y, 0};
+            }
+        }
+    } else if (game->level->dynamic_sidecar != NULL && have_cur_sample &&
+               !cur_sample.dynamic) {
+        float look_d = fminf(distance, 0.50f);
+        float look_x = game->marble_position.x + (dx / distance) * look_d;
+        float look_y = game->marble_position.y + (dy / distance) * look_d;
+        NativeSurfaceSample look_sample;
+        NativeSurfaceSample node_sample;
+        bool have_look = native_game_surface_sample_at(
+            game, false, look_x, look_y, &look_sample);
+        bool have_node = native_game_surface_sample_at(
+            game, false, target_x, target_y, &node_sample);
+        bool blocked =
+            (have_look && look_sample.dynamic &&
+             (look_sample.height - cur_sample.height > 0.16f ||
+              (fabsf(target_z - cur_sample.height) < 0.35f &&
+               cur_sample.height - look_sample.height > 0.30f))) ||
+            (have_node && distance < 1.15f && node_sample.dynamic &&
+             (node_sample.height - cur_sample.height > 0.16f ||
+              (fabsf(target_z - cur_sample.height) < 0.35f &&
+               cur_sample.height - node_sample.height > 0.30f)));
+        if (blocked) {
+            float hold_x = -game->marble_velocity.x * 2.2f;
+            float hold_y = -game->marble_velocity.y * 2.2f;
+            float mag = hypotf(hold_x, hold_y);
+            if (mag > 1.0f) {
+                hold_x /= mag;
+                hold_y /= mag;
+            }
+            return (NativeControls){hold_x, hold_y, 0};
+        }
+    }
+
+    /* Slow smoothly before upcoming corners, cliff drops, and Silly catapult pit. */
+    if (course != NULL && state->course_route_index + 1 < course->route_count) {
+        float path_d = distance;
+        float prev_vx = dx / distance;
+        float prev_vy = dy / distance;
+        float prev_x = target_x;
+        float prev_y = target_y;
+        float prev_z = target_z;
+        if (game->level->arcade_race == 1 &&
+            (target_z - (game->marble_position.z - game->marble_radius) <
+             -0.55f)) {
+            speed_cap = fminf(speed_cap, 2.2f);
+        }
+        for (size_t k = state->course_route_index + 1;
+             k < course->route_count && path_d < 1.85f; ++k) {
+            const NativeCourseRouteNode *nxt = &course->route[k];
+            float nx = native_course_q_to_float(nxt->x_q);
+            float ny = native_course_q_to_float(nxt->y_q);
+            float nz = native_course_q_to_float(nxt->z_q);
+            float sx = nx - prev_x;
+            float sy = ny - prev_y;
+            float slen = hypotf(sx, sy);
+            if (slen > 0.01f) {
+                float ux = sx / slen;
+                float uy = sy / slen;
+                float dot = prev_vx * ux + prev_vy * uy;
+                if (dot < 0.80f) {
+                    float base = dot < 0.35f ? 0.90f : 1.35f;
+                    float corner_cap =
+                        base + 0.75f * fmaxf(0.0f, dot) + 0.80f * path_d;
+                    speed_cap = fminf(speed_cap, corner_cap);
+                }
+                bool ultimate_piston =
+                    game->level->arcade_race == 5 &&
+                    (fabsf(nz - (-2.125f)) < 0.15f ||
+                     fabsf(prev_z - (-2.125f)) < 0.15f);
+                if (!ultimate_piston && nz - prev_z < -1.50f) {
+                    float cur_speed = hypotf(game->marble_velocity.x,
+                                             game->marble_velocity.y);
+                    if (path_d < 0.65f && cur_speed > 0.70f) {
+                        return (NativeControls){
+                            fmaxf(-1.0f, fminf(1.0f, -game->marble_velocity.x * 3.0f)),
+                            fmaxf(-1.0f, fminf(1.0f, -game->marble_velocity.y * 3.0f)),
+                            0};
+                    }
+                    float cliff_cap = 0.45f + 0.50f * path_d;
+                    speed_cap = fminf(speed_cap, cliff_cap);
+                } else if (!ultimate_piston && nz - prev_z < -0.45f) {
+                    float drop_cap = 1.15f + 0.70f * path_d;
+                    speed_cap = fminf(speed_cap, drop_cap);
+                }
+                prev_vx = ux;
+                prev_vy = uy;
+            }
+            path_d += slen;
+            prev_x = nx;
+            prev_y = ny;
+            prev_z = nz;
+        }
+    }
+    if (game->level->arcade_race == 4 &&
+        fabsf(target_x - 22.125f) < 0.75f &&
+        fabsf(target_y - 22.375f) < 0.75f &&
+        distance < 1.50f) {
+        speed_cap = fminf(speed_cap, 2.0f);
+    }
+
+    if (game->level->arcade_race == 5 && have_cur_sample && cur_sample.dynamic) {
+        speed_cap = fmaxf(speed_cap, 4.5f);
+    }
+
+    desired_mag = fminf(speed_cap, 2.5f + distance * 2.2f);
+    control_x = (dx / distance) * desired_mag - game->marble_velocity.x * 1.15f;
+    control_y = (dy / distance) * desired_mag - game->marble_velocity.y * 1.15f;
+
+    /* Counteract steep slopes so uphill climbs hold traction and descents brake. */
+    if (game->grounded && have_cur_sample && cur_sample.normal.z > 0.25f) {
+        control_x += (-cur_sample.normal.x / cur_sample.normal.z) * 1.5f;
+        control_y += (-cur_sample.normal.y / cur_sample.normal.z) * 1.5f;
+    }
+
+    for (size_t i = 0; i < game->hazard_count; ++i) {
+        const NativeHazardState *hazard = &game->hazards[i];
+        float hazard_radius =
+            (game->level->hazards != NULL && i < game->level->hazard_count)
+                ? game->level->hazards[i].radius
+                : (hazard->effective_radius > 0.01f
+                       ? hazard->effective_radius
+                       : 0.22f);
+        float away_x;
+        float away_y;
+        float away_distance;
+        float influence;
+        if (!hazard->active ||
+            fabsf(game->marble_position.z - hazard->position.z) > 0.85f) {
+            continue;
+        }
+        away_x = game->marble_position.x - hazard->position.x;
+        away_y = game->marble_position.y - hazard->position.y;
+        away_distance = hypotf(away_x, away_y);
+        influence = hazard_radius + game->marble_radius + 0.55f;
+        if (away_distance < influence) {
+            float nx = away_distance > 0.001f ? away_x / away_distance : 1.0f;
+            float ny = away_distance > 0.001f ? away_y / away_distance : 0.0f;
+            float avoidance = (influence - away_distance) * 5.5f;
+            control_x += nx * avoidance;
+            control_y += ny * avoidance;
+        }
+    }
+    for (int s = 0; s < 2; ++s) {
+        bool active = s == 0 ? game->steelie_active : game->steelie2_active;
+        Vec3 sp = s == 0 ? game->steelie_position : game->steelie2_position;
+        float sr = s == 0 ? game->steelie_radius : game->steelie2_radius;
+        float away_x;
+        float away_y;
+        float away_distance;
+        float influence;
+        if (!active || fabsf(game->marble_position.z - sp.z) > 0.85f) continue;
+        away_x = game->marble_position.x - sp.x;
+        away_y = game->marble_position.y - sp.y;
+        away_distance = hypotf(away_x, away_y);
+        influence = sr + game->marble_radius + 0.45f;
+        if (away_distance < influence) {
+            float nx = away_distance > 0.001f ? away_x / away_distance : 1.0f;
+            float ny = away_distance > 0.001f ? away_y / away_distance : 0.0f;
+            float avoidance = (influence - away_distance) * 6.0f;
+            control_x += nx * avoidance;
+            control_y += ny * avoidance;
+        }
+    }
+
+    {
+        float gain = 0.42f;
+        float mx = control_x * gain;
+        float my = control_y * gain;
+        float mag = hypotf(mx, my);
+        if (mag > 1.0f) {
+            mx /= mag;
+            my /= mag;
+        }
+        return (NativeControls){mx, my, 0};
+    }
+}
+
 static int run_headless(const Options *options)
 {
     NativeGame game;
@@ -433,9 +795,35 @@ static int run_headless(const Options *options)
     native_game_init(&game, level);
     native_game_start(&game);
     for (step = 0; step < options->steps; ++step) {
-        uint32_t input = options->autoplay ? autoplay_input(&game, &autoplay)
-                                           : headless_demo_input(step);
-        native_game_update(&game, 1.0f / 120.0f, input);
+        if (use_proportional_arcade_autoplay(options, &game)) {
+            NativeControls controls =
+                autoplay_arcade_controls(&game, &autoplay);
+            NativeSurfaceSample cur_sample;
+            if (game.grounded && !game.marble_hidden &&
+                game.countdown_time <= 0.0f && game.respawn_cue_time <= 0.0f &&
+                native_game_surface_sample_at(
+                    &game, false, game.marble_position.x,
+                    game.marble_position.y, &cur_sample) &&
+                cur_sample.normal.z > 0.25f) {
+                float sx = -cur_sample.normal.x / cur_sample.normal.z;
+                float sy = -cur_sample.normal.y / cur_sample.normal.z;
+                float up_dot = sx * controls.move_x + sy * controls.move_y;
+                if (up_dot > 0.35f && game.arcade_body_time <= 0.000001f) {
+                    int16_t extra_tx =
+                        (int16_t)lroundf(controls.move_x * 40.0f);
+                    int16_t extra_ty =
+                        (int16_t)lroundf(-controls.move_y * 40.0f);
+                    native_game_add_trackball_counts(
+                        &game, extra_tx, extra_ty);
+                }
+            }
+            native_game_update_controls(&game, 1.0f / 120.0f, controls);
+        } else {
+            uint32_t input = options->autoplay
+                                 ? autoplay_input(&game, &autoplay)
+                                 : headless_demo_input(step);
+            native_game_update(&game, 1.0f / 120.0f, input);
+        }
         if (options->autoplay && game.mode != GAME_PLAYING) {
             ++step;
             break;
@@ -482,9 +870,34 @@ static int run_preview(const Options *options)
     native_game_init(&game, selected_level(options));
     native_game_start(&game);
     for (step = 0; step < options->steps; ++step) {
-        native_game_update(&game, 1.0f / 120.0f,
-                           options->autoplay ? autoplay_input(&game, &autoplay)
-                                             : headless_demo_input(step));
+        if (use_proportional_arcade_autoplay(options, &game)) {
+            NativeControls controls =
+                autoplay_arcade_controls(&game, &autoplay);
+            NativeSurfaceSample cur_sample;
+            if (game.grounded && !game.marble_hidden &&
+                game.countdown_time <= 0.0f && game.respawn_cue_time <= 0.0f &&
+                native_game_surface_sample_at(
+                    &game, false, game.marble_position.x,
+                    game.marble_position.y, &cur_sample) &&
+                cur_sample.normal.z > 0.25f) {
+                float sx = -cur_sample.normal.x / cur_sample.normal.z;
+                float sy = -cur_sample.normal.y / cur_sample.normal.z;
+                float up_dot = sx * controls.move_x + sy * controls.move_y;
+                if (up_dot > 0.35f && game.arcade_body_time <= 0.000001f) {
+                    int16_t extra_tx =
+                        (int16_t)lroundf(controls.move_x * 40.0f);
+                    int16_t extra_ty =
+                        (int16_t)lroundf(-controls.move_y * 40.0f);
+                    native_game_add_trackball_counts(
+                        &game, extra_tx, extra_ty);
+                }
+            }
+            native_game_update_controls(&game, 1.0f / 120.0f, controls);
+        } else {
+            native_game_update(&game, 1.0f / 120.0f,
+                               options->autoplay ? autoplay_input(&game, &autoplay)
+                                                 : headless_demo_input(step));
+        }
     }
     view = native_game_render_view(&game, 1.0f);
     if (!hd_gpu_save_preview_bmp(&view, options->width, options->height,

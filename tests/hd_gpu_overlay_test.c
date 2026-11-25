@@ -1,6 +1,5 @@
 #include "hd_gpu.h"
 #include "levels_arcade_preview.h"
-#include "native_arcade_runtime.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -186,7 +185,7 @@ static void verify_camera_dynamic_states(void)
         const NativeLevel *race_level = native_arcade_preview_level(race);
         const NativeCourseAsset *course = race_level->course;
         const NativeCourseDynamicSidecar *sidecar =
-            race_level->arcade_runtime->dynamic;
+            race_level->dynamic_sidecar;
         const NativeCourseDynamicProgram *program = &sidecar->programs[0];
         size_t state_index;
 

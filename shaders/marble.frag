@@ -92,7 +92,8 @@ void main() {
     vec3 center = u_marble_pos_radius.xyz;
     float raw_w = u_marble_pos_radius.w;
     bool is_dizzy_sprite = (raw_w < 0.0 && raw_w >= -0.45);
-    bool is_steelie      = (raw_w < -0.45 && raw_w > -1.5);
+    bool is_steelie      = (raw_w < -0.45 && raw_w > -1.5) ||
+                           (raw_w <= -10.0 && raw_w > -12.0);
     bool is_finish_star  = (raw_w <= -1.5 && raw_w > -2.0);
     bool is_shard      = (raw_w <= -2.0 && raw_w > -4.0);
     bool is_muncher    = (raw_w <= -4.0 && raw_w > -6.0);
@@ -104,6 +105,7 @@ void main() {
     if (is_muncher) radius -= 4.0;
     if (is_acid) radius -= 6.0;
     if (is_popup) radius -= 8.0;
+    if (raw_w <= -10.0 && raw_w > -12.0) radius -= 10.0;
 
     if (is_dizzy_sprite || is_finish_star) {
         /*

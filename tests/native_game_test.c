@@ -24,16 +24,6 @@ static int failures;
         putchar('\n');                                                       \
     } while (0)
 
-static void test_legacy_levels_have_no_arcade_runtime(void)
-{
-    size_t index;
-    puts("legacy arcade runtime descriptor");
-    for (index = 0; index < native_level_count(); ++index) {
-        CHECK(native_level_by_index(index)->arcade_runtime == NULL,
-              "legacy level %zu keeps a NULL arcade runtime", index);
-    }
-}
-
 static void test_arcade_screen_controls(void)
 {
     NativeControls right = native_controls_from_screen(1.0f, 0.0f, 0);
@@ -81,6 +71,11 @@ static const NativeLevel test_level = {
     0,
     0,
     0,
+    NULL,
+    false,
+    0,
+    NULL,
+    NULL,
     NULL,
 };
 
@@ -609,6 +604,11 @@ static const NativeLevel next_test_level = {
     0,
     0,
     NULL,
+    false,
+    0,
+    NULL,
+    NULL,
+    NULL,
 };
 
 static const NativeHazardSpec test_muncher = {
@@ -655,6 +655,11 @@ static const NativeLevel muncher_test_level = {
     0,
     0,
     NULL,
+    false,
+    0,
+    NULL,
+    NULL,
+    NULL,
 };
 
 static const NativeHazardSpec acid_test_spec = {
@@ -700,6 +705,11 @@ static const NativeLevel acid_test_level = {
     0,
     0,
     0,
+    NULL,
+    false,
+    0,
+    NULL,
+    NULL,
     NULL,
 };
 
@@ -751,6 +761,11 @@ static const NativeLevel popup_test_level = {
     0,
     0,
     NULL,
+    false,
+    0,
+    NULL,
+    NULL,
+    NULL,
 };
 
 static const CourseSurface wave_test_surface = {
@@ -796,6 +811,11 @@ static const NativeLevel wave_test_level = {
     0,
     0,
     0,
+    NULL,
+    false,
+    0,
+    NULL,
+    NULL,
     NULL,
 };
 
@@ -1517,7 +1537,7 @@ static bool rolled_route_stuns(const NativeLevel *level, size_t surface_index,
 /* Rolling off a ramp's side, the marble tips over the edge instead of sinking through it. */
 static void test_marble_rolls_off_edges(void)
 {
-    const NativeLevel *level = native_level_by_index(0);
+    const NativeLevel *level = native_practice_level();
     const CourseSurface *ramp = &level->surfaces[3];
     NativeGame game;
     float height = 0;
@@ -1557,25 +1577,35 @@ static void test_marble_rolls_off_edges(void)
 
 static void test_ramp_flight_is_not_a_fall(void)
 {
-    const NativeLevel *intermediate = native_level_by_index(2);
+    static const CourseSurface steep_ramp_surfaces[] = {
+        {0.0f, 0.0f, 5.0f, 8.0f, 6.0f, 0.0f, -0.75f, SURFACE_RUBBER, {235, 211, 86}},
+        {-3.0f, 8.0f, 11.0f, 15.0f, 0.0f, 0.0f, 0.0f, SURFACE_STONE, {91, 216, 180}},
+    };
+    static const NativeLevel steep_ramp_level = {
+        .name = "STEEP RAMP FIXTURE",
+        .surfaces = steep_ramp_surfaces,
+        .surface_count = sizeof(steep_ramp_surfaces) /
+                         sizeof(steep_ramp_surfaces[0]),
+        .spawn = {2.5f, 2.0f, 5.2f},
+        .goal = {4.0f, 11.5f, 0.72f},
+        .goal_radius = 1.0f,
+        .time_limit = 60.0f,
+    };
+    const NativeLevel *practice = native_practice_level();
     unsigned stunned = 0;
-    size_t index;
+    size_t i;
 
     puts("ramp flight is not a fall");
-    for (index = 0; index < native_level_count(); ++index) {
-        const NativeLevel *level = native_level_by_index(index);
-        size_t i;
-        for (i = 0; i + 1 < level->surface_count; ++i) {
-            float speed;
-            for (speed = 2.0f; speed <= 10.0f; speed += 2.0f) {
-                if (rolled_route_stuns(level, i, speed, 0)) ++stunned;
-            }
+    for (i = 0; i + 1 < practice->surface_count; ++i) {
+        float speed;
+        for (speed = 2.0f; speed <= 10.0f; speed += 2.0f) {
+            if (rolled_route_stuns(practice, i, speed, 0)) ++stunned;
         }
     }
     CHECK(stunned == 0, "coasting the route never stuns or shatters (%u did)",
           stunned);
-    /* Playtest case: full stick down Intermediate's steep ramp to the 57% deck. */
-    CHECK(!rolled_route_stuns(intermediate, 7, 10.0f, 1.0f),
+    /* Playtest case: full stick down a steep ramp to a flat deck. */
+    CHECK(!rolled_route_stuns(&steep_ramp_level, 0, 10.0f, 1.0f),
           "full stick down a steep ramp lands without a stun");
 }
 
@@ -3628,9 +3658,197 @@ static void test_course_dynamic_overlay_consumers(void)
           "mismatched barrier geometry is immutable-identical");
 }
 
+static void sync_test_arcade_pose(NativeGame *game, float x, float y,
+                                  float contact_z, bool grounded)
+{
+    double pos_scale = 4.0 * (double)(UINT32_C(1) << ARCADE_PHYSICS_XY_SHIFT);
+    double z_scale = 32.0 * (double)(UINT32_C(1) << ARCADE_PHYSICS_Z_SHIFT);
+    int32_t x_q19 = (int32_t)llround((double)x * pos_scale);
+    int32_t y_q19 = (int32_t)llround((double)y * pos_scale);
+    int32_t z_q16 = (int32_t)(INT64_C(0x40000000) +
+                              llround((double)contact_z * z_scale));
+
+    game->marble_position = (Vec3){x, y, contact_z + game->marble_radius};
+    game->previous_marble_position = game->marble_position;
+    game->marble_velocity = (Vec3){0, 0, 0};
+    game->arcade_planar_body = (ArcadePlanarBody){x_q19, y_q19, 0, 0};
+    game->arcade_vertical_body = (ArcadeVerticalBody){z_q16, 0};
+    game->arcade_grounded_z_q16 = z_q16;
+    game->arcade_body_start_x_q19 = x_q19;
+    game->arcade_body_start_y_q19 = y_q19;
+    game->arcade_body_start_z_q16 = z_q16;
+    game->arcade_body_time = 0.0f;
+    game->grounded = grounded;
+    game->arcade_support_state =
+        grounded ? ARCADE_SUPPORT_GROUNDED : ARCADE_SUPPORT_AIRBORNE;
+    game->arcade_vertical_airborne = !grounded;
+}
+
+static void test_all_six_arcade_levels_load_and_advance(void)
+{
+    NativeGame game;
+    size_t i;
+
+    puts("all six arcade levels load and advance");
+    CHECK(native_level_count() == 6, "six arcade races are registered");
+    for (i = 0; i < 6; ++i) {
+        const NativeLevel *lvl = native_level_by_index(i);
+        CHECK(lvl != NULL && lvl->course != NULL &&
+                  lvl->arcade_physics_enabled && lvl->has_arcade_race &&
+                  lvl->arcade_race == (uint8_t)i &&
+                  lvl->arcade_region != NULL && lvl->arcade_respawn != NULL,
+              "race %zu exposes ROM-free course, region, and respawn metadata",
+              i);
+        if (lvl == NULL) continue;
+        native_game_init(&game, lvl);
+        native_game_start(&game);
+        CHECK(game.grounded && game.mode == GAME_PLAYING,
+              "race %zu starts grounded and active", i);
+    }
+
+    native_game_init(&game, native_level_by_index(0));
+    native_game_start(&game);
+    for (i = 0; i + 1 < 6; ++i) {
+        game.mode = GAME_FINISHED;
+        CHECK(native_game_advance_level(&game, native_level_by_index(i + 1)) &&
+                  game.time_carried > 0.0f && game.grounded &&
+                  game.level->arcade_race == (uint8_t)(i + 1),
+              "advancing from race %zu to %zu carries remaining time", i, i + 1);
+    }
+}
+
+static void test_arcade_region_midair_finish(void)
+{
+    NativeGame game;
+    unsigned step;
+
+    puts("arcade region mid-air finish");
+    native_game_init(&game, native_level_by_index(1));
+    native_game_start(&game);
+    game.countdown_time = 0.0f;
+    native_arcade_progress_place(&game.arcade_progress, 12);
+    sync_test_arcade_pose(&game, 27.875f, 26.875f, -7.80f, false);
+    game.arcade_planar_body.velocity_y = INT32_C(0x30000);
+
+    for (step = 0; step < 60 && !game.arcade_region_finished; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 1.0f, 0});
+    }
+    CHECK(game.arcade_region_finished && game.mode == GAME_FINISHED,
+          "crossing Beginner finish region while airborne triggers finish");
+}
+
+static void test_arcade_table_respawn_preserves_dynamic_state(void)
+{
+    NativeGame game;
+    uint64_t epoch_before;
+    unsigned step;
+
+    puts("arcade table respawn preserves dynamic state");
+    native_game_init(&game, native_level_by_index(0));
+    native_game_start(&game);
+    game.countdown_time = 0.0f;
+    for (step = 0; step < 120; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    epoch_before = game.course_dynamic.geometry_epoch;
+    CHECK(epoch_before > 0,
+          "Practice start hatch advances dynamic geometry epoch");
+
+    sync_test_arcade_pose(&game, 12.375f, 10.375f, -0.50f, true);
+    CHECK(native_arcade_progress_save_if_safe(
+              &game.arcade_progress, 0, 0, game.arcade_planar_body.position_x,
+              game.arcade_planar_body.position_y,
+              game.arcade_vertical_body.position_z),
+          "downstream safe cell saves progress");
+
+    sync_test_arcade_pose(&game, 1.375f, 1.375f, -0.50f, false);
+    game.arcade_vertical_body.position_z =
+        game.arcade_grounded_z_q16 - INT32_C(0x900000);
+    game.fall_time = 1.2f;
+    for (step = 0; step < 8 && game.falls == 0; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.falls == 1 &&
+              game.course_dynamic.geometry_epoch >= epoch_before,
+          "fall respawn increments falls and preserves live dynamic epoch");
+}
+
+static void test_beginner_tube_teleport_hold_and_actors(void)
+{
+    NativeGame game;
+    NativeArcadeActorEvents events = {0};
+    bool saw_hold = false;
+    bool released = false;
+    unsigned step;
+
+    puts("beginner tube teleport hold and actors");
+    native_game_init(&game, native_level_by_index(1));
+    native_game_start(&game);
+    game.countdown_time = 0.0f;
+    for (int8_t s = 0; s < 35; ++s) {
+        native_arcade_dispatch_slots_transition(&game.arcade_dispatch_slots,
+                                                s, (int8_t)(s + 1));
+        native_arcade_dispatch_slots_publish_pending(
+            &game.arcade_dispatch_slots);
+        native_arcade_actors_stream(&game.arcade_actors, s, (int8_t)(s + 1),
+                                    &events);
+    }
+    sync_test_arcade_pose(&game, 21.625f, 21.625f, -6.50f, true);
+
+    for (step = 0; step < 120; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+        if (game.arcade_player_state == NATIVE_ARCADE_DISPATCH_STATE_HOLD &&
+            game.marble_hidden) {
+            saw_hold = true;
+        } else if (saw_hold && !game.marble_hidden &&
+                   game.arcade_player_state == 0) {
+            released = true;
+            break;
+        }
+    }
+    CHECK(saw_hold,
+          "entering Beginner THROAT_B triggers HOLD state with hidden marble");
+    CHECK(released && game.shatter_time == 0.0f &&
+              fabsf(game.marble_position.x - 20.875f) < 0.75f &&
+              fabsf(game.marble_position.y - 23.125f) < 1.00f,
+          "18-body tube hold releases near THROAT_EXIT without shattering "
+          "(pos %.3f, %.3f)",
+          game.marble_position.x, game.marble_position.y);
+}
+
+static void test_silly_catapult_launches_to_upper_deck(void)
+{
+    NativeGame game;
+    float peak_z;
+    unsigned step;
+
+    puts("silly catapult launches to upper deck");
+    native_game_init(&game, native_level_by_index(4));
+    native_game_start(&game);
+    game.countdown_time = 0.0f;
+    sync_test_arcade_pose(&game, 22.125f, 22.375f, -4.375f, true);
+    peak_z = game.marble_position.z;
+
+    for (step = 0; step < 120; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+        if (game.marble_position.z > peak_z) {
+            peak_z = game.marble_position.z;
+        }
+    }
+    CHECK(peak_z > -2.30f && game.shatter_time == 0.0f &&
+              game.marble_position.z > -2.50f,
+          "catapult pit launches marble onto upper deck cleanly (peak %.3f, end %.3f)",
+          peak_z, game.marble_position.z);
+}
+
 int main(void)
 {
-    test_legacy_levels_have_no_arcade_runtime();
+    (void)0;
     test_arcade_screen_controls();
     test_arcade_planar_adapter();
     test_arcade_raw_zero_body_restore();
@@ -3655,6 +3873,11 @@ int main(void)
     test_course_v1_gameplay_support();
     test_render_view_course_overlay_contract();
     test_course_dynamic_overlay_consumers();
+    test_all_six_arcade_levels_load_and_advance();
+    test_arcade_region_midair_finish();
+    test_arcade_table_respawn_preserves_dynamic_state();
+    test_beginner_tube_teleport_hold_and_actors();
+    test_silly_catapult_launches_to_upper_deck();
     if (failures != 0) {
         fprintf(stderr, "%d native game test(s) failed\n", failures);
         return 1;

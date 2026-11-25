@@ -2,7 +2,6 @@
 
 #include "native_arcade_actors.h"
 #include "native_arcade_dispatch_tables.h"
-#include "native_arcade_runtime.h"
 #include "native_course_arcade_dynamic_sidecars.h"
 #include "native_course_arcade_preview_beginner.h"
 #include "native_course_arcade_preview_practice.h"
@@ -27,80 +26,6 @@ static const NativeFinishLine beginner_finish_lines[] = {
     {NATIVE_FINISH_AXIS_Y, 1, 27.25f, 27.5f, 28.5f},
 };
 
-/*
- * Data-only descriptors. NativeGame does not consume or tick these yet. The
- * identities are recomputed and cross-wired in native_arcade_runtime_binding_test.
- */
-static const NativeArcadeRaceTables practice_arcade_tables = {
-    .identity = UINT64_C(0x946ae2b238a97b40),
-    .schema_major = NATIVE_ARCADE_RUNTIME_SCHEMA_MAJOR,
-    .schema_minor = NATIVE_ARCADE_RUNTIME_SCHEMA_MINOR,
-    .components = NATIVE_ARCADE_RUNTIME_REGION |
-                  NATIVE_ARCADE_RUNTIME_RESPAWN |
-                  NATIVE_ARCADE_RUNTIME_DISPATCHER,
-    .race = NATIVE_ARCADE_RACE_PRACTICE,
-    .region = &native_arcade_region_practice,
-    .respawn = &native_arcade_respawn_practice,
-    .dispatcher = &native_arcade_dispatcher_practice,
-    .landing = NULL,
-};
-
-static const NativeArcadeRaceTables beginner_arcade_tables = {
-    .identity = UINT64_C(0xae8012fe85e99871),
-    .schema_major = NATIVE_ARCADE_RUNTIME_SCHEMA_MAJOR,
-    .schema_minor = NATIVE_ARCADE_RUNTIME_SCHEMA_MINOR,
-    .components = NATIVE_ARCADE_RUNTIME_REGION |
-                  NATIVE_ARCADE_RUNTIME_RESPAWN |
-                  NATIVE_ARCADE_RUNTIME_DISPATCHER,
-    .race = NATIVE_ARCADE_RACE_BEGINNER,
-    .region = &native_arcade_region_beginner,
-    .respawn = &native_arcade_respawn_beginner,
-    .dispatcher = &native_arcade_dispatcher_beginner,
-    .landing = NULL,
-};
-
-static const NativeArcadeRuntime practice_arcade_runtime = {
-    .identity = UINT64_C(0xd4b496dc0d5a0a74),
-    .schema_major = NATIVE_ARCADE_RUNTIME_SCHEMA_MAJOR,
-    .schema_minor = NATIVE_ARCADE_RUNTIME_SCHEMA_MINOR,
-    .components = NATIVE_ARCADE_RUNTIME_PARTIAL_COMPONENTS,
-    .race = NATIVE_ARCADE_RACE_PRACTICE,
-    .course_id = NATIVE_COURSE_ID_PRACTICE,
-    .course_version_major = 1,
-    .course_version_minor = 1,
-    .course_content_hash = UINT64_C(0x61b4740925e5a40b),
-    .stream = {-16144, 360, NATIVE_ARCADE_STREAM_RAW_Z_ORIGIN,
-               NATIVE_ARCADE_STREAM_SELECT_MIN},
-    .setup_previous_sector = NATIVE_ARCADE_SETUP_PREVIOUS_SECTOR,
-    .setup_sector = NATIVE_ARCADE_SETUP_SECTOR,
-    .dynamic = &native_course_arcade_preview_practice_dynamic,
-    .dynamic_identity = NATIVE_ARCADE_PRACTICE_DYNAMIC_IDENTITY,
-    .tables = &practice_arcade_tables,
-    .tables_identity = UINT64_C(0x946ae2b238a97b40),
-    .actor_tables_identity = UINT64_C(0xf5ac6be2b2edc7f3),
-};
-
-static const NativeArcadeRuntime beginner_arcade_runtime = {
-    .identity = UINT64_C(0xb71cd5aef995c316),
-    .schema_major = NATIVE_ARCADE_RUNTIME_SCHEMA_MAJOR,
-    .schema_minor = NATIVE_ARCADE_RUNTIME_SCHEMA_MINOR,
-    .components = NATIVE_ARCADE_RUNTIME_PARTIAL_COMPONENTS,
-    .race = NATIVE_ARCADE_RACE_BEGINNER,
-    .course_id = NATIVE_COURSE_ID_BEGINNER,
-    .course_version_major = 1,
-    .course_version_minor = 1,
-    .course_content_hash = UINT64_C(0xc55dfb5534fab531),
-    .stream = {-16152, 920, NATIVE_ARCADE_STREAM_RAW_Z_ORIGIN,
-               NATIVE_ARCADE_STREAM_SELECT_MIN},
-    .setup_previous_sector = NATIVE_ARCADE_SETUP_PREVIOUS_SECTOR,
-    .setup_sector = NATIVE_ARCADE_SETUP_SECTOR,
-    .dynamic = &native_course_arcade_preview_beginner_dynamic,
-    .dynamic_identity = NATIVE_ARCADE_BEGINNER_DYNAMIC_IDENTITY,
-    .tables = &beginner_arcade_tables,
-    .tables_identity = UINT64_C(0xae8012fe85e99871),
-    .actor_tables_identity = UINT64_C(0xc1b6a55ebf2554ad),
-};
-
 static const NativeLevel arcade_preview_practice = {
     .name = "ARCADE TERRAIN PREVIEW - NOT EXACT: PRACTICE",
     .spawn = {4.375f, 4.375f, 0.0f},
@@ -118,7 +43,7 @@ static const NativeLevel arcade_preview_practice = {
     .arcade_finish_velocity_x_q19 = 0x1f000,
     .arcade_finish_velocity_y_q19 = 0x01800,
     .arcade_finish_body_steps = 30,
-    .arcade_runtime = &practice_arcade_runtime,
+    .dynamic_sidecar = &native_course_arcade_preview_practice_dynamic,
 };
 
 static const NativeLevel arcade_preview_beginner = {
@@ -135,7 +60,7 @@ static const NativeLevel arcade_preview_beginner = {
     .finish_lines = beginner_finish_lines,
     .finish_line_count = sizeof(beginner_finish_lines) /
                          sizeof(beginner_finish_lines[0]),
-    .arcade_runtime = &beginner_arcade_runtime,
+    .dynamic_sidecar = &native_course_arcade_preview_beginner_dynamic,
 };
 
 static const NativeLevel *const preview_levels[NATIVE_ARCADE_PREVIEW_COUNT] = {

@@ -195,45 +195,65 @@ static float clamp_f(float v, float lo, float hi)
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
+static NativeHazardSpec view_hazard_spec(const RenderView *view, size_t index)
+{
+    NativeHazardSpec fallback = {0};
+    if (view != NULL && view->level != NULL && view->level->hazards != NULL &&
+        index < view->level->hazard_count) {
+        return view->level->hazards[index];
+    }
+    if (view != NULL && view->hazards != NULL && index < view->hazard_count) {
+        fallback.type = view->hazards[index].type;
+        fallback.home = view->hazards[index].position;
+        fallback.radius = view->hazards[index].effective_radius > 0.01f
+                              ? view->hazards[index].effective_radius
+                              : 0.22f;
+        fallback.windup_duration = 0.25f;
+        fallback.flight_duration = 0.45f;
+        fallback.recover_duration = 0.30f;
+        fallback.capture_duration = 0.55f;
+    }
+    return fallback;
+}
+
 static float hazard_phase_duration(const RenderView *view, size_t index)
 {
     const NativeHazardState *state;
-    const NativeHazardSpec *spec;
+    NativeHazardSpec spec;
 
     if (view == NULL || view->level == NULL || view->hazards == NULL ||
-        view->level->hazards == NULL || index >= view->hazard_count ||
-        index >= view->level->hazard_count) {
+        index >= view->hazard_count) {
         return 0.0f;
     }
     state = &view->hazards[index];
-    spec = &view->level->hazards[index];
+    spec = view_hazard_spec(view, index);
     if (state->phase == HAZARD_CAPTURE) {
-        return spec->capture_duration;
+        return spec.capture_duration;
     }
     if (state->type == HAZARD_MARBLE_MUNCHER) {
         switch (state->phase) {
-        case HAZARD_WINDUP: return spec->windup_duration;
-        case HAZARD_AIRBORNE: return spec->flight_duration;
-        case HAZARD_RECOVER: return spec->recover_duration;
+        case HAZARD_WINDUP: return spec.windup_duration;
+        case HAZARD_AIRBORNE: return spec.flight_duration;
+        case HAZARD_RECOVER: return spec.recover_duration;
         default: return 0.0f;
         }
     }
     if (state->type == HAZARD_ACID_OOZE) {
         switch (state->phase) {
-        case HAZARD_DORMANT: return spec->hold_duration;
-        case HAZARD_WINDUP: return spec->windup_duration;
-        case HAZARD_DISSOLVE: return spec->dissolve_duration;
-        case HAZARD_MOVING: return spec->flight_duration;
-        case HAZARD_RECOVER: return spec->recover_duration;
+        case HAZARD_DORMANT: return spec.hold_duration;
+        case HAZARD_WINDUP: return spec.windup_duration;
+        case HAZARD_DISSOLVE: return spec.dissolve_duration;
+        case HAZARD_MOVING: return spec.flight_duration;
+        case HAZARD_RECOVER: return spec.recover_duration;
         default: return 0.0f;
         }
     }
     if (state->type == HAZARD_POPUP_BUMPER) {
         switch (state->phase) {
-        case HAZARD_DORMANT: return spec->hold_duration;
-        case HAZARD_WINDUP: return spec->windup_duration;
-        case HAZARD_MOVING: return spec->flight_duration;
-        case HAZARD_RECOVER: return spec->recover_duration;
+        case HAZARD_DORMANT: return spec.hold_duration;
+        case HAZARD_WINDUP: return spec.windup_duration;
+        case HAZARD_MOVING: return spec.flight_duration;
+        case HAZARD_RECOVER: return spec.recover_duration;
         default: return 0.0f;
         }
     }
@@ -276,15 +296,15 @@ static float hazard_deck_height(const RenderView *view, size_t index,
                                 Vec3 position)
 {
     const NativeHazardState *state = &view->hazards[index];
-    const NativeHazardSpec *spec = &view->level->hazards[index];
+    NativeHazardSpec spec = view_hazard_spec(view, index);
     float height = position.z;
 
     if (native_level_height(view->level, position.x, position.y, &height, NULL)) {
         return height;
     }
-    if (state->type == HAZARD_MARBLE_MUNCHER) return position.z - spec->radius;
+    if (state->type == HAZARD_MARBLE_MUNCHER) return position.z - spec.radius;
     if (state->type == HAZARD_ACID_OOZE) return position.z - 0.03f;
-    if (state->type == HAZARD_POPUP_BUMPER) return spec->path_end.z - spec->radius;
+    if (state->type == HAZARD_POPUP_BUMPER) return spec.path_end.z - spec.radius;
     return position.z;
 }
 
@@ -4362,15 +4382,15 @@ static size_t visible_authoritative_hazard_slots(const RenderView *view,
 {
     size_t visible_hazards;
     if (look_target_mode || splash_active || view == NULL ||
-        view->level == NULL || view->hazards == NULL ||
-        view->level->hazards == NULL) {
+        view->level == NULL || view->hazards == NULL) {
         return 0u;
     }
     visible_hazards = view->hazard_count;
     if (visible_hazards > NATIVE_GAME_MAX_HAZARDS) {
         visible_hazards = NATIVE_GAME_MAX_HAZARDS;
     }
-    if (visible_hazards > view->level->hazard_count) {
+    if (view->level->hazards != NULL &&
+        visible_hazards > view->level->hazard_count) {
         visible_hazards = view->level->hazard_count;
     }
     return visible_hazards;
@@ -5222,7 +5242,8 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         sf_ubo.marble_pos_radius[0] = render_marble_pos.x;
         sf_ubo.marble_pos_radius[1] = render_marble_pos.y;
         sf_ubo.marble_pos_radius[2] = render_marble_pos.z;
-        sf_ubo.marble_pos_radius[3] = marble_radius;
+        sf_ubo.marble_pos_radius[3] =
+            (!splash_active && view->marble_hidden) ? 0.0f : marble_radius;
         sf_ubo.light_dir_speed[0] = light_dir.x;
         sf_ubo.light_dir_speed[1] = light_dir.y;
         sf_ubo.light_dir_speed[2] = light_dir.z;
@@ -5290,7 +5311,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             sf_ubo.hazard_scene[0] = (float)visible_hazards;
             for (i = 0; i < visible_hazards; ++i) {
                 const NativeHazardState *hazard = &view->hazards[i];
-                const NativeHazardSpec *spec = &view->level->hazards[i];
+                NativeHazardSpec spec = view_hazard_spec(view, i);
                 Vec3 h_pos;
                 Vec3 h_dir;
                 float h_radius;
@@ -5304,7 +5325,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                 h_dir = hazard_visual_direction(view, i, h_pos);
                 h_radius = hazard->effective_radius > 0.01f
                                ? hazard->effective_radius
-                               : spec->radius;
+                               : spec.radius;
                 deck_z = hazard_deck_height(view, i, h_pos);
                 render_deck_z = hd_gpu_render_z(deck_z);
                 render_hz = (hazard->type == HAZARD_ACID_OOZE)
@@ -5322,7 +5343,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                 sf_ubo.hazard_aux[i][0] = h_dir.x;
                 sf_ubo.hazard_aux[i][1] = h_dir.y;
                 sf_ubo.hazard_aux[i][2] = render_deck_z;
-                sf_ubo.hazard_aux[i][3] = spec->radius;
+                sf_ubo.hazard_aux[i][3] = spec.radius;
             }
         }
         sf_ubo.finish_pos_rad[0] = render_finish_center.x;
@@ -5405,7 +5426,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                 SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
                 SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
             }
-        } else {
+        } else if (!view->marble_hidden) {
             /* The arcade stun holds the marble still; never add presentation jitter. */
             float squash_phase = st->dizzy_hit_time > 0.0f
                                      ? sinf((st->dizzy_hit_time / 0.12f) * PI_F)
@@ -5529,7 +5550,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                 view, look_target_mode, splash_active);
             for (i = 0; i < visible_hazards; ++i) {
                 const NativeHazardState *hazard = &view->hazards[i];
-                const NativeHazardSpec *spec = &view->level->hazards[i];
+                NativeHazardSpec spec = view_hazard_spec(view, i);
                 Vec3 h_pos;
                 Vec3 h_dir;
                 float h_radius;
@@ -5543,7 +5564,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                 h_dir = hazard_visual_direction(view, i, h_pos);
                 h_radius = hazard->effective_radius > 0.01f
                                ? hazard->effective_radius
-                               : spec->radius;
+                               : spec.radius;
                 if (hazard->type == HAZARD_ACID_OOZE) {
                     float deck_z = hazard_deck_height(view, i, h_pos);
                     render_hz = hd_gpu_render_z(deck_z) + h_radius * 0.24f;
@@ -5590,7 +5611,26 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             mf_ubo.marble_pos_radius[0] = render_steelie_pos.x;
             mf_ubo.marble_pos_radius[1] = render_steelie_pos.y;
             mf_ubo.marble_pos_radius[2] = render_steelie_pos.z;
-            mf_ubo.marble_pos_radius[3] = -steelie_rad; /* Negative radius selects Black Steelie in marble.frag */
+            mf_ubo.marble_pos_radius[3] = -(10.0f + steelie_rad);
+            SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
+            SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
+        }
+        if (!splash_active && view->steelie2_active && view->steelie2_radius > 0.0f) {
+            Vec3 steelie2_pos = lerp_vec3(view->previous_steelie2_position,
+                                          view->steelie2_position,
+                                          view->interpolation_alpha);
+            Vec3 render_steelie2_pos = hd_gpu_render_sphere_center(
+                steelie2_pos, view->steelie2_radius);
+            mv_ubo.marble_pos_radius[0] = render_steelie2_pos.x;
+            mv_ubo.marble_pos_radius[1] = render_steelie2_pos.y;
+            mv_ubo.marble_pos_radius[2] = render_steelie2_pos.z;
+            mv_ubo.marble_pos_radius[3] = view->steelie2_radius;
+            SDL_PushGPUVertexUniformData(cmd, 0, &mv_ubo, sizeof(mv_ubo));
+
+            mf_ubo.marble_pos_radius[0] = render_steelie2_pos.x;
+            mf_ubo.marble_pos_radius[1] = render_steelie2_pos.y;
+            mf_ubo.marble_pos_radius[2] = render_steelie2_pos.z;
+            mf_ubo.marble_pos_radius[3] = -(10.0f + view->steelie2_radius);
             SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
             SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
         }

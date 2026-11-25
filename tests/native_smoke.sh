@@ -34,10 +34,10 @@ printf '%s\n' "$short" | grep -q ' steps=1 mode=1 '
 printf '%s\n' "$short" | grep -q ' countdown=2.9917 '
 
 ready=$($program --headless --steps 360)
-printf '%s\n' "$ready" | grep -q ' time=75.0000 countdown=0.0000 '
+printf '%s\n' "$ready" | grep -q ' time=60.0000 countdown=0.0000 '
 
 started=$($program --headless --steps 361)
-printf '%s\n' "$started" | grep -q ' time=74.9917 countdown=0.0000 '
+printf '%s\n' "$started" | grep -q ' time=59.9917 countdown=0.0000 '
 
 long_a=$($program --headless --steps 1200)
 long_b=$($program --headless --steps 1200)

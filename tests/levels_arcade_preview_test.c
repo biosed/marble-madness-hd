@@ -2,7 +2,6 @@
 #include "native_arcade_dispatch_tables.h"
 
 #include "native_arcade_actors.h"
-#include "native_arcade_runtime.h"
 #include "native_course_arcade_dynamic_sidecars.h"
 
 #include <assert.h>
@@ -773,30 +772,12 @@ static void verify_level(size_t index, const char *slug)
     assert(strstr(level->name, "ARCADE TERRAIN PREVIEW - NOT EXACT") != NULL);
     assert(strcmp(native_arcade_preview_slug(index), slug) == 0);
     assert(native_arcade_preview_known_gaps(index) != NULL);
-    assert(level->arcade_runtime != NULL);
-    assert(level->arcade_runtime->tables != NULL);
-    assert(level->arcade_runtime->tables->dispatcher != NULL);
-    assert(level->arcade_runtime->tables->dispatcher->race ==
-           level->arcade_runtime->race);
-    if (index == NATIVE_ARCADE_PREVIEW_PRACTICE) {
-        assert(level->arcade_runtime->tables->dispatcher->record_count == 13);
-        assert(level->arcade_runtime->tables->dispatcher->identity ==
-               UINT64_C(0x83b4e969560f9cc8));
-    } else {
-        assert(level->arcade_runtime->tables->dispatcher->record_count == 9);
-        assert(level->arcade_runtime->tables->dispatcher->identity ==
-               UINT64_C(0xc82f6fc37f1d3244));
-    }
-    assert(level->arcade_runtime->tables->landing == NULL);
     assert(fabsf(level->marble_radius - 0.155f) < 0.000001f);
     assert(fabsf(level->time_limit - 60.0f) < 0.000001f);
     if (index == NATIVE_ARCADE_PREVIEW_PRACTICE) {
-        assert(level->arcade_runtime->race == NATIVE_ARCADE_RACE_PRACTICE);
-        assert(level->arcade_runtime->stream.axis_min == -16144);
-        assert(level->arcade_runtime->stream.axis_span == 360);
-        assert(level->arcade_runtime->dynamic ==
+        assert(level->dynamic_sidecar ==
                &native_course_arcade_preview_practice_dynamic);
-        assert(level->arcade_runtime->dynamic->identity ==
+        assert(level->dynamic_sidecar->identity ==
                NATIVE_ARCADE_PRACTICE_DYNAMIC_IDENTITY);
         assert(level->finish_rollthrough_enabled);
         assert(level->finish_line_count == 3);
@@ -817,12 +798,9 @@ static void verify_level(size_t index, const char *slug)
         assert(level->arcade_finish_velocity_y_q19 == 0x01800);
         assert(level->arcade_finish_body_steps == 30);
     } else {
-        assert(level->arcade_runtime->race == NATIVE_ARCADE_RACE_BEGINNER);
-        assert(level->arcade_runtime->stream.axis_min == -16152);
-        assert(level->arcade_runtime->stream.axis_span == 920);
-        assert(level->arcade_runtime->dynamic ==
+        assert(level->dynamic_sidecar ==
                &native_course_arcade_preview_beginner_dynamic);
-        assert(level->arcade_runtime->dynamic->identity ==
+        assert(level->dynamic_sidecar->identity ==
                NATIVE_ARCADE_BEGINNER_DYNAMIC_IDENTITY);
         assert(!level->finish_rollthrough_enabled);
         assert(level->finish_line_count == 1);
@@ -877,10 +855,10 @@ static void verify_exact_respawn_floors(void)
     native_course_dynamic_power_on(&beginner_runtime);
     assert(native_course_dynamic_setup(
         &practice_runtime, practice_level->course,
-        practice_level->arcade_runtime->dynamic, practice_input));
+        practice_level->dynamic_sidecar, practice_input));
     assert(native_course_dynamic_setup(
         &beginner_runtime, beginner_level->course,
-        beginner_level->arcade_runtime->dynamic, beginner_input));
+        beginner_level->dynamic_sidecar, beginner_input));
     practice_overlay =
         native_course_dynamic_overlay_current(&practice_runtime);
     beginner_overlay =
