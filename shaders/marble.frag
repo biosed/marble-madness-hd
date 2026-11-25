@@ -86,6 +86,180 @@ bool ray_ellipsoid(vec3 ro, vec3 rd, vec3 center, vec3 radii,
     return true;
 }
 
+bool ray_box(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax, out float t0, out float t1) {
+    vec3 inv = 1.0 / mix(rd, vec3(1e-6), lessThan(abs(rd), vec3(1e-6)));
+    vec3 t_a = (bmin - ro) * inv;
+    vec3 t_b = (bmax - ro) * inv;
+    vec3 t_lo = min(t_a, t_b);
+    vec3 t_hi = max(t_a, t_b);
+    t0 = max(max(t_lo.x, t_lo.y), t_lo.z);
+    t1 = min(min(t_hi.x, t_hi.y), t_hi.z);
+    return t1 > max(t0, 0.0);
+}
+
+float sd_round_cone(vec3 p, float r1, float r2, float h) {
+    vec2 q = vec2(length(p.xy), p.z);
+    float b = (r1 - r2) / h;
+    float a = sqrt(max(1.0 - b * b, 0.0001));
+    float k = dot(q, vec2(-b, a));
+    if (k < 0.0) return length(q) - r1;
+    if (k > a * h) return length(q - vec2(0.0, h)) - r2;
+    return dot(q, vec2(a, b)) - r1;
+}
+
+float sd_capsule(vec3 p, vec3 a, vec3 b, float r) {
+    vec3 pa = p - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+    return length(pa - ba * h) - r;
+}
+
+float sd_box(vec3 p, vec3 b) {
+    vec3 q = abs(p) - b;
+    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
+}
+
+vec2 sd_nes_muncher(vec3 q, float tallness, float width_s, float arch_y, float chomp) {
+    /*
+     * NES Marble Muncher: stacked emerald-green coiled spring worm with a chomping
+     * front/underside jaw, crisp accordion folds, and fierce eyes on the upper ring.
+     * Returns vec2(signed_distance, material_tag):
+     *   0 = green coil, 1 = mouth cavity, 2 = teeth, 3 = eye sclera, 4 = pupil
+     */
+    float d_coils = 1e6;
+    float d_groove = 1e6;
+    for (int k = 0; k < 6; ++k) {
+        float s = float(k) / 5.0;
+        float zk = mix(0.16, tallness, s);
+        float yk = arch_y * sin(s * PI * 0.85);
+        if (k <= 1 && chomp > 0.01) {
+            float jaw_w = (k == 0) ? 1.0 : 0.48;
+            float lift = clamp(q.y - yk + 0.25, 0.0, 1.15);
+            zk += chomp * jaw_w * 0.44 * lift;
+        }
+        float rk = width_s * mix(0.76, 0.54, s * s) * (1.0 + 0.08 * sin(s * PI));
+        float tk = clamp(tallness * 0.095, 0.125, 0.195);
+        vec2 dxy = q.xy - vec2(0.0, yk);
+        float dr = length(vec2(length(dxy) - rk, q.z - zk)) - tk;
+        d_groove = min(d_groove, abs(dr));
+        d_coils = min(d_coils, dr);
+    }
+
+    float z_norm = clamp(q.z / max(tallness, 0.4), 0.0, 1.0);
+    float r_core = width_s * mix(0.54, 0.36, z_norm);
+    float core_y = arch_y * sin(z_norm * PI * 0.85);
+    float d_core = length(q.xy - vec2(0.0, core_y)) - r_core;
+    d_core = max(d_core, max(0.20 - q.z, q.z - tallness));
+
+    float y_top = arch_y * sin(0.85 * PI);
+    float d_crown = length((q - vec3(0.0, y_top, tallness + 0.04)) / vec3(width_s * 0.56, width_s * 0.56, 0.22)) - 1.0;
+    d_crown *= 0.22;
+
+    float d_body = min(d_coils, min(d_core, d_crown));
+
+    /* Carve dark chomping underside/front mouth cavity */
+    float maw_h = 0.34 + chomp * 0.54;
+    vec3 mp = q - vec3(0.0, 0.52 + arch_y * 0.18, maw_h * 0.50);
+    float d_maw = length(mp / vec3(width_s * 0.62, 0.58, max(maw_h * 0.66, 0.14))) - 1.0;
+    d_maw *= 0.25;
+    float d_sub = max(d_body, -d_maw);
+    float mat = (d_sub > d_body + 0.001) ? 1.0 : 0.0;
+    float d = d_sub;
+
+    /* Jagged ivory chomper teeth along upper jaw lip */
+    if (chomp > 0.12) {
+        float y4_lip = arch_y * 0.28 + width_s * 0.66;
+        for (int ti = -2; ti <= 2; ++ti) {
+            float tx = float(ti) * width_s * 0.20;
+            float tz = maw_h * 0.92 - abs(float(ti)) * 0.02;
+            vec3 tp = q - vec3(tx, y4_lip - abs(float(ti)) * 0.05, tz);
+            float dt = sd_round_cone(vec3(tp.xy, -tp.z), 0.060, 0.012, 0.15);
+            if (dt < d) {
+                d = dt;
+                mat = 2.0;
+            }
+        }
+    }
+
+    /* Expressive NES eyes perched on coil 4 */
+    float s_eye = 4.0 / 5.0;
+    float z_eye = mix(0.16, tallness, s_eye) + 0.05;
+    float y_eye = arch_y * sin(s_eye * PI * 0.85) + width_s * 0.66;
+    for (int side = -1; side <= 1; side += 2) {
+        vec3 ep = q - vec3(float(side) * 0.27 * width_s, y_eye, z_eye);
+        float de = (length(ep / vec3(0.135, 0.125, 0.155)) - 1.0) * 0.125;
+        if (de < d) {
+            d = de;
+            mat = 3.0;
+        }
+        vec3 pp = q - vec3(float(side) * 0.26 * width_s, y_eye + 0.085, z_eye - 0.01);
+        float dp = length(pp) - 0.062;
+        if (dp < d + 0.002) {
+            d = min(d, dp);
+            mat = 4.0;
+        }
+    }
+
+    return vec2(d, mat);
+}
+
+vec2 sd_whisk_broom(vec3 q, float tilt, float bristle_flex) {
+    /* Pivot around collar binding at z = 0.42 */
+    vec3 pv = q - vec3(0.0, 0.0, 0.42);
+    float ct = cos(tilt), st = sin(tilt);
+    vec3 r = vec3(pv.x * ct - pv.z * st, pv.y, pv.x * st + pv.z * ct) + vec3(0.0, 0.0, 0.42);
+
+    /* 1. Wooden handle shaft (z in [0.44, 1.30]) */
+    float d_handle = sd_capsule(r, vec3(0.0, 0.0, 0.44), vec3(0.0, 0.0, 1.28), 0.048);
+
+    /* 2. Crimson-red stitched collar band (z in [0.35, 0.46]) */
+    vec3 cp = r - vec3(0.0, 0.0, 0.405);
+    float d_collar = sd_box(cp, vec3(0.145, 0.088, 0.055)) - 0.022;
+
+    /* 3. Flared golden straw bristle head (z in [0.0, 0.40]) with sweep bend */
+    float z_b = clamp(r.z, 0.0, 0.40);
+    float u_b = 1.0 - z_b / 0.40;
+    vec3 bp = r - vec3(-bristle_flex * 0.14 * u_b * u_b, 0.0, 0.0);
+    float half_w = mix(0.15, 0.34, u_b);
+    float half_t = mix(0.095, 0.048, u_b);
+    vec3 bq = vec3(bp.x, bp.y, bp.z - 0.20);
+    float d_bristle = sd_box(bq, vec3(half_w, half_t, 0.20)) - 0.018;
+    float flute = sin(bp.x * 58.0) * 0.008 * u_b;
+    d_bristle += flute;
+
+    float d = d_handle;
+    float mat = 0.0; /* wood handle */
+    if (d_collar < d) { d = d_collar; mat = 1.0; } /* red binding */
+    if (d_bristle < d) { d = d_bristle; mat = 2.0; } /* straw bristles */
+    return vec2(d, mat);
+}
+
+vec2 sd_dustpan(vec3 q, float fill) {
+    /* Open lip faces -X (toward the sweeping broom), handle extends +X */
+    /* Bottom plate */
+    float d_bot = sd_box(q - vec3(-0.04, 0.0, 0.014), vec3(0.32, 0.32, 0.014)) - 0.004;
+    /* Left/right side rims + back wall */
+    float side_h = mix(0.025, 0.18, clamp((q.x + 0.34) / 0.62, 0.0, 1.0));
+    float d_lwall = sd_box(q - vec3(-0.03, -0.32, side_h * 0.5), vec3(0.30, 0.016, side_h * 0.5)) - 0.004;
+    float d_rwall = sd_box(q - vec3(-0.03,  0.32, side_h * 0.5), vec3(0.30, 0.016, side_h * 0.5)) - 0.004;
+    float d_back  = sd_box(q - vec3( 0.27,  0.00, 0.095), vec3(0.018, 0.32, 0.095)) - 0.005;
+    float d_handle = sd_capsule(q, vec3(0.28, 0.0, 0.15), vec3(0.66, 0.0, 0.28), 0.036);
+    float d_pan = min(min(d_bot, min(d_lwall, d_rwall)), min(d_back, d_handle));
+
+    float d = d_pan;
+    float mat = 0.0; /* steel/enamel pan */
+    if (fill > 0.12) {
+        float fh = 0.025 + 0.11 * smoothstep(0.12, 0.90, fill);
+        vec3 mp = q - vec3(0.05, 0.0, 0.025);
+        float d_pile = (length(mp / vec3(0.19, 0.21, fh)) - 1.0) * 0.12;
+        d_pile = max(d_pile, -q.z + 0.015);
+        if (d_pile < d) {
+            d = d_pile;
+            mat = 1.0; /* swept blue glass fragments */
+        }
+    }
+    return vec2(d, mat);
+}
+
 void main() {
     vec3 ro = u_camera_pos_time.xyz;
     vec3 rd = normalize(v_world_pos - ro);
@@ -99,6 +273,8 @@ void main() {
     bool is_muncher    = (raw_w <= -4.0 && raw_w > -6.0);
     bool is_acid       = (raw_w <= -6.0 && raw_w > -8.0);
     bool is_popup      = (raw_w <= -8.0 && raw_w > -10.0);
+    bool is_broom      = (raw_w <= -12.0 && raw_w > -14.0);
+    bool is_dustpan    = (raw_w <= -14.0 && raw_w > -16.0);
     float radius = abs(raw_w);
     if (is_finish_star) radius -= 1.5;
     if (is_shard) radius -= 2.0;
@@ -106,6 +282,8 @@ void main() {
     if (is_acid) radius -= 6.0;
     if (is_popup) radius -= 8.0;
     if (raw_w <= -10.0 && raw_w > -12.0) radius -= 10.0;
+    if (is_broom) radius -= 12.0;
+    if (is_dustpan) radius -= 14.0;
 
     if (is_dizzy_sprite || is_finish_star) {
         /*
@@ -153,11 +331,286 @@ void main() {
         return;
     }
 
-    if (is_muncher || is_acid || is_popup) {
+    if (is_muncher) {
+        /*
+         * NES Marble Muncher: vibrant emerald-green coiled accordion worm with
+         * phase-driven squash/stretch, gaping front maw, and eyes.
+         */
+        float phase_t = clamp(u_marble_quat.z, 0.0, 1.0);
+        int phase = int(floor(u_marble_quat.w + 0.5));
+        float t_anim = u_camera_pos_time.w;
+        vec2 fwd = (length(u_marble_quat.xy) > 0.001)
+                       ? normalize(u_marble_quat.xy)
+                       : vec2(0.0, 1.0);
+        vec2 right2 = vec2(-fwd.y, fwd.x);
+
+        float tallness = 1.62;
+        float width_s  = 1.02;
+        float arch_y   = 0.08;
+        float chomp    = 0.20;
+        if (phase == 0) {
+            float wave = sin(t_anim * 6.8);
+            tallness = 1.62 + 0.16 * wave;
+            width_s  = 1.02 - 0.05 * wave;
+            arch_y   = 0.10 * cos(t_anim * 6.8);
+            chomp    = 0.18 + 0.10 * max(wave, 0.0);
+        } else if (phase == 1) {
+            tallness = mix(1.62, 0.90, phase_t);
+            width_s  = mix(1.02, 1.24, phase_t);
+            arch_y   = -0.08 * phase_t;
+            chomp    = mix(0.18, 0.42, phase_t);
+        } else if (phase == 2) {
+            float hop_arc = (phase_t > 0.001)
+                                ? sin(phase_t * PI)
+                                : (0.72 + 0.28 * sin(t_anim * 12.0));
+            tallness = 1.45 + 0.65 * hop_arc;
+            width_s  = 0.96;
+            arch_y   = 0.40 * hop_arc;
+            chomp    = 0.85;
+        } else if (phase == 4) {
+            float chomp_osc = 0.5 + 0.5 * sin(t_anim * 22.0 + phase_t * PI * 6.0);
+            tallness = 1.32 + 0.26 * chomp_osc;
+            width_s  = 1.20 + 0.12 * (1.0 - chomp_osc);
+            arch_y   = 0.08;
+            chomp    = 0.22 + 0.48 * chomp_osc;
+        } else {
+            tallness = mix(1.02, 1.60, phase_t);
+            width_s  = mix(1.18, 1.02, phase_t);
+            arch_y   = 0.0;
+            chomp    = 0.16;
+        }
+
+        float r_safe = max(radius, 0.01);
+        vec3 base_pos = center - vec3(0.0, 0.0, radius);
+        vec3 d_o = ro - base_pos;
+        vec3 ro_q = vec3(dot(d_o.xy, right2), dot(d_o.xy, fwd), d_o.z) / r_safe;
+        vec3 rd_q = vec3(dot(rd.xy, right2), dot(rd.xy, fwd), rd.z);
+
+        float t0, t1;
+        if (!ray_box(ro_q, rd_q, vec3(-1.55, -1.55, -0.12), vec3(1.55, 1.85, 2.35), t0, t1)) {
+            discard;
+        }
+        float t = max(t0, 0.0);
+        bool hit = false;
+        vec2 dm = vec2(0.0);
+        for (int s = 0; s < 36; ++s) {
+            vec3 q = ro_q + rd_q * t;
+            dm = sd_nes_muncher(q, tallness, width_s, arch_y, chomp);
+            if (dm.x < 0.0035) {
+                hit = true;
+                break;
+            }
+            t += dm.x * 0.85;
+            if (t > t1) break;
+        }
+        if (!hit) discard;
+
+        vec3 q_hit = ro_q + rd_q * t;
+        const float eps = 0.003;
+        float d_x = sd_nes_muncher(q_hit + vec3(eps, 0.0, 0.0), tallness, width_s, arch_y, chomp).x -
+                    sd_nes_muncher(q_hit - vec3(eps, 0.0, 0.0), tallness, width_s, arch_y, chomp).x;
+        float d_y = sd_nes_muncher(q_hit + vec3(0.0, eps, 0.0), tallness, width_s, arch_y, chomp).x -
+                    sd_nes_muncher(q_hit - vec3(0.0, eps, 0.0), tallness, width_s, arch_y, chomp).x;
+        float d_z = sd_nes_muncher(q_hit + vec3(0.0, 0.0, eps), tallness, width_s, arch_y, chomp).x -
+                    sd_nes_muncher(q_hit - vec3(0.0, 0.0, eps), tallness, width_s, arch_y, chomp).x;
+        vec3 n_q = normalize(vec3(d_x, d_y, d_z));
+        vec3 N_w = normalize(vec3(right2 * n_q.x + fwd * n_q.y, n_q.z));
+        vec3 hit_w = base_pos + vec3(right2 * q_hit.x + fwd * q_hit.y, q_hit.z) * r_safe;
+
+        vec4 clip_m = u_view_proj * vec4(hit_w, 1.0);
+        gl_FragDepth = clip_m.z / clip_m.w;
+
+        vec3 V_m = -rd;
+        vec3 L_m = normalize(u_light_dir_speed.xyz);
+        vec3 H_m = normalize(V_m + L_m);
+        float NdotL = max(dot(N_w, L_m), 0.0);
+        float NdotV = max(dot(N_w, V_m), 0.0);
+        float spec = pow(max(dot(N_w, H_m), 0.0), 85.0);
+        float rim = pow(1.0 - NdotV, 3.2);
+
+        float mat = dm.y;
+        vec3 col = vec3(0.0);
+        if (mat < 0.5) {
+            /* Rich NES emerald-green rings with deep accordion fold AO & bright lime rim */
+            float groove_wave = 0.5 + 0.5 * cos((clamp((q_hit.z - 0.16) / max(tallness - 0.16, 0.2), 0.0, 1.0)) * 5.0 * 2.0 * PI);
+            vec3 emerald_base = mix(vec3(0.003, 0.04, 0.008), vec3(0.020, 0.52, 0.10), 0.35 + 0.65 * groove_wave);
+            vec3 lime_ridge = vec3(0.18, 0.98, 0.30);
+            col = emerald_base * (0.28 + 0.85 * NdotL) +
+                  lime_ridge * (spec * 1.45 + rim * 0.42 + max(groove_wave - 0.65, 0.0) * 0.45 * NdotL);
+        } else if (mat < 1.5) {
+            /* Dark crimson chomping throat */
+            col = vec3(0.22, 0.012, 0.028) * (0.35 + 0.65 * NdotL);
+        } else if (mat < 2.5) {
+            /* Ivory fangs */
+            col = vec3(0.95, 0.94, 0.86) * (0.45 + 0.65 * NdotL) + vec3(1.0) * spec * 0.6;
+        } else if (mat < 3.5) {
+            /* Menacing bright eye sclera */
+            col = vec3(0.96, 0.95, 0.78) * (0.55 + 0.55 * NdotL) + vec3(1.0) * spec * 0.8;
+        } else {
+            /* Dark sharp pupil */
+            col = vec3(0.02, 0.03, 0.03) + vec3(0.75) * spec * 0.9;
+        }
+        out_hdr = vec4(col, 1.0);
+        return;
+    }
+
+    if (is_broom) {
+        float r_safe = max(radius, 0.01);
+        vec2 fwd = (length(u_marble_quat.xy) > 0.001)
+                       ? normalize(u_marble_quat.xy)
+                       : normalize(vec2(-1.0, 1.0));
+        vec2 right2 = vec2(-fwd.y, fwd.x);
+        float tilt = u_marble_quat.z;
+        float bristle_flex = u_marble_quat.w;
+        vec3 tip_origin = center - vec3(0.0, 0.0, r_safe * 0.58);
+        vec3 d_o = ro - tip_origin;
+        vec3 ro_q = vec3(dot(d_o.xy, fwd), dot(d_o.xy, right2), d_o.z) / r_safe;
+        vec3 rd_q = vec3(dot(rd.xy, fwd), dot(rd.xy, right2), rd.z);
+
+        float t0, t1;
+        if (!ray_box(ro_q, rd_q, vec3(-0.85, -0.45, -0.08), vec3(0.85, 0.45, 1.42), t0, t1)) {
+            discard;
+        }
+        float t = max(t0, 0.0);
+        bool hit = false;
+        vec2 dm = vec2(0.0);
+        for (int s = 0; s < 32; ++s) {
+            vec3 q = ro_q + rd_q * t;
+            dm = sd_whisk_broom(q, tilt, bristle_flex);
+            if (dm.x < 0.003) {
+                hit = true;
+                break;
+            }
+            t += dm.x * 0.85;
+            if (t > t1) break;
+        }
+        if (!hit) discard;
+
+        vec3 q_hit = ro_q + rd_q * t;
+        const float eps = 0.003;
+        float d_x = sd_whisk_broom(q_hit + vec3(eps, 0.0, 0.0), tilt, bristle_flex).x -
+                    sd_whisk_broom(q_hit - vec3(eps, 0.0, 0.0), tilt, bristle_flex).x;
+        float d_y = sd_whisk_broom(q_hit + vec3(0.0, eps, 0.0), tilt, bristle_flex).x -
+                    sd_whisk_broom(q_hit - vec3(0.0, eps, 0.0), tilt, bristle_flex).x;
+        float d_z = sd_whisk_broom(q_hit + vec3(0.0, 0.0, eps), tilt, bristle_flex).x -
+                    sd_whisk_broom(q_hit - vec3(0.0, 0.0, eps), tilt, bristle_flex).x;
+        vec3 n_q = normalize(vec3(d_x, d_y, d_z));
+        vec3 N_w = normalize(vec3(fwd * n_q.x + right2 * n_q.y, n_q.z));
+        vec3 hit_w = tip_origin + vec3(fwd * q_hit.x + right2 * q_hit.y, q_hit.z) * r_safe;
+
+        vec4 clip_b = u_view_proj * vec4(hit_w, 1.0);
+        gl_FragDepth = clip_b.z / clip_b.w;
+
+        vec3 V_b = -rd;
+        vec3 L_b = normalize(u_light_dir_speed.xyz);
+        vec3 H_b = normalize(V_b + L_b);
+        float NdotL = max(dot(N_w, L_b), 0.0);
+        float spec = pow(max(dot(N_w, H_b), 0.0), 64.0);
+        float mat = dm.y;
+        vec3 col;
+        if (mat < 0.5) {
+            /* Lacquered wooden broom handle */
+            float grain = 0.5 + 0.5 * sin(q_hit.z * 14.0 + q_hit.x * 8.0);
+            vec3 wood = mix(vec3(0.54, 0.28, 0.08), vec3(0.76, 0.44, 0.14), grain * 0.22);
+            col = wood * (0.38 + 0.82 * NdotL) + vec3(1.0, 0.92, 0.78) * spec * 1.1;
+        } else if (mat < 1.5) {
+            /* Classic crimson binding ferrule with gold stitch band */
+            float stitch = exp(-pow((q_hit.z - 0.40) / 0.014, 2.0));
+            vec3 crimson = vec3(0.86, 0.08, 0.10);
+            col = crimson * (0.35 + 0.85 * NdotL) + vec3(1.0, 0.85, 0.25) * stitch * 1.4;
+        } else {
+            /* Golden-straw bristles */
+            float fiber = 0.5 + 0.5 * sin(q_hit.x * 58.0);
+            vec3 straw = mix(vec3(0.72, 0.50, 0.10), vec3(1.00, 0.84, 0.30), fiber);
+            col = straw * (0.40 + 0.85 * NdotL) + vec3(1.0, 0.96, 0.78) * spec * 0.35;
+        }
+        out_hdr = vec4(col, 1.0);
+        return;
+    }
+
+    if (is_dustpan) {
+        float r_safe = max(radius, 0.01);
+        vec2 fwd = (length(u_marble_quat.xy) > 0.001)
+                       ? normalize(u_marble_quat.xy)
+                       : normalize(vec2(-1.0, 1.0));
+        vec2 right2 = vec2(-fwd.y, fwd.x);
+        float tilt_exit = u_marble_quat.z;
+        float fill = clamp(u_marble_quat.w, 0.0, 1.0);
+        vec3 pan_origin = center - vec3(0.0, 0.0, r_safe * 0.25);
+        vec3 d_o = ro - pan_origin;
+        vec3 ro_q = vec3(dot(d_o.xy, fwd), dot(d_o.xy, right2), d_o.z) / r_safe;
+        vec3 rd_q = vec3(dot(rd.xy, fwd), dot(rd.xy, right2), rd.z);
+        if (tilt_exit > 0.001) {
+            float ang = tilt_exit * 0.28;
+            float ca = cos(ang), sa = sin(ang);
+            ro_q = vec3(ro_q.x * ca + ro_q.z * sa, ro_q.y, -ro_q.x * sa + ro_q.z * ca);
+            rd_q = vec3(rd_q.x * ca + rd_q.z * sa, rd_q.y, -rd_q.x * sa + rd_q.z * ca);
+        }
+
+        float t0, t1;
+        if (!ray_box(ro_q, rd_q, vec3(-0.55, -0.55, -0.06), vec3(0.85, 0.55, 0.55), t0, t1)) {
+            discard;
+        }
+        float t = max(t0, 0.0);
+        bool hit = false;
+        vec2 dm = vec2(0.0);
+        for (int s = 0; s < 28; ++s) {
+            vec3 q = ro_q + rd_q * t;
+            dm = sd_dustpan(q, fill);
+            if (dm.x < 0.003) {
+                hit = true;
+                break;
+            }
+            t += dm.x * 0.85;
+            if (t > t1) break;
+        }
+        if (!hit) discard;
+
+        vec3 q_hit = ro_q + rd_q * t;
+        const float eps = 0.003;
+        float d_x = sd_dustpan(q_hit + vec3(eps, 0.0, 0.0), fill).x -
+                    sd_dustpan(q_hit - vec3(eps, 0.0, 0.0), fill).x;
+        float d_y = sd_dustpan(q_hit + vec3(0.0, eps, 0.0), fill).x -
+                    sd_dustpan(q_hit - vec3(0.0, eps, 0.0), fill).x;
+        float d_z = sd_dustpan(q_hit + vec3(0.0, 0.0, eps), fill).x -
+                    sd_dustpan(q_hit - vec3(0.0, 0.0, eps), fill).x;
+        vec3 n_q = normalize(vec3(d_x, d_y, d_z));
+        if (tilt_exit > 0.001) {
+            float ang = tilt_exit * 0.28;
+            float ca = cos(ang), sa = sin(ang);
+            n_q = vec3(n_q.x * ca - n_q.z * sa, n_q.y, n_q.x * sa + n_q.z * ca);
+            q_hit = vec3(q_hit.x * ca - q_hit.z * sa, q_hit.y, q_hit.x * sa + q_hit.z * ca);
+        }
+        vec3 N_w = normalize(vec3(fwd * n_q.x + right2 * n_q.y, n_q.z));
+        vec3 hit_w = pan_origin + vec3(fwd * q_hit.x + right2 * q_hit.y, q_hit.z) * r_safe;
+
+        vec4 clip_d = u_view_proj * vec4(hit_w, 1.0);
+        gl_FragDepth = clip_d.z / clip_d.w;
+
+        vec3 V_d = -rd;
+        vec3 L_d = normalize(u_light_dir_speed.xyz);
+        vec3 H_d = normalize(V_d + L_d);
+        float NdotL = max(dot(N_w, L_d), 0.0);
+        float spec = pow(max(dot(N_w, H_d), 0.0), 96.0);
+        vec3 col;
+        if (dm.y < 0.5) {
+            /* Bright enamel slate-silver dustpan */
+            col = vec3(0.38, 0.44, 0.52) * (0.35 + 0.85 * NdotL) + vec3(0.95, 0.98, 1.0) * spec * 1.4;
+        } else {
+            /* Swept blue glass shard heap inside dustpan */
+            float facet = 0.5 + 0.5 * sin(q_hit.x * 46.0 + q_hit.y * 52.0);
+            col = vec3(0.06, 0.34, 1.0) * (0.55 + 0.85 * NdotL) +
+                  vec3(0.28, 0.82, 1.0) * facet * 1.8 +
+                  vec3(1.0) * spec * 2.5;
+        }
+        out_hdr = vec4(col, 1.0);
+        return;
+    }
+
+    if (is_acid || is_popup) {
         float phase_t = clamp(u_marble_quat.z, 0.0, 1.0);
         int phase = int(floor(u_marble_quat.w + 0.5));
         vec3 radii = vec3(radius);
-        if (is_muncher) radii.z *= 0.90;
         if (is_acid) radii.z *= 0.32;
         if (is_popup) radii.z *= 0.86;
 
@@ -181,52 +634,7 @@ void main() {
         float rim_actor = pow(1.0 - NdotV_actor, is_acid ? 2.2 : 4.2);
         vec3 actor_color = vec3(0.0);
 
-        if (is_muncher) {
-            /* Obsidian biomechanical tube-maw with a phase-driven iris and teeth. */
-            vec2 facing_xy = u_marble_quat.xy;
-            float facing_len = length(facing_xy);
-            if (facing_len < 0.001) facing_xy = vec2(0.0, 1.0);
-            else facing_xy /= facing_len;
-            vec3 facing = normalize(vec3(facing_xy, 0.12));
-            vec3 right_axis = normalize(vec3(-facing.y, facing.x, 0.0));
-            vec3 up_axis = normalize(cross(right_axis, facing));
-            float front = dot(N_actor, facing);
-            vec2 mouth_uv = vec2(dot(N_actor, right_axis),
-                                 dot(N_actor, up_axis));
-            float mouth_r = length(mouth_uv);
-            float mouth_angle = atan(mouth_uv.y, mouth_uv.x);
-            float opening = 0.14;
-            if (phase == 1) opening = mix(0.20, 1.0, phase_t);
-            else if (phase == 2 || phase == 4) opening = 1.0;
-            else if (phase == 3) opening = 1.0 - 0.72 * phase_t;
-            float aperture = mix(0.25, 0.52, opening);
-            float front_mask = smoothstep(0.18, 0.62, front);
-            float mouth_mask = (1.0 - smoothstep(aperture - 0.055,
-                                                  aperture + 0.035,
-                                                  mouth_r)) * front_mask;
-            float iris_ring = exp(-pow((mouth_r - aperture) / 0.055, 2.0)) *
-                              front_mask;
-            float tooth_ring = exp(-pow((mouth_r - aperture * 0.76) / 0.060, 2.0));
-            float teeth = pow(max(cos(mouth_angle * 6.0), 0.0), 11.0) *
-                          tooth_ring * front_mask;
-            float rib = 0.5 + 0.5 * sin(mouth_angle * 8.0 +
-                                        N_actor.z * 11.0 -
-                                        u_camera_pos_time.w * 1.8);
-            vec3 shell = mix(vec3(0.010, 0.014, 0.022),
-                             vec3(0.045, 0.085, 0.095), rib * 0.46);
-            vec3 throat = mix(vec3(0.02, 0.24, 0.19),
-                              vec3(0.85, 0.02, 0.28), opening);
-            actor_color = shell * (0.20 + 0.80 * NdotL_actor) +
-                          vec3(0.75, 0.92, 1.0) * spec_actor * 2.4 +
-                          mix(vec3(0.08, 1.00, 0.82),
-                              vec3(1.00, 0.10, 0.48), opening) *
-                              (iris_ring * 3.4 + rim_actor * 0.30) +
-                          vec3(1.0, 0.82, 0.38) * teeth * 3.2;
-            actor_color = mix(actor_color,
-                              throat * (0.22 + 4.2 *
-                              (1.0 - mouth_r / max(aperture, 0.001))),
-                              mouth_mask * 0.92);
-        } else if (is_acid) {
+        if (is_acid) {
             /* Luminous living acid: low viscous ellipsoid, turbulent skin, hot rim. */
             vec3 local = (hit_actor - center) / radii;
             float wave = 0.5 + 0.5 * sin((local.x + local.y * 0.73) * 15.0 +

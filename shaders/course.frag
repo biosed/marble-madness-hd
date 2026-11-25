@@ -654,28 +654,17 @@ void main() {
         }
 
         if (hazard_type == 0) {
-            /* Biomechanical Muncher: directed suction rings and attack-sector spokes. */
+            /* NES Emerald Marble Muncher: grounded emerald floor bounce and hop ripple. */
             float attack = (hazard_phase == 1) ? phase_t :
                            ((hazard_phase == 2 || hazard_phase == 4) ? 1.0 :
-                           ((hazard_phase == 3) ? (1.0 - phase_t) : 0.12));
-            vec2 facing = normalize(ha.xy + vec2(0.0001, 0.0));
-            vec2 radial = (d_xy > 0.001) ? rel / d_xy : facing;
-            float forward = 0.5 + 0.5 * dot(radial, facing);
-            float wave_r = base_r * (1.45 + 2.2 *
-                           fract(u_camera_pos_time.w * (0.55 + attack) - phase_t));
-            float suction_ring = exp(-pow((d_xy - wave_r) /
-                                          max(0.045, base_r * 0.10), 2.0));
-            float spoke = pow(abs(dot(radial, vec2(-facing.y, facing.x))), 8.0) *
-                          exp(-max(0.0, d_xy - base_r) * 1.35);
-            float edge_flash = phase_edge * exp(-pow((d_xy - base_r * 1.5) /
-                                                     max(0.05, base_r * 0.12), 2.0));
-            vec3 suction_col = mix(vec3(0.08, 0.95, 0.86),
-                                   vec3(1.00, 0.18, 0.62), forward);
-            emissive += suction_col * (suction_ring * (0.28 + 1.35 * attack) +
-                                       spoke * 0.32 * attack + edge_flash * 2.1);
-            local_spill += suction_col * exp(-d_xy * d_xy /
-                                             (base_r * base_r * 5.5)) *
-                           (0.10 + 0.55 * attack);
+                           ((hazard_phase == 3) ? (1.0 - phase_t) : 0.15));
+            float edge_flash = phase_edge * exp(-pow((d_xy - base_r * 1.45) /
+                                                     max(0.05, base_r * 0.14), 2.0));
+            vec3 emerald_spill = vec3(0.05, 0.84, 0.20);
+            emissive += emerald_spill * edge_flash * 1.4;
+            local_spill += emerald_spill * exp(-d_xy * d_xy /
+                                               (base_r * base_r * 4.2)) *
+                           (0.14 + 0.36 * attack);
         } else if (hazard_type == 1) {
             /* Living acid: the floor itself becomes the glossy, luminous moving pool. */
             float pool = 1.0 - smoothstep(hp.w * 0.82, hp.w * 1.12, d_xy);

@@ -4181,6 +4181,27 @@ bool hd_gpu_parse_pose_preview(const char *text,
     return true;
 }
 
+static bool hd_gpu_parse_shatter_preview(const char *text, float *out_u)
+{
+    char *endptr = NULL;
+    float value;
+
+    if (text == NULL || out_u == NULL || text[0] == '\0') {
+        return false;
+    }
+    if (isspace((unsigned char)text[0]) || text[0] == '-' || text[0] == '+') {
+        return false;
+    }
+    errno = 0;
+    value = strtof(text, &endptr);
+    if (endptr == text || endptr == NULL || *endptr != '\0' ||
+        errno == ERANGE || !isfinite(value) || signbit(value) != 0) {
+        return false;
+    }
+    *out_u = clamp_f(value, 0.0f, 0.99f);
+    return true;
+}
+
 float hd_gpu_marble_depth_bias_meters(float marble_radius)
 {
     if (!isfinite(marble_radius) || marble_radius <= 0.0f) {
@@ -4708,6 +4729,188 @@ static bool compute_splash_scene_pose(const RenderView *view,
     return true;
 }
 
+static void render_shatter_sweep_up(HdGpuState *st,
+                                    const RenderView *view,
+                                    SDL_GPUCommandBuffer *cmd,
+                                    SDL_GPURenderPass *pass,
+                                    MarbleVertUBO *mv_ubo,
+                                    MarbleFragUBO *mf_ubo,
+                                    Vec3 shatter_pos,
+                                    float marble_radius,
+                                    float u_sh)
+{
+    const float sr_x = -MARBLE_SCREEN_AXIS;
+    const float sr_y = MARBLE_SCREEN_AXIS;
+    const float sd_x = MARBLE_SCREEN_AXIS;
+    const float sd_y = MARBLE_SCREEN_AXIS;
+    float floor_h = shatter_pos.z - marble_radius;
+    float render_floor_z;
+    float u_crack = clamp_f(u_sh / 0.18f, 0.0f, 1.0f);
+    float settle = u_crack * u_crack * (3.0f - 2.0f * u_crack);
+    float w_sw = clamp_f((u_sh - 0.16f) / 0.72f, 0.0f, 1.0f);
+    float sweep_push_r = (-1.15f + 2.55f * w_sw) * marble_radius;
+    float pan_fill = 0.0f;
+    int sh_i;
+
+    native_level_height(view->level, shatter_pos.x, shatter_pos.y, &floor_h, NULL);
+    render_floor_z = hd_gpu_render_z(floor_h);
+
+    /* 1. Broken blue glass fragments: crack onto tile then sweep into dustpan */
+    for (sh_i = 0; sh_i < 10; ++sh_i) {
+        float ang = (float)sh_i * (TAU_F / 10.0f) + 0.31f * (float)(sh_i & 1);
+        float r_init = cosf(ang) * marble_radius * 0.34f;
+        float d_init = sinf(ang) * marble_radius * 0.34f;
+        float r_rest = (-0.88f + 1.56f * ((float)(sh_i % 5) / 4.0f) +
+                        ((sh_i & 1) ? 0.10f : -0.10f)) * marble_radius;
+        float d_rest = (-0.50f + 0.24f * (float)(sh_i / 2)) * marble_radius;
+        float r_pos = r_init + (r_rest - r_init) * settle;
+        float d_pos = d_init + (d_rest - d_init) * settle;
+        float sweep_t = 0.0f;
+        float s_rad;
+        float sx, sy, sz, sh_floor, render_sz;
+        float tumble, ct, st_a;
+        Vec3 ax;
+        float alen;
+
+        if (u_sh > 0.16f && r_pos < sweep_push_r) {
+            sweep_t = clamp_f((sweep_push_r - r_pos) / (1.8f * marble_radius),
+                              0.0f, 1.0f);
+            r_pos = fminf(1.45f * marble_radius, sweep_push_r);
+            d_pos *= (1.0f - 0.65f * sweep_t);
+        }
+        s_rad = marble_radius * (0.31f - 0.03f * settle);
+        if (r_pos > 1.08f * marble_radius) {
+            float fade_in_pan = clamp_f((r_pos - 1.08f * marble_radius) /
+                                        (0.32f * marble_radius), 0.0f, 1.0f);
+            s_rad *= (1.0f - fade_in_pan);
+            pan_fill += 0.10f * fade_in_pan;
+        }
+        if (u_sh > 0.84f) {
+            s_rad *= clamp_f((0.92f - u_sh) / 0.08f, 0.0f, 1.0f);
+        }
+        if (s_rad <= 0.004f) continue;
+
+        sx = shatter_pos.x + sr_x * r_pos + sd_x * d_pos;
+        sy = shatter_pos.y + sr_y * r_pos + sd_y * d_pos;
+        sh_floor = floor_h;
+        native_level_height(view->level, sx, sy, &sh_floor, NULL);
+        sz = shatter_pos.z + (sh_floor + s_rad * 0.42f - shatter_pos.z) * settle +
+             sinf(u_crack * PI_F) * (0.36f + 0.12f * (float)(sh_i % 3)) * marble_radius;
+        render_sz = hd_gpu_render_sphere_center_z(sz, s_rad * 0.5f);
+
+        tumble = u_crack * (4.5f + 1.1f * (float)sh_i) +
+                 sweep_t * (5.2f + (float)sh_i) + (float)sh_i * 1.1f;
+        ct = cosf(tumble * 0.5f);
+        st_a = sinf(tumble * 0.5f);
+        ax = (Vec3){cosf(ang + 1.2f), sinf(ang + 1.2f), 0.55f};
+        alen = sqrtf(ax.x * ax.x + ax.y * ax.y + ax.z * ax.z);
+        ax.x /= alen;
+        ax.y /= alen;
+        ax.z /= alen;
+
+        mv_ubo->marble_pos_radius[0] = sx;
+        mv_ubo->marble_pos_radius[1] = sy;
+        mv_ubo->marble_pos_radius[2] = render_sz;
+        mv_ubo->marble_pos_radius[3] = s_rad;
+        SDL_PushGPUVertexUniformData(cmd, 0, mv_ubo, sizeof(*mv_ubo));
+
+        mf_ubo->marble_pos_radius[0] = sx;
+        mf_ubo->marble_pos_radius[1] = sy;
+        mf_ubo->marble_pos_radius[2] = render_sz;
+        mf_ubo->marble_pos_radius[3] = -(2.0f + s_rad);
+        mf_ubo->marble_quat[0] = ax.x * st_a;
+        mf_ubo->marble_quat[1] = ax.y * st_a;
+        mf_ubo->marble_quat[2] = ax.z * st_a;
+        mf_ubo->marble_quat[3] = ct;
+        SDL_PushGPUFragmentUniformData(cmd, 0, mf_ubo, sizeof(*mf_ubo));
+        SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
+    }
+
+    /* 2. Dustpan receiving swept crystal pile (u_sh in [0.10, 0.96]) */
+    if (u_sh >= 0.10f && u_sh <= 0.96f) {
+        float pan_scale = clamp_f(marble_radius * 1.75f, 0.08f, 1.85f);
+        float enter_p = clamp_f((0.18f - u_sh) / 0.08f, 0.0f, 1.0f);
+        float exit_p = clamp_f((u_sh - 0.84f) / 0.12f, 0.0f, 1.0f);
+        float pan_lift = marble_radius * (1.45f * enter_p * enter_p +
+                                          1.90f * exit_p * exit_p);
+        float pan_x = shatter_pos.x + sr_x * (1.62f * marble_radius);
+        float pan_y = shatter_pos.y + sr_y * (1.62f * marble_radius);
+        float pan_z = render_floor_z + pan_lift + pan_scale * 0.25f;
+
+        mv_ubo->marble_pos_radius[0] = pan_x;
+        mv_ubo->marble_pos_radius[1] = pan_y;
+        mv_ubo->marble_pos_radius[2] = pan_z;
+        mv_ubo->marble_pos_radius[3] = pan_scale * 1.15f;
+        SDL_PushGPUVertexUniformData(cmd, 0, mv_ubo, sizeof(*mv_ubo));
+
+        mf_ubo->marble_pos_radius[0] = pan_x;
+        mf_ubo->marble_pos_radius[1] = pan_y;
+        mf_ubo->marble_pos_radius[2] = pan_z;
+        mf_ubo->marble_pos_radius[3] = -(14.0f + pan_scale);
+        mf_ubo->marble_quat[0] = sr_x;
+        mf_ubo->marble_quat[1] = sr_y;
+        mf_ubo->marble_quat[2] = exit_p;
+        mf_ubo->marble_quat[3] = fmaxf(pan_fill, w_sw);
+        SDL_PushGPUFragmentUniformData(cmd, 0, mf_ubo, sizeof(*mf_ubo));
+        SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
+    }
+
+    /* 3. Whisk broom sweeping 3 brisk NES strokes across the shard pile */
+    if (u_sh >= 0.12f && u_sh <= 0.96f) {
+        float broom_scale = clamp_f(marble_radius * 2.55f, 0.10f, 1.85f);
+        float b_sw = clamp_f((u_sh - 0.14f) / 0.72f, 0.0f, 1.0f);
+        float stroke_f = b_sw * 3.0f;
+        float stroke_idx = floorf(fminf(stroke_f, 2.999f));
+        float stroke_p = stroke_f - stroke_idx;
+        float start_r = (-1.40f + 0.36f * stroke_idx) * marble_radius;
+        float end_r = (0.68f + 0.10f * stroke_idx) * marble_radius;
+        float next_start_r = (-1.40f + 0.36f * fminf(stroke_idx + 1.0f, 2.0f)) *
+                             marble_radius;
+        float enter_b = clamp_f((0.18f - u_sh) / 0.06f, 0.0f, 1.0f);
+        float exit_b = clamp_f((u_sh - 0.86f) / 0.10f, 0.0f, 1.0f);
+        float broom_r;
+        float stroke_lift;
+        float bristle_flex;
+        float broom_x, broom_y, broom_z;
+
+        if (stroke_p <= 0.68f) {
+            float push_t = stroke_p / 0.68f;
+            float smooth_push = push_t * push_t * (3.0f - 2.0f * push_t);
+            broom_r = start_r + (end_r - start_r) * smooth_push;
+            stroke_lift = 0.0f;
+            bristle_flex = sinf(push_t * PI_F) * 0.95f;
+        } else {
+            float ret_t = (stroke_p - 0.68f) / 0.32f;
+            float smooth_ret = ret_t * ret_t * (3.0f - 2.0f * ret_t);
+            broom_r = end_r + (next_start_r - end_r) * smooth_ret;
+            stroke_lift = sinf(ret_t * PI_F) * 0.44f * marble_radius;
+            bristle_flex = -0.35f * sinf(ret_t * PI_F);
+        }
+        stroke_lift += marble_radius * (1.55f * enter_b * enter_b +
+                                        2.10f * exit_b * exit_b);
+        broom_x = shatter_pos.x + sr_x * broom_r;
+        broom_y = shatter_pos.y + sr_y * broom_r;
+        broom_z = render_floor_z + stroke_lift + broom_scale * 0.58f;
+
+        mv_ubo->marble_pos_radius[0] = broom_x;
+        mv_ubo->marble_pos_radius[1] = broom_y;
+        mv_ubo->marble_pos_radius[2] = broom_z;
+        mv_ubo->marble_pos_radius[3] = broom_scale * 0.88f;
+        SDL_PushGPUVertexUniformData(cmd, 0, mv_ubo, sizeof(*mv_ubo));
+
+        mf_ubo->marble_pos_radius[0] = broom_x;
+        mf_ubo->marble_pos_radius[1] = broom_y;
+        mf_ubo->marble_pos_radius[2] = broom_z;
+        mf_ubo->marble_pos_radius[3] = -(12.0f + broom_scale);
+        mf_ubo->marble_quat[0] = sr_x;
+        mf_ubo->marble_quat[1] = sr_y;
+        mf_ubo->marble_quat[2] = -0.30f + 0.22f * bristle_flex;
+        mf_ubo->marble_quat[3] = bristle_flex;
+        SDL_PushGPUFragmentUniformData(cmd, 0, mf_ubo, sizeof(*mf_ubo));
+        SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
+    }
+}
+
 /* --- Core Multi-Pass Linear HDR Frame Execution --- */
 
 static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
@@ -4732,8 +4935,12 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
     const char *hazard_preview = SDL_getenv("MARBLE_HAZARD_PREVIEW");
     const char *splash_preview = SDL_getenv("MARBLE_SPLASH_PREVIEW");
     const char *pose_preview = SDL_getenv("MARBLE_POSE_PREVIEW");
+    const char *shatter_preview = SDL_getenv("MARBLE_SHATTER_PREVIEW");
     bool dizzy_preview_mode = (SDL_getenv("MARBLE_DIZZY_PREVIEW") != NULL);
     float dizzy_visual_time = dizzy_preview_mode ? 0.8f : view->dizzy_time;
+    float preview_shatter_u = 0.0f;
+    bool shatter_preview_mode = hd_gpu_parse_shatter_preview(
+        shatter_preview, &preview_shatter_u);
     bool hazard_preview_mode = false;
     float pose_x_cells = 0.0f, pose_y_cells = 0.0f, pose_z_world = 0.0f;
     bool pose_has_z = false;
@@ -4790,9 +4997,10 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
 
     /* Developer capture hook: frame the first live authoritative hazard. */
     if (hazard_preview != NULL && hazard_preview[0] != '\0' &&
-        view->hazards != NULL && view->level->hazards != NULL) {
+        view->hazards != NULL && view->level != NULL) {
         size_t preview_count = view->hazard_count;
-        if (preview_count > view->level->hazard_count) {
+        if (view->level->hazards != NULL &&
+            preview_count > view->level->hazard_count) {
             preview_count = view->level->hazard_count;
         }
         if (preview_count > NATIVE_GAME_MAX_HAZARDS) {
@@ -4801,13 +5009,13 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         for (i = 0; i < preview_count; ++i) {
             if (view->hazards[i].active) {
                 const NativeHazardState *hazard = &view->hazards[i];
-                const NativeHazardSpec *spec = &view->level->hazards[i];
+                NativeHazardSpec spec = view_hazard_spec(view, i);
                 hazard_preview_center = lerp_vec3(hazard->previous_position,
                                                   hazard->position,
                                                   view->interpolation_alpha);
                 hazard_preview_radius = hazard->effective_radius > 0.01f
                                             ? hazard->effective_radius
-                                            : spec->radius;
+                                            : spec.radius;
                 hazard_preview_dir = hazard_visual_direction(view, i,
                                                              hazard_preview_center);
                 if (hazard->type == HAZARD_ACID_OOZE) {
@@ -5022,7 +5230,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         target = splash_pose.camera_target;
         eye = splash_pose.camera_eye;
     } else if (hazard_preview_mode) {
-        float framing = fmaxf(0.72f, hazard_preview_radius);
+        float framing = fmaxf(0.42f, hazard_preview_radius);
         target = hazard_preview_center;
         eye = (Vec3){
             target.x + hazard_preview_dir.x * framing * 15.0f,
@@ -5211,6 +5419,23 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         Vec3 render_steelie_pos =
             hd_gpu_render_sphere_center(steelie_pos, steelie_rad);
         Vec3 render_finish_center = hd_gpu_render_point(finish_center);
+        bool shatter_visual_active =
+            !look_target_mode && !splash_active &&
+            (view->shatter_time > 0.0f || shatter_preview_mode);
+        float shatter_visual_u = shatter_preview_mode
+                                     ? preview_shatter_u
+                                     : clamp_f((0.65f - view->shatter_time) / 0.65f,
+                                               0.0f, 1.0f);
+        Vec3 shatter_visual_pos =
+            shatter_preview_mode ? marble_pos : view->shatter_position;
+        float capture_gulp_scale = 1.0f;
+        if (!splash_active && view->player_captured &&
+            view->hazard_capture_duration > 0.0001f) {
+            float cap_p = clamp_f(1.0f - view->hazard_capture_time /
+                                             view->hazard_capture_duration,
+                                  0.0f, 1.0f);
+            capture_gulp_scale = clamp_f(1.0f - cap_p * 1.65f, 0.0f, 1.0f);
+        }
 
         memset(&cti, 0, sizeof(cti));
         cti.texture = st->tex_hdr;
@@ -5243,7 +5468,11 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         sf_ubo.marble_pos_radius[1] = render_marble_pos.y;
         sf_ubo.marble_pos_radius[2] = render_marble_pos.z;
         sf_ubo.marble_pos_radius[3] =
-            (!splash_active && view->marble_hidden) ? 0.0f : marble_radius;
+            (!splash_active &&
+             (view->marble_hidden || shatter_visual_active ||
+              capture_gulp_scale <= 0.02f))
+                ? 0.0f
+                : marble_radius * capture_gulp_scale;
         sf_ubo.light_dir_speed[0] = light_dir.x;
         sf_ubo.light_dir_speed[1] = light_dir.y;
         sf_ubo.light_dir_speed[2] = light_dir.z;
@@ -5380,64 +5609,25 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         mv_ubo.shape_scale[3] = 0.0f;
         memcpy(mf_ubo.shape_scale, mv_ubo.shape_scale, sizeof(mf_ubo.shape_scale));
 
-        if (!look_target_mode && view->shatter_time > 0.0f) {
-            /* Shatter Effect (18:44 backlog item 4): 10 flying faceted refractive glass shards */
-            float t_sh = clamp_f(0.65f - view->shatter_time, 0.0f, 0.65f);
-            float u_sh = t_sh / 0.65f;
-            int sh_i;
-            for (sh_i = 0; sh_i < 10; ++sh_i) {
-                float ang = (float)sh_i * (TAU_F / 10.0f) + 0.37f * (float)(sh_i & 1);
-                float elev = 0.35f + 0.28f * (float)(sh_i % 3);
-                float v_out = (2.8f + 0.45f * (float)(sh_i % 4)) * cosf(elev);
-                float v_up  = (3.4f + 0.55f * (float)(sh_i % 3)) * sinf(elev);
-                float sx = view->shatter_position.x + cosf(ang) * v_out * t_sh;
-                float sy = view->shatter_position.y + sinf(ang) * v_out * t_sh;
-                float sz = view->shatter_position.z + v_up * t_sh - 7.8f * t_sh * t_sh;
-                float floor_h = view->shatter_position.z - marble_radius;
-                float s_rad = marble_radius * (0.36f - 0.14f * u_sh);
-                float render_sz;
-                float tumble = t_sh * (8.5f + 1.7f * (float)sh_i) + (float)sh_i * 1.1f;
-                float ct = cosf(tumble * 0.5f), st_a = sinf(tumble * 0.5f);
-                Vec3 ax = {cosf(ang + 1.2f), sinf(ang + 1.2f), 0.5f};
-                float alen = sqrtf(ax.x * ax.x + ax.y * ax.y + ax.z * ax.z);
-                ax.x /= alen; ax.y /= alen; ax.z /= alen;
-
-                if (native_level_height(view->level, sx, sy, &floor_h, NULL)) {
-                    if (sz < floor_h + s_rad * 0.5f) {
-                        sz = floor_h + s_rad * 0.5f + fabsf(sz - (floor_h + s_rad * 0.5f)) * 0.35f;
-                    }
-                }
-                render_sz = hd_gpu_render_sphere_center_z(sz, s_rad * 0.5f);
-
-                mv_ubo.marble_pos_radius[0] = sx;
-                mv_ubo.marble_pos_radius[1] = sy;
-                mv_ubo.marble_pos_radius[2] = render_sz;
-                mv_ubo.marble_pos_radius[3] = s_rad;
-                SDL_PushGPUVertexUniformData(cmd, 0, &mv_ubo, sizeof(mv_ubo));
-
-                mf_ubo.marble_pos_radius[0] = sx;
-                mf_ubo.marble_pos_radius[1] = sy;
-                mf_ubo.marble_pos_radius[2] = render_sz;
-                mf_ubo.marble_pos_radius[3] = -(2.0f + s_rad); /* (-4, -2] selects glass shard */
-                mf_ubo.marble_quat[0] = ax.x * st_a;
-                mf_ubo.marble_quat[1] = ax.y * st_a;
-                mf_ubo.marble_quat[2] = ax.z * st_a;
-                mf_ubo.marble_quat[3] = ct;
-                SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
-                SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
-            }
-        } else if (!view->marble_hidden) {
+        if (shatter_visual_active) {
+            render_shatter_sweep_up(st, view, cmd, pass, &mv_ubo, &mf_ubo,
+                                    shatter_visual_pos, marble_radius,
+                                    shatter_visual_u);
+        } else if (!view->marble_hidden && capture_gulp_scale > 0.02f) {
             /* The arcade stun holds the marble still; never add presentation jitter. */
             float squash_phase = st->dizzy_hit_time > 0.0f
                                      ? sinf((st->dizzy_hit_time / 0.12f) * PI_F)
                                      : 0.0f;
             float squash_z = 1.0f - 0.18f * squash_phase;
             float squash_xy = 1.0f + 0.08f * squash_phase;
+            float gulp_r = sf_ubo.marble_pos_radius[3];
             mv_ubo.marble_pos_radius[0] = sf_ubo.marble_pos_radius[0];
             mv_ubo.marble_pos_radius[1] = sf_ubo.marble_pos_radius[1];
-            mv_ubo.marble_pos_radius[2] = sf_ubo.marble_pos_radius[2] -
-                                          marble_radius * (1.0f - squash_z);
-            mv_ubo.marble_pos_radius[3] = sf_ubo.marble_pos_radius[3];
+            mv_ubo.marble_pos_radius[2] =
+                sf_ubo.marble_pos_radius[2] -
+                marble_radius * (1.0f - squash_z) -
+                marble_radius * 0.30f * (1.0f - capture_gulp_scale);
+            mv_ubo.marble_pos_radius[3] = gulp_r;
             mv_ubo.shape_scale[0] = squash_xy;
             mv_ubo.shape_scale[1] = squash_xy;
             mv_ubo.shape_scale[2] = squash_z;
@@ -5576,7 +5766,7 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                     encoded_radius = -(8.0f + h_radius);
                 } else {
                     render_hz = hd_gpu_render_sphere_center_z(h_pos.z, h_radius);
-                    visual_bound = h_radius * 1.16f;
+                    visual_bound = h_radius * 1.95f;
                     encoded_radius = -(4.0f + h_radius);
                 }
 
