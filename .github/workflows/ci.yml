@@ -22,9 +22,10 @@ jobs:
             build-essential pkg-config python3 cmake ninja-build \
             ca-certificates curl gpg \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
-            libxi-dev libxfixes-dev libxss-dev libwayland-dev \
+            libxi-dev libxfixes-dev libxss-dev libxtst-dev libwayland-dev \
             libxkbcommon-dev libdecor-0-dev libasound2-dev \
-            libpulse-dev libdbus-1-dev libudev-dev libgl-dev libvulkan-dev
+            libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev \
+            libgl-dev libvulkan-dev
           if apt-cache show glslc >/dev/null 2>&1; then
             sudo apt-get install -y --no-install-recommends glslc
           else
