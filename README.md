@@ -64,7 +64,7 @@ A standalone, **100% ROM-free** Linux-native HD rebuild of all six Arcade *Marbl
 
 ### Dependencies
 
-You need a **C11 compiler**, **`pkg-config`**, **Python 3**, **`glslc`** (Vulkan shader compiler from `shaderc`), and **SDL3** (`>= 3.2`).
+You need a **C11 compiler**, **`pkg-config`**, **Python 3**, **`glslc`** (Vulkan shader compiler from `shaderc`), and **SDL3** (`>= 3.4`).
 
 - **Fedora / Bazzite**:
   ```sh
