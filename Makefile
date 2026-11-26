@@ -570,7 +570,7 @@ dist: CFLAGS := $(filter-out -Werror,$(CFLAGS))
 dist: dist-core
 	rm -f -- $(DIST_ARCHIVE)
 ifeq ($(OS),Windows_NT)
-	PYTHONDONTWRITEBYTECODE=1 python3 -c "import shutil; shutil.make_archive('$(basename $(DIST_ARCHIVE))', 'zip', '$(dir $(DIST_ROOT))', '$(notdir $(DIST_ROOT))')"
+	cd $(dir $(DIST_ROOT)) && PYTHONDONTWRITEBYTECODE=1 python3 -c "import shutil; shutil.make_archive('$(notdir $(basename $(DIST_ARCHIVE)))', 'zip', '.', '$(notdir $(DIST_ROOT))')"
 else
 	tar -C $(dir $(DIST_ROOT)) -czf $(DIST_ARCHIVE) $(notdir $(DIST_ROOT))
 endif
