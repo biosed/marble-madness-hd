@@ -1245,7 +1245,7 @@ static void mb_add_mitered_edge_rail_segment(MeshBuilder *mb, Vec3 a, Vec3 b,
                                              bool cap_a, bool cap_b,
                                              float r, float g, float bl)
 {
-    const float w = 0.026f;
+    const float w = 0.036f;
     float tx = -out_ny;
     float ty = out_nx;
     float s_out_a = (float)miter_a * w;
@@ -1928,7 +1928,7 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
             native_course_patch_requires_authored_fascia(asset, patch);
         float deck_thick = is_bridge ? native_course_q_to_float(patch->deck_thickness_q) : 3.0f;
         bool patch_has_rail_flags = false;
-        float min_x = 1e9f, min_y = 1e9f, max_x = -1e9f, max_y = -1e9f, sum_z = 0.0f;
+        float min_x = 1e9f, min_y = 1e9f, min_z = 1e9f, max_x = -1e9f, max_y = -1e9f, sum_z = 0.0f;
         uint32_t active_cells = 0;
         uint32_t row, col;
 
@@ -1980,6 +1980,11 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                 if (base_c[0].y < min_y) min_y = base_c[0].y;
                 if (base_c[3].x > max_x) max_x = base_c[3].x;
                 if (base_c[3].y > max_y) max_y = base_c[3].y;
+                for (int ci = 0; ci < 4; ++ci) {
+                    if (base_c[ci].z > -100.0f && base_c[ci].z < min_z) {
+                        min_z = base_c[ci].z;
+                    }
+                }
                 sum_z += 0.25f * (base_c[0].z + base_c[1].z + base_c[2].z + base_c[3].z);
                 ++active_cells;
 
@@ -2213,7 +2218,9 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
             proxy.y0 = min_y;
             proxy.x1 = max_x;
             proxy.y1 = max_y;
-            proxy.z = sum_z / (float)active_cells;
+            proxy.z = (arcade_race_mesh && min_z < 1e8f)
+                          ? min_z
+                          : (sum_z / (float)active_cells);
             course_style_linear_rgb(NULL, patch, 1u, &r, &g, &b, &mat);
             mb_add_tapered_hull(mb, &proxy, r, g, b);
         }
@@ -4167,6 +4174,64 @@ static void draw_splash_screen_ui(UiBatch *b, const RenderView *view,
     }
 }
 
+static float compute_course_stage_progress(const RenderView *view)
+{
+    if (view == NULL || view->level == NULL) return 0.0f;
+    if (view->mode == GAME_FINISHED) return 1.0f;
+    if (view->level->course != NULL &&
+        view->level->course->route != NULL &&
+        view->level->course->route_count >= 2) {
+        const NativeCourseAsset *course = view->level->course;
+        float mx = view->marble_position.x;
+        float my = view->marble_position.y;
+        float mz = view->marble_position.z - view->marble_radius;
+        float total_arc = 0.0f;
+        float best_arc = 0.0f;
+        float best_d2 = 1e30f;
+        size_t k;
+
+        for (k = 0; k + 1 < course->route_count; ++k) {
+            const NativeCourseRouteNode *n0 = &course->route[k];
+            const NativeCourseRouteNode *n1 = &course->route[k + 1];
+            float x0 = native_course_q_to_float(n0->x_q);
+            float y0 = native_course_q_to_float(n0->y_q);
+            float z0 = native_course_q_to_float(n0->z_q);
+            float x1 = native_course_q_to_float(n1->x_q);
+            float y1 = native_course_q_to_float(n1->y_q);
+            float z1 = native_course_q_to_float(n1->z_q);
+            float vx = x1 - x0;
+            float vy = y1 - y0;
+            float seg_len = hypotf(vx, vy);
+            float seg_w = fminf(seg_len, 2.5f);
+            float denom = vx * vx + vy * vy;
+            float t = denom > 1e-6f
+                          ? clamp_f(((mx - x0) * vx + (my - y0) * vy) / denom,
+                                    0.0f, 1.0f)
+                          : 0.0f;
+            float px = x0 + t * vx;
+            float py = y0 + t * vy;
+            float pz = z0 + t * (z1 - z0);
+            float dx = mx - px;
+            float dy = my - py;
+            float dz = mz - pz;
+            float d2 = dx * dx + dy * dy + 0.18f * dz * dz;
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                best_arc = total_arc + t * seg_w;
+            }
+            total_arc += seg_w;
+        }
+        return total_arc > 1e-4f ? clamp_f(best_arc / total_arc, 0.0f, 1.0f)
+                                 : 0.0f;
+    }
+    if (view->level->surface_count > 1) {
+        return clamp_f((float)view->current_surface /
+                           (float)(view->level->surface_count - 1),
+                       0.0f, 1.0f);
+    }
+    return 0.0f;
+}
+
 static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
                                    int width, int height,
                                    bool splash_active, float splash_t)
@@ -4195,11 +4260,7 @@ static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
         return b.count;
     }
 
-    if (view->level->surface_count > 1) {
-        progress = clamp_f((float)view->current_surface /
-                               (float)(view->level->surface_count - 1),
-                           0.0f, 1.0f);
-    }
+    progress = compute_course_stage_progress(view);
 
     /* Left Glassmorphic Capsule: Course Name & Progress Pill */
     ui_glass_panel(&b, margin, margin, left_w, panel_h, 16.0f * s, 0.88f, 0.70f, 0.34f, 0.95f);
@@ -6002,33 +6063,43 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
         }
 
-        /* Draw static 3D warp / tube intake & exit portals for Beginner (race 1) and Intermediate (race 2). */
+        /* Draw static 3D warp/tube portals (Beginner & Intermediate) and Silly's catapult launch pad. */
         if (!look_target_mode && !splash_active &&
             view->level != NULL && view->level->has_arcade_race &&
-            (view->level->arcade_race == 1u || view->level->arcade_race == 2u)) {
+            (view->level->arcade_race == 1u ||
+             view->level->arcade_race == 2u ||
+             view->level->arcade_race == 4u)) {
             typedef struct WarpPortalVisual {
                 float x, y, z, r;
                 float dir_x, dir_y, is_exit;
             } WarpPortalVisual;
             static const WarpPortalVisual beginner_portals[] = {
-                {16.250f, 19.500f, -6.2500f, 0.26f,  0.0f, -1.0f, 0.0f},
+                {16.250f, 19.600f, -6.2500f, 0.25f,  0.0f, -1.0f, 0.0f},
                 {16.375f, 15.625f, -5.0625f, 0.26f,  1.0f,  0.0f, 1.0f},
-                {20.375f, 21.625f, -6.5000f, 0.26f,  0.0f,  1.0f, 0.0f},
-                {21.625f, 21.625f, -6.5000f, 0.26f,  0.0f,  1.0f, 0.0f},
+                {20.375f, 21.515f, -6.5000f, 0.25f,  0.0f,  1.0f, 0.0f},
+                {21.625f, 21.515f, -6.5000f, 0.25f,  0.0f,  1.0f, 0.0f},
                 {20.875f, 23.125f, -8.0000f, 0.26f,  0.0f,  1.0f, 1.0f},
             };
             static const WarpPortalVisual intermediate_portals[] = {
-                {18.875f, 18.375f, -2.0000f, 0.28f,  1.0f,  0.0f, 0.0f},
-                {18.875f, 20.000f, -2.0000f, 0.28f,  1.0f,  0.0f, 0.0f},
-                {20.625f, 19.375f, -7.3750f, 0.28f,  0.0f,  1.0f, 1.0f},
+                {18.775f, 18.375f, -2.0000f, 0.26f,  1.0f,  0.0f, 0.0f},
+                {18.775f, 20.000f, -2.0000f, 0.26f,  1.0f,  0.0f, 0.0f},
+                {20.625f, 19.375f, -7.3750f, 0.27f,  0.0f,  1.0f, 1.0f},
+            };
+            static const WarpPortalVisual silly_portals[] = {
+                {22.000f, 22.250f, -4.3750f, 0.36f, -0.70710678f, -0.70710678f, 2.0f},
             };
             const WarpPortalVisual *portals =
-                view->level->arcade_race == 1u ? beginner_portals
-                                               : intermediate_portals;
+                view->level->arcade_race == 1u
+                    ? beginner_portals
+                    : (view->level->arcade_race == 2u ? intermediate_portals
+                                                      : silly_portals);
             size_t portal_count =
                 view->level->arcade_race == 1u
                     ? sizeof(beginner_portals) / sizeof(beginner_portals[0])
-                    : sizeof(intermediate_portals) / sizeof(intermediate_portals[0]);
+                    : (view->level->arcade_race == 2u
+                           ? sizeof(intermediate_portals) /
+                                 sizeof(intermediate_portals[0])
+                           : sizeof(silly_portals) / sizeof(silly_portals[0]));
             size_t p_i;
 
             mv_ubo.shape_scale[0] = 1.0f;

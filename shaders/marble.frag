@@ -264,24 +264,24 @@ vec2 sd_warp_portal(vec3 q, float is_exit) {
     float r_xy = length(q.xy);
     float d_shell = 1e6;
     if (is_exit < 0.5) {
-        /* Ribbed ultraviolet/bronze intake funnel flush on deck (z in [0, 0.56]) */
-        float cyl = max(r_xy - 0.86, max(-q.z, q.z - 0.52));
-        float lip = length(vec2(r_xy - 0.90, q.z - 0.50)) - 0.11;
+        /* Tilted low-entry pneumatic intake funnel flush on deck */
+        float rim_h = 0.42 - 0.13 * clamp(-q.x, -1.0, 1.0);
+        float cyl = max(r_xy - 0.88, max(-q.z, q.z - rim_h));
+        float lip = length(vec2(r_xy - 0.90, q.z - rim_h + 0.02)) - 0.095;
         d_shell = min(cyl, lip);
         for (int k = 0; k < 3; ++k) {
-            float zk = 0.10 + float(k) * 0.15;
-            float rk = 0.90 + float(k) * 0.03;
-            float d_rib = length(vec2(r_xy - rk, q.z - zk)) - 0.068;
-            d_shell = min(d_shell, d_rib);
+            float zk = 0.08 + float(k) * 0.11;
+            float rk = 0.90 + float(k) * 0.025;
+            float d_rib = length(vec2(r_xy - rk, q.z - zk)) - 0.055;
+            d_shell = min(d_shell, max(d_rib, q.z - rim_h));
         }
-        float d_bore = -(r_xy - 0.64);
-        d_bore = max(d_bore, 0.05 - q.z);
+        float d_bore = max(r_xy - 0.70, 0.03 - q.z);
         float d_funnel = max(d_shell, -d_bore);
         float mat = (d_funnel > d_shell + 0.001) ? 1.0 : 0.0;
         float d = d_funnel;
 
-        /* Swirling inward-pulling energy vortex floor disc */
-        float d_disc = max(r_xy - 0.65, max(q.z - 0.10, 0.02 - q.z));
+        /* Recessed swirling inward-pulling energy vortex floor disc */
+        float d_disc = max(r_xy - 0.71, max(q.z - 0.085, 0.015 - q.z));
         if (d_disc < d) {
             d = d_disc;
             mat = 2.0;
@@ -289,31 +289,44 @@ vec2 sd_warp_portal(vec3 q, float is_exit) {
         return vec2(d, mat);
     }
 
-    /* Hooded exit spout oriented toward +X */
-    float cyl = max(r_xy - 0.88, max(-q.z, q.z - 0.64));
-    vec3 dome_p = q - vec3(0.0, 0.0, 0.62);
-    float dome = (length(dome_p / vec3(0.88, 0.88, 0.40)) - 1.0) * 0.40;
-    dome = max(dome, -dome_p.z);
-    d_shell = min(cyl, dome);
-    for (int k = 0; k < 2; ++k) {
-        float zk = 0.14 + float(k) * 0.22;
-        float d_rib = length(vec2(r_xy - 0.90, q.z - zk)) - 0.065;
-        d_shell = min(d_shell, d_rib);
-    }
-    /* Carve forward tunnel opening along +X */
-    float mouth_r = length(vec2(q.y, (q.z - 0.36) * 1.15)) - 0.56;
-    float d_carve = max(mouth_r, -q.x + 0.05);
-    float d_spout = max(d_shell, -d_carve);
-    float mat = (d_spout > d_shell + 0.001) ? 1.0 : 0.0;
-    float d = d_spout;
+    if (is_exit < 1.5) {
+        /* Open-arch pneumatic exit tunnel with top visor slot */
+        float cyl = max(r_xy - 0.88, max(-q.z, q.z - 0.64));
+        vec3 dome_p = q - vec3(0.0, 0.0, 0.62);
+        float dome = (length(dome_p / vec3(0.88, 0.88, 0.40)) - 1.0) * 0.40;
+        dome = max(dome, -dome_p.z);
+        d_shell = min(cyl, dome);
+        for (int k = 0; k < 2; ++k) {
+            float zk = 0.14 + float(k) * 0.22;
+            float d_rib = length(vec2(r_xy - 0.90, q.z - zk)) - 0.058;
+            d_shell = min(d_shell, d_rib);
+        }
+        /* Full pass-through tunnel bore + open overhead slot */
+        float mouth_r = length(vec2(q.y, (q.z - 0.34) * 1.12)) - 0.58;
+        float d_slot = max(abs(q.y) - 0.22, 0.46 - q.z);
+        float d_void = min(mouth_r, d_slot);
+        float d_spout = max(d_shell, -d_void);
+        float mat = (d_spout > d_shell + 0.001) ? 1.0 : 0.0;
+        float d = d_spout;
 
-    float pad_r = length(vec2(q.x - 0.32, q.y));
-    float d_pad = max(pad_r - 0.58, max(q.z - 0.065, 0.005 - q.z));
-    if (d_pad < d) {
-        d = d_pad;
-        mat = 2.0;
+        float pad_xy = max(max(q.x - 0.92, -0.45 - q.x), abs(q.y) - 0.56);
+        float d_pad = max(pad_xy, max(q.z - 0.065, 0.005 - q.z));
+        if (d_pad < d) {
+            d = d_pad;
+            mat = 2.0;
+        }
+        return vec2(d, mat);
     }
-    return vec2(d, mat);
+
+    /* Silly Race 3D spring catapult launch pad */
+    float frame = sd_box(q - vec3(0.0, 0.0, 0.065), vec3(0.86, 0.86, 0.065)) - 0.035;
+    float cavity = sd_box(q - vec3(0.0, 0.0, 0.100), vec3(0.68, 0.68, 0.080));
+    float d_frame = max(frame, -cavity);
+    float d_plate = sd_box(q - vec3(0.0, 0.0, 0.055), vec3(0.64, 0.64, 0.045)) - 0.012;
+    if (d_plate < d_frame) {
+        return vec2(d_plate, 2.0);
+    }
+    return vec2(d_frame, 0.0);
 }
 
 void main() {
@@ -721,35 +734,45 @@ void main() {
 
         vec3 col;
         if (dm.y < 0.5) {
-            /* Brushed violet-bronze exterior collar with neon rim accent */
+            /* Dark brushed titanium-gunmetal collar with neon rim accent */
             vec3 metal_base = (is_exit < 0.5)
-                                  ? vec3(0.28, 0.11, 0.42)
-                                  : vec3(0.10, 0.30, 0.38);
+                                  ? vec3(0.042, 0.050, 0.082)
+                                  : ((is_exit < 1.5) ? vec3(0.036, 0.085, 0.115)
+                                                     : vec3(0.045, 0.048, 0.065));
             vec3 accent = (is_exit < 0.5)
-                              ? vec3(0.92, 0.24, 1.00)
-                              : vec3(0.16, 0.95, 0.78);
-            col = metal_base * (0.35 + 0.85 * NdotL) +
-                  vec3(0.96, 0.90, 1.00) * spec * 1.45 +
-                  accent * rim * 0.65;
+                              ? vec3(0.88, 0.22, 1.00)
+                              : ((is_exit < 1.5) ? vec3(0.14, 0.95, 0.80)
+                                                 : vec3(1.00, 0.68, 0.14));
+            col = metal_base * (0.42 + 0.85 * NdotL) +
+                  vec3(0.95, 0.96, 1.00) * spec * 1.65 +
+                  accent * rim * 0.72;
         } else if (dm.y < 1.5) {
             /* Dark recessed inner pipe throat */
             vec3 glow_rim = (is_exit < 0.5)
                                 ? vec3(0.65, 0.12, 0.95)
-                                : vec3(0.08, 0.65, 0.72);
-            col = vec3(0.008, 0.008, 0.022) + glow_rim * rim * 0.45;
-        } else {
-            /* Animated concentric warp vortex / launch pad rings */
-            float pr = (is_exit < 0.5)
-                           ? length(q_hit.xy)
-                           : length(vec2(q_hit.x - 0.32, q_hit.y));
-            float phase_dir = (is_exit < 0.5) ? (pr * 22.0 + anim_t * 8.0)
-                                              : (pr * 22.0 - anim_t * 8.0);
+                                : vec3(0.10, 0.82, 0.78);
+            col = vec3(0.006, 0.006, 0.018) + glow_rim * rim * 0.55;
+        } else if (is_exit < 0.5) {
+            /* Animated spiraling inward warp vortex rings */
+            float pr = length(q_hit.xy);
+            float theta = atan(q_hit.y, q_hit.x);
+            float phase_dir = pr * 18.0 + theta * 3.0 + anim_t * 9.0;
             float pulse = 0.5 + 0.5 * sin(phase_dir);
-            vec3 ring_a = (is_exit < 0.5)
-                              ? vec3(0.85, 0.18, 1.00)
-                              : vec3(0.12, 0.96, 0.65);
-            vec3 ring_b = vec3(0.22, 0.88, 1.00);
-            col = mix(ring_a, ring_b, pulse) * (1.35 + 2.15 * pow(pulse, 2.0));
+            vec3 ring_a = vec3(0.82, 0.16, 1.00);
+            vec3 ring_b = vec3(0.18, 0.90, 1.00);
+            col = mix(ring_a, ring_b, pulse) * (1.45 + 2.25 * pow(pulse, 2.0));
+        } else if (is_exit < 1.5) {
+            /* Open-arch exit launch tongue with directional >>> chevrons */
+            float chev = fract(q_hit.x * 3.2 - abs(q_hit.y) * 2.0 - anim_t * 3.0);
+            float band = smoothstep(0.25, 0.55, chev) * (1.0 - smoothstep(0.75, 0.98, chev));
+            col = mix(vec3(0.08, 0.88, 0.62), vec3(0.24, 0.96, 1.00), band) *
+                  (1.30 + 2.10 * band);
+        } else {
+            /* Silly Race spring catapult pad with pulsing gold/amber launch chevrons */
+            float chev = fract(q_hit.x * 3.0 - abs(q_hit.y) * 2.0 - anim_t * 3.2);
+            float band = smoothstep(0.22, 0.52, chev) * (1.0 - smoothstep(0.76, 0.98, chev));
+            col = mix(vec3(1.00, 0.36, 0.06), vec3(1.00, 0.78, 0.14), band) *
+                  (1.35 + 2.40 * band);
         }
         out_hdr = vec4(col, 1.0);
         return;
@@ -783,23 +806,40 @@ void main() {
         vec3 actor_color = vec3(0.0);
 
         if (is_acid) {
-            /* Luminous living acid: low viscous ellipsoid, turbulent skin, hot rim. */
+            /* Luminous living acid: deep toxic pool with rising chartreuse-lime bubbles and specular domes. */
             vec3 local = (hit_actor - center) / radii;
+            float t_a = u_camera_pos_time.w;
+            vec2 b0_c = vec2(-0.34,  0.22 + 0.08 * sin(t_a * 2.1));
+            vec2 b1_c = vec2( 0.30, -0.26 + 0.08 * cos(t_a * 2.7));
+            vec2 b2_c = vec2( 0.06,  0.34 - 0.08 * sin(t_a * 3.3));
+            float r0 = 0.24 + 0.14 * fract(t_a * 0.45);
+            float r1 = 0.22 + 0.15 * fract(t_a * 0.45 + 0.33);
+            float r2 = 0.20 + 0.16 * fract(t_a * 0.45 + 0.67);
+            vec2 d0 = (local.xy - b0_c) / r0;
+            vec2 d1 = (local.xy - b1_c) / r1;
+            vec2 d2 = (local.xy - b2_c) / r2;
+            float m0 = clamp(1.0 - dot(d0, d0), 0.0, 1.0);
+            float m1 = clamp(1.0 - dot(d1, d1), 0.0, 1.0);
+            float m2 = clamp(1.0 - dot(d2, d2), 0.0, 1.0);
+            float bubbles = max(m0, max(m1, m2));
+            vec2 b_grad = d0 * m0 + d1 * m1 + d2 * m2;
+            vec3 N_bub = normalize(N_actor + vec3(b_grad.x, b_grad.y, 0.0) * 0.38);
+            vec3 H_bub = normalize(V_actor + L_actor);
+            float NdotL_bub = max(dot(N_bub, L_actor), 0.0);
+            float spec_bub = pow(max(dot(N_bub, H_bub), 0.0), 84.0);
             float wave = 0.5 + 0.5 * sin((local.x + local.y * 0.73) * 15.0 +
-                                         u_camera_pos_time.w * 5.2 +
-                                         phase_t * 9.0);
-            float cells = 0.5 + 0.5 * sin(local.x * 19.0 - local.y * 17.0 +
-                                          u_camera_pos_time.w * 2.6);
+                                         t_a * 5.2 + phase_t * 9.0);
             float dissolve = (phase == 5) ? phase_t : 0.0;
-            vec3 acid_base = mix(vec3(0.005, 0.13, 0.045),
-                                 vec3(0.015, 0.30, 0.42),
-                                 0.35 * phase_t + 0.25 * cells);
-            vec3 acid_hot = mix(vec3(0.16, 1.00, 0.42),
-                                vec3(0.12, 0.82, 1.00),
-                                clamp(phase_t + dissolve * 0.35, 0.0, 1.0));
-            actor_color = acid_base * (0.35 + 0.65 * NdotL_actor) +
-                          acid_hot * (0.28 + 0.70 * wave +
-                                      rim_actor * 2.2 + spec_actor * 1.8);
+            vec3 acid_base = mix(vec3(0.004, 0.075, 0.022),
+                                 vec3(0.015, 0.24, 0.30),
+                                 0.35 * phase_t + 0.30 * wave);
+            vec3 acid_hot = mix(vec3(0.18, 0.96, 0.34),
+                                vec3(0.32, 1.00, 0.30),
+                                clamp(bubbles + dissolve * 0.35, 0.0, 1.0));
+            actor_color = acid_base * (0.32 + 0.68 * NdotL_bub) +
+                          acid_hot * (0.20 + 0.55 * wave +
+                                      bubbles * 1.45 +
+                                      rim_actor * 2.1 + spec_bub * 2.1);
         } else {
             /* Mechanical piston creature: segmented gunmetal cap with armed seams. */
             vec3 local = (hit_actor - center) / radii;

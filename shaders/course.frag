@@ -330,8 +330,9 @@ void main() {
 
         vec2 tile_id = floor(v_uv);
         float checker = mod(tile_id.x + tile_id.y, 2.0);
+        bool is_flag_banner = (mat_id == 3) && (abs(N.z) < 0.5);
 
-        if (min_edge < gap) {
+        if (min_edge < gap && !is_flag_banner) {
             /* Recessed glowing Tron Grid Line between tiles (hot neon line contrast) */
             base_color = vec3(0.0);
             roughness = 0.50;
@@ -352,19 +353,21 @@ void main() {
             /* Dark Gloss Checker Panels: deep obsidian panelA vs dark tinted panelB */
             if (mat_id == 3) {
                 /* High-Contrast Racing Checkered Finish Surface (keep white tiles below bloom threshold 1.0!) */
-                vec2 chk_id = floor(v_uv * 2.0);
-                float sub_chk = mod(chk_id.x + chk_id.y, 2.0);
-                if (sub_chk < 0.5) {
-                    base_color = vec3(0.34, 0.36, 0.40);
-                    roughness = 0.14;
-                    metallic = 0.05;
-                    emissive = vec3(0.015, 0.020, 0.028);
+                float sub_chk;
+                if (is_flag_banner) {
+                    vec2 fuv = fract(v_uv * 2.0);
+                    vec2 fw2 = clamp(fwidth(v_uv * 2.0), 0.001, 0.25);
+                    float cx = smoothstep(0.5 - fw2.x, 0.5 + fw2.x, fuv.x);
+                    float cy = smoothstep(0.5 - fw2.y, 0.5 + fw2.y, fuv.y);
+                    sub_chk = cx + cy - 2.0 * cx * cy;
                 } else {
-                    base_color = vec3(0.003, 0.004, 0.007);
-                    roughness = 0.08;
-                    metallic = 0.25;
-                    emissive = vec3(0.0);
+                    vec2 chk_id = floor(v_uv * 2.0);
+                    sub_chk = mod(chk_id.x + chk_id.y, 2.0);
                 }
+                base_color = mix(vec3(0.36, 0.38, 0.42), vec3(0.004, 0.005, 0.009), sub_chk);
+                roughness = mix(0.14, 0.08, sub_chk);
+                metallic = mix(0.05, 0.25, sub_chk);
+                emissive = mix(vec3(0.025, 0.032, 0.042), vec3(0.0), sub_chk);
                 clearcoat = 1.0;
             } else {
                 vec3 panel_a = seg_col * 0.008 + vec3(0.0008, 0.0012, 0.0030);
@@ -381,6 +384,7 @@ void main() {
                 emissive   = mix(emit_a, emit_b, slope_chk);
 
                 if (is_sloped > 0.001) {
+                    float chasm_dim = mix(1.0, 0.42, clamp((u_marble_pos_radius.z - v_world_pos.z - 2.2) / 3.8, 0.0, 1.0));
                     vec3 slope_mid_base = mix(seg_col * 0.009 + vec3(0.0008, 0.0016, 0.0045),
                                               seg_col * 0.018 + vec3(0.0015, 0.0032, 0.0080),
                                               clamp(pitch_aspect * 0.5 + 0.5, 0.0, 1.0));
@@ -389,7 +393,7 @@ void main() {
                                               steep_facet);
                     vec3 slope_shd_base = vec3(0.0004, 0.0008, 0.0028);
                     vec3 facet_base = mix(slope_mid_base, slope_sun_base, pow(sun_face, 0.85));
-                    facet_base      = mix(facet_base, slope_shd_base, pow(shadow_face, 0.75));
+                    facet_base      = mix(facet_base, slope_shd_base, pow(shadow_face, 0.75)) * chasm_dim;
 
                     vec3 slope_mid_emit = mix(seg_col * 0.002, seg_col * 0.005,
                                               clamp(pitch_aspect * 0.5 + 0.5, 0.0, 1.0));
@@ -398,7 +402,7 @@ void main() {
                                               steep_facet);
                     vec3 slope_shd_emit = vec3(0.0002, 0.0004, 0.0012);
                     vec3 facet_emit = mix(slope_mid_emit, slope_sun_emit, pow(sun_face, 0.90));
-                    facet_emit      = mix(facet_emit, slope_shd_emit, pow(shadow_face, 0.80));
+                    facet_emit      = mix(facet_emit, slope_shd_emit, pow(shadow_face, 0.80)) * chasm_dim;
 
                     float facet_blend = mix(is_sloped * 0.38, 1.0, steep_facet);
                     base_color = mix(base_color, facet_base * (0.76 + 0.48 * slope_chk), facet_blend);
@@ -407,34 +411,37 @@ void main() {
                     metallic   = mix(metallic, mix(0.25, 0.52, sun_face), steep_facet);
 
                     /* Crisp 0.25m (1 arcade source-cell) contour lines on steep facets (pyramids, cones, chute banks) */
-                    float cell_line = (1.0 - smoothstep(0.006, 0.024, cell_edge)) * steep_facet;
+                    float cell_fw = clamp(max(fwidth(v_uv.x), fwidth(v_uv.y)) * 0.35, 0.008, 0.045);
+                    float cell_line = (1.0 - smoothstep(0.005, 0.018 + cell_fw, cell_edge)) * steep_facet;
                     vec3 cell_line_col = mix(seg_col * 0.38 + vec3(0.02, 0.06, 0.14),
                                              seg_col * 1.35 + vec3(0.28, 0.68, 0.86),
-                                             sun_face);
+                                             sun_face) * chasm_dim;
                     emissive += cell_line_col * cell_line * (0.45 + 0.75 * sun_face);
                     local_spill += mix(vec3(0.0005, 0.0015, 0.005),
                                        vec3(0.008, 0.024, 0.042) * steep_facet,
-                                       sun_face) * is_sloped;
+                                       sun_face) * is_sloped * chasm_dim;
                 }
                 clearcoat = mix(0.85, 0.45 + 0.45 * sun_face, steep_facet);
             }
 
-            /* 3D Chamfered Tile Edge Bevel (ch = 0.022) + Focused Light Spill from Tron Grid Gap */
-            float spill_scale = (mat_id == 3) ? 0.22 : (1.0 - 0.35 * is_sloped);
-            if (min_edge < gap + ch) {
-                float bt = clamp((min_edge - gap) / ch, 0.0, 1.0);
-                vec2 bgrad = sign(tuv - 0.5) * smoothstep(0.5 - (gap + ch), 0.5 - gap, c_dist);
-                N = normalize(N + (T * bgrad.x + B * bgrad.y) * (1.0 - bt) * 0.78 * (1.0 - 0.50 * is_sloped));
-                local_spill += seg_col * (1.0 - bt) * 0.42 * spill_scale;
-            }
-            /* Tightly focused neon radiosity spill right beside the glowing Tron grid gap */
-            float grid_spill = exp(-(min_edge - gap) * 24.0);
-            local_spill += seg_col * grid_spill * 0.08 * spill_scale;
+            if (!is_flag_banner) {
+                /* 3D Chamfered Tile Edge Bevel (ch = 0.022) + Focused Light Spill from Tron Grid Gap */
+                float spill_scale = (mat_id == 3) ? 0.22 : (1.0 - 0.35 * is_sloped);
+                if (min_edge < gap + ch) {
+                    float bt = clamp((min_edge - gap) / ch, 0.0, 1.0);
+                    vec2 bgrad = sign(tuv - 0.5) * smoothstep(0.5 - (gap + ch), 0.5 - gap, c_dist);
+                    N = normalize(N + (T * bgrad.x + B * bgrad.y) * (1.0 - bt) * 0.78 * (1.0 - 0.50 * is_sloped));
+                    local_spill += seg_col * (1.0 - bt) * 0.42 * spill_scale;
+                }
+                /* Tightly focused neon radiosity spill right beside the glowing Tron grid gap */
+                float grid_spill = exp(-(min_edge - gap) * 24.0);
+                local_spill += seg_col * grid_spill * 0.08 * spill_scale;
 
-            /* Banked-corner & funnel 0.5m slope-contour sub-grid + azimuthal bank lighting */
-            if (diag_bank > 0.01) {
-                float sub_line = (1.0 - smoothstep(gap * 0.25, gap * 1.2, sub_edge)) * diag_bank;
-                emissive += (seg_col * 0.85 + vec3(0.20) * sub_line) * sub_line * (0.28 + 0.55 * sun_face);
+                /* Banked-corner & funnel 0.5m slope-contour sub-grid + azimuthal bank lighting */
+                if (diag_bank > 0.01) {
+                    float sub_line = (1.0 - smoothstep(gap * 0.25, gap * 1.2, sub_edge)) * diag_bank;
+                    emissive += (seg_col * 0.85 + vec3(0.20) * sub_line) * sub_line * (0.28 + 0.55 * sun_face);
+                }
             }
         }
     } else if (mat_id == 4) {
@@ -473,7 +480,8 @@ void main() {
             clearcoat = 0.65;
             float uv_y = clamp(v_uv.y, 0.0, 1.0);
             float top_mask = smoothstep(0.45, 0.92, N.z);
-            float top_core = smoothstep(0.92, 0.12, abs(uv_y - 0.5) * 2.0);
+            float fw_r = clamp(fwidth(v_uv.y) * 1.65, 0.0, 0.45);
+            float top_core = smoothstep(0.94 + fw_r, 0.14, abs(uv_y - 0.5) * 2.0);
             float top_wire = top_core * top_mask;
             emissive = seg_col * (0.010 + 0.022 * wall_az + 3.85 * top_wire) +
                        vec3(1.15) * pow(top_wire, 2.2);
