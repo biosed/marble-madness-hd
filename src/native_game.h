@@ -386,6 +386,7 @@ typedef struct NativeGame {
     NativeArcadePlayerLifecycle arcade_lifecycle;
     uint8_t arcade_player_state;
     uint8_t arcade_silly_catapult_cooldown;
+    uint8_t arcade_intermediate_warp_hold;
     bool arcade_region_finished;
     bool marble_hidden;
     bool steelie2_active;

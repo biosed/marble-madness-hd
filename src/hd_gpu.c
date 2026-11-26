@@ -1239,15 +1239,55 @@ static void mb_add_edge_rail_segment(MeshBuilder *mb, Vec3 a, Vec3 b,
                 (Vec3){out_nx, out_ny, 0.0f}, 0.0f, 0.0f, 1.0f, 1.0f, r, g, bl, 4.0f);
 }
 
+static void mb_add_mitered_edge_rail_segment(MeshBuilder *mb, Vec3 a, Vec3 b,
+                                             float out_nx, float out_ny,
+                                             int miter_a, int miter_b,
+                                             bool cap_a, bool cap_b,
+                                             float r, float g, float bl)
+{
+    const float w = 0.026f;
+    float tx = -out_ny;
+    float ty = out_nx;
+    float s_out_a = (float)miter_a * w;
+    float s_in_a = -(float)miter_a * w;
+    float s_out_b = (float)miter_b * w;
+    float s_in_b = -(float)miter_b * w;
+    float z_bot0 = a.z - 0.16f, z_top0 = a.z + 0.11f;
+    float z_bot1 = b.z - 0.16f, z_top1 = b.z + 0.11f;
+    Vec3 a_in_b  = {a.x - out_nx * w + tx * s_in_a,  a.y - out_ny * w + ty * s_in_a,  z_bot0};
+    Vec3 b_in_b  = {b.x - out_nx * w + tx * s_in_b,  b.y - out_ny * w + ty * s_in_b,  z_bot1};
+    Vec3 a_in_t  = {a.x - out_nx * w + tx * s_in_a,  a.y - out_ny * w + ty * s_in_a,  z_top0};
+    Vec3 b_in_t  = {b.x - out_nx * w + tx * s_in_b,  b.y - out_ny * w + ty * s_in_b,  z_top1};
+    Vec3 a_out_t = {a.x + out_nx * w + tx * s_out_a, a.y + out_ny * w + ty * s_out_a, z_top0};
+    Vec3 b_out_t = {b.x + out_nx * w + tx * s_out_b, b.y + out_ny * w + ty * s_out_b, z_top1};
+    Vec3 a_out_b = {a.x + out_nx * w + tx * s_out_a, a.y + out_ny * w + ty * s_out_a, z_bot0};
+    Vec3 b_out_b = {b.x + out_nx * w + tx * s_out_b, b.y + out_ny * w + ty * s_out_b, z_bot1};
+
+    mb_add_quad(mb, a_in_t, b_in_t, b_out_t, a_out_t,
+                (Vec3){0.0f, 0.0f, 1.0f}, 0.0f, 0.0f, 1.0f, 1.0f, r, g, bl, 4.0f);
+    mb_add_quad(mb, a_in_b, b_in_b, b_in_t, a_in_t,
+                (Vec3){-out_nx, -out_ny, 0.0f}, 0.0f, 0.0f, 1.0f, 1.0f, r, g, bl, 4.0f);
+    mb_add_quad(mb, a_out_t, b_out_t, b_out_b, a_out_b,
+                (Vec3){out_nx, out_ny, 0.0f}, 0.0f, 0.0f, 1.0f, 1.0f, r, g, bl, 4.0f);
+    if (cap_a) {
+        mb_add_quad(mb, a_in_b, a_in_t, a_out_t, a_out_b,
+                    (Vec3){-tx, -ty, 0.0f}, 0.0f, 0.0f, 1.0f, 0.0f, r, g, bl, 4.0f);
+    }
+    if (cap_b) {
+        mb_add_quad(mb, b_out_b, b_out_t, b_in_t, b_in_b,
+                    (Vec3){tx, ty, 0.0f}, 0.0f, 0.0f, 1.0f, 0.0f, r, g, bl, 4.0f);
+    }
+}
+
 static void mb_add_edge_hull_segment(MeshBuilder *mb, Vec3 a, Vec3 b,
                                      float out_nx, float out_ny, float drop,
-                                     bool is_bridge_fascia,
+                                     bool is_bridge_fascia, bool arcade_race_mesh,
                                      float r, float g, float bl)
 {
     static const float band_dz[5] = {-0.55f, -1.05f, -1.55f, -2.05f, -2.50f};
     static const float band_th[5] = { 0.10f,  0.07f,  0.05f,  0.035f, 0.025f};
     Vec3 n = {out_nx, out_ny, 0.0f};
-    float top_inset = is_bridge_fascia ? 0.0f : 0.20f;
+    float top_inset = is_bridge_fascia ? 0.0f : (arcade_race_mesh ? 0.16f : 0.20f);
     int b_idx;
 
     if (drop <= top_inset + 0.02f) return;
@@ -1274,7 +1314,7 @@ static void mb_add_edge_hull_segment(MeshBuilder *mb, Vec3 a, Vec3 b,
     for (b_idx = 0; b_idx < 5; ++b_idx) {
         float dz = band_dz[b_idx];
         float th = band_th[b_idx];
-        float outset = 0.015f;
+        float outset = arcade_race_mesh ? 0.004f : 0.015f;
         if (drop < -dz + th + 0.05f) continue;
         mb_add_quad(mb,
                     (Vec3){a.x + out_nx * outset, a.y + out_ny * outset, a.z + dz},
@@ -1742,11 +1782,82 @@ static void mb_add_explicit_wall_tubular_bar(MeshBuilder *mb,
     }
 }
 
+static bool course_patch_cell_has_rail_edge(
+    const NativeCourseAsset *asset, const NativeCoursePatch *patch,
+    const NativeCourseCornerOverlay *overlay, bool patch_has_rail_flags,
+    int col, int row, int dir, Vec3 *out_a, Vec3 *out_b)
+{
+    static const int dc[4] = { 0,  1,  0, -1};
+    static const int dr[4] = {-1,  0,  1,  0};
+    static const int opp[4] = {2,  3,  0,  1};
+    static const int c_a[4] = {0,  1,  3,  2};
+    static const int c_b[4] = {1,  3,  2,  0};
+    static const uint16_t rail_bits[4] = {
+        NATIVE_COURSE_CELL_RAIL_SOUTH,
+        NATIVE_COURSE_CELL_RAIL_EAST,
+        NATIVE_COURSE_CELL_RAIL_NORTH,
+        NATIVE_COURSE_CELL_RAIL_WEST,
+    };
+    Vec3 base_c[4], top_c[4];
+    const NativeCourseCell *cell = NULL;
+    const NativeCourseType *type = NULL;
+    uint8_t render_mask;
+    bool is_wall_col;
+    bool neighbor_shared = false;
+    int ncol, nrow;
+
+    if (col < 0 || row < 0 || (uint32_t)col >= patch->columns ||
+        (uint32_t)row >= patch->rows) {
+        return false;
+    }
+    if (!course_patch_cell_corners(asset, patch, overlay,
+                                     (uint32_t)col, (uint32_t)row,
+                                     base_c, top_c, &cell, &type)) {
+        return false;
+    }
+    render_mask = native_course_effective_render_mask_with_overlay(
+        asset, patch, (uint32_t)row * (uint32_t)patch->columns + (uint32_t)col,
+        overlay);
+    if (!course_cell_has_cardinal_edge(cell, render_mask, dir)) {
+        return false;
+    }
+    is_wall_col = (type->flags & NATIVE_COURSE_TYPE_WALL_COLUMN) != 0 &&
+                  type->wall_height_q > 0;
+    ncol = col + dc[dir];
+    nrow = row + dr[dir];
+    if (ncol >= 0 && ncol < (int)patch->columns &&
+        nrow >= 0 && nrow < (int)patch->rows) {
+        Vec3 n_base[4], n_top[4];
+        const NativeCourseCell *n_cell = NULL;
+        const NativeCourseType *n_type = NULL;
+        if (course_patch_cell_corners(asset, patch, overlay,
+                                      (uint32_t)ncol, (uint32_t)nrow,
+                                      n_base, n_top, &n_cell, &n_type) &&
+            course_cell_has_cardinal_edge(
+                n_cell,
+                native_course_effective_render_mask_with_overlay(
+                    asset, patch,
+                    (uint32_t)nrow * (uint32_t)patch->columns + (uint32_t)ncol,
+                    overlay),
+                opp[dir])) {
+            neighbor_shared = true;
+        }
+    }
+    if ((cell->flags & rail_bits[dir]) == 0 &&
+        (neighbor_shared || patch_has_rail_flags || is_wall_col)) {
+        return false;
+    }
+    if (out_a != NULL) *out_a = base_c[c_a[dir]];
+    if (out_b != NULL) *out_b = base_c[c_b[dir]];
+    return true;
+}
+
 static void mb_build_native_course_asset(MeshBuilder *mb,
                                          const NativeLevel *level,
                                          const NativeCourseAsset *asset,
                                          const NativeCourseCornerOverlay *overlay)
 {
+    const bool arcade_race_mesh = (level != NULL && level->has_arcade_race);
     NativeCourseFaceIterator it;
     NativeCourseFace face;
     size_t p_idx, a_idx, i;
@@ -1963,22 +2074,83 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                                         (Vec3){top_c[c_b[dir]].x, top_c[c_b[dir]].y, bot_b},
                                         (Vec3){top_c[c_a[dir]].x, top_c[c_a[dir]].y, bot_a},
                                         n_side, 0.0f, 0.2f, 1.0f, 1.2f, r, g, b, 6.0f);
-                            mb_add_edge_rail_segment(mb, top_c[c_a[dir]], top_c[c_b[dir]],
-                                                     out_nx[dir], out_ny[dir], r, g, b);
+                            if (!arcade_race_mesh) {
+                                mb_add_edge_rail_segment(mb, top_c[c_a[dir]], top_c[c_b[dir]],
+                                                         out_nx[dir], out_ny[dir], r, g, b);
+                            }
                         }
                     }
 
                     /* Explicit rail flag or exposed outer edge rail + fascia/hull */
                     if ((cell->flags & rail_bits[dir]) != 0 ||
                         (!neighbor_shared && !patch_has_rail_flags && !is_wall_col)) {
-                        mb_add_edge_rail_segment(mb, base_c[c_a[dir]], base_c[c_b[dir]],
-                                                 out_nx[dir], out_ny[dir], r, g, b);
+                        if (arcade_race_mesh) {
+                            int prev_dir = (dir + 3) & 3;
+                            int next_dir = (dir + 1) & 3;
+                            Vec3 n_a_pt = {0}, n_b_pt = {0};
+                            int miter_a = 0, miter_b = 0;
+                            bool cap_a = true, cap_b = true;
+
+                            if (course_patch_cell_has_rail_edge(
+                                    asset, patch, overlay, patch_has_rail_flags,
+                                    (int)col, (int)row, prev_dir, &n_a_pt, &n_b_pt)) {
+                                miter_a = -1;
+                                cap_a = false;
+                            } else if (course_patch_cell_has_rail_edge(
+                                           asset, patch, overlay, patch_has_rail_flags,
+                                           (int)col + dc[dir] + dc[prev_dir],
+                                           (int)row + dr[dir] + dr[prev_dir],
+                                           next_dir, &n_a_pt, &n_b_pt) &&
+                                       fabsf(n_b_pt.z - base_c[c_a[dir]].z) <= 0.02f) {
+                                miter_a = 1;
+                                cap_a = false;
+                            } else if (course_patch_cell_has_rail_edge(
+                                           asset, patch, overlay, patch_has_rail_flags,
+                                           (int)col + dc[prev_dir],
+                                           (int)row + dr[prev_dir],
+                                           dir, &n_a_pt, &n_b_pt) &&
+                                       fabsf(n_b_pt.z - base_c[c_a[dir]].z) <= 0.02f) {
+                                miter_a = 0;
+                                cap_a = false;
+                            }
+
+                            if (course_patch_cell_has_rail_edge(
+                                    asset, patch, overlay, patch_has_rail_flags,
+                                    (int)col, (int)row, next_dir, &n_a_pt, &n_b_pt)) {
+                                miter_b = 1;
+                                cap_b = false;
+                            } else if (course_patch_cell_has_rail_edge(
+                                           asset, patch, overlay, patch_has_rail_flags,
+                                           (int)col + dc[dir] + dc[next_dir],
+                                           (int)row + dr[dir] + dr[next_dir],
+                                           prev_dir, &n_a_pt, &n_b_pt) &&
+                                       fabsf(n_a_pt.z - base_c[c_b[dir]].z) <= 0.02f) {
+                                miter_b = -1;
+                                cap_b = false;
+                            } else if (course_patch_cell_has_rail_edge(
+                                           asset, patch, overlay, patch_has_rail_flags,
+                                           (int)col + dc[next_dir],
+                                           (int)row + dr[next_dir],
+                                           dir, &n_a_pt, &n_b_pt) &&
+                                       fabsf(n_a_pt.z - base_c[c_b[dir]].z) <= 0.02f) {
+                                miter_b = 0;
+                                cap_b = false;
+                            }
+
+                            mb_add_mitered_edge_rail_segment(
+                                mb, base_c[c_a[dir]], base_c[c_b[dir]],
+                                out_nx[dir], out_ny[dir], miter_a, miter_b,
+                                cap_a, cap_b, r, g, b);
+                        } else {
+                            mb_add_edge_rail_segment(mb, base_c[c_a[dir]], base_c[c_b[dir]],
+                                                     out_nx[dir], out_ny[dir], r, g, b);
+                        }
                     }
                     if (!neighbor_shared && !no_fascia &&
                         !needs_authored_fascia) {
                         mb_add_edge_hull_segment(mb, base_c[c_a[dir]], base_c[c_b[dir]],
                                                  out_nx[dir], out_ny[dir], deck_thick,
-                                                 is_bridge, r, g, b);
+                                                 is_bridge, arcade_race_mesh, r, g, b);
                     }
                 }
 
@@ -2015,11 +2187,16 @@ static void mb_build_native_course_asset(MeshBuilder *mb,
                         if (!patch_has_rail_flags ||
                             (cell->flags & (NATIVE_COURSE_CELL_RAIL_WEST | NATIVE_COURSE_CELL_RAIL_EAST |
                                             NATIVE_COURSE_CELL_RAIL_SOUTH | NATIVE_COURSE_CELL_RAIL_NORTH)) != 0) {
-                            mb_add_edge_rail_segment(mb, da, db, nx, ny, r, g, b);
+                            if (arcade_race_mesh) {
+                                mb_add_mitered_edge_rail_segment(
+                                    mb, da, db, nx, ny, 0, 0, true, true, r, g, b);
+                            } else {
+                                mb_add_edge_rail_segment(mb, da, db, nx, ny, r, g, b);
+                            }
                         }
                         if (!no_fascia) {
                             mb_add_edge_hull_segment(mb, da, db, nx, ny, deck_thick,
-                                                     is_bridge, r, g, b);
+                                                     is_bridge, arcade_race_mesh, r, g, b);
                         }
                     }
                 }
@@ -5823,6 +6000,66 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             mf_ubo.marble_pos_radius[3] = -(10.0f + view->steelie2_radius);
             SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
             SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count, 1, 0, 0, 0);
+        }
+
+        /* Draw static 3D warp / tube intake & exit portals for Beginner (race 1) and Intermediate (race 2). */
+        if (!look_target_mode && !splash_active &&
+            view->level != NULL && view->level->has_arcade_race &&
+            (view->level->arcade_race == 1u || view->level->arcade_race == 2u)) {
+            typedef struct WarpPortalVisual {
+                float x, y, z, r;
+                float dir_x, dir_y, is_exit;
+            } WarpPortalVisual;
+            static const WarpPortalVisual beginner_portals[] = {
+                {16.250f, 19.500f, -6.2500f, 0.26f,  0.0f, -1.0f, 0.0f},
+                {16.375f, 15.625f, -5.0625f, 0.26f,  1.0f,  0.0f, 1.0f},
+                {20.375f, 21.625f, -6.5000f, 0.26f,  0.0f,  1.0f, 0.0f},
+                {21.625f, 21.625f, -6.5000f, 0.26f,  0.0f,  1.0f, 0.0f},
+                {20.875f, 23.125f, -8.0000f, 0.26f,  0.0f,  1.0f, 1.0f},
+            };
+            static const WarpPortalVisual intermediate_portals[] = {
+                {18.875f, 18.375f, -2.0000f, 0.28f,  1.0f,  0.0f, 0.0f},
+                {18.875f, 20.000f, -2.0000f, 0.28f,  1.0f,  0.0f, 0.0f},
+                {20.625f, 19.375f, -7.3750f, 0.28f,  0.0f,  1.0f, 1.0f},
+            };
+            const WarpPortalVisual *portals =
+                view->level->arcade_race == 1u ? beginner_portals
+                                               : intermediate_portals;
+            size_t portal_count =
+                view->level->arcade_race == 1u
+                    ? sizeof(beginner_portals) / sizeof(beginner_portals[0])
+                    : sizeof(intermediate_portals) / sizeof(intermediate_portals[0]);
+            size_t p_i;
+
+            mv_ubo.shape_scale[0] = 1.0f;
+            mv_ubo.shape_scale[1] = 1.0f;
+            mv_ubo.shape_scale[2] = 1.0f;
+            mv_ubo.shape_scale[3] = 0.0f;
+            memcpy(mf_ubo.shape_scale, mv_ubo.shape_scale,
+                   sizeof(mf_ubo.shape_scale));
+            for (p_i = 0; p_i < portal_count; ++p_i) {
+                const WarpPortalVisual *wp = &portals[p_i];
+                float rz = hd_gpu_render_z(wp->z);
+                float bound_r = wp->r * 1.45f;
+
+                mv_ubo.marble_pos_radius[0] = wp->x;
+                mv_ubo.marble_pos_radius[1] = wp->y;
+                mv_ubo.marble_pos_radius[2] = rz;
+                mv_ubo.marble_pos_radius[3] = bound_r;
+                SDL_PushGPUVertexUniformData(cmd, 0, &mv_ubo, sizeof(mv_ubo));
+
+                mf_ubo.marble_pos_radius[0] = wp->x;
+                mf_ubo.marble_pos_radius[1] = wp->y;
+                mf_ubo.marble_pos_radius[2] = rz;
+                mf_ubo.marble_pos_radius[3] = -(16.0f + wp->r);
+                mf_ubo.marble_quat[0] = wp->dir_x;
+                mf_ubo.marble_quat[1] = wp->dir_y;
+                mf_ubo.marble_quat[2] = wp->is_exit;
+                mf_ubo.marble_quat[3] = 1.0f;
+                SDL_PushGPUFragmentUniformData(cmd, 0, &mf_ubo, sizeof(mf_ubo));
+                SDL_DrawGPUIndexedPrimitives(pass, st->marble_box_index_count,
+                                             1, 0, 0, 0);
+            }
         }
 
         SDL_EndGPURenderPass(pass);

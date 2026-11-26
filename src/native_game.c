@@ -1623,6 +1623,7 @@ static void setup_arcade_level_systems(NativeGame *game, bool carry_advance)
     native_arcade_player_lifecycle_init(&game->arcade_lifecycle);
     game->arcade_player_state = 0;
     game->arcade_silly_catapult_cooldown = 0;
+    game->arcade_intermediate_warp_hold = 0;
     game->arcade_region_finished = false;
     game->marble_hidden = false;
 
@@ -1860,16 +1861,20 @@ static void respawn(NativeGame *game, bool emit_fall)
     bool resample_dynamic_checkpoint =
         views.active && course_dynamic_cell_bound(
                             views.sidecar, game->checkpoint_course_face);
+    float ref_x = game->checkpoint.x;
+    float ref_y = game->checkpoint.y;
+    float ref_z = game->checkpoint.z - game->marble_radius;
+    NativeArcadeRespawnOccupancy r_occ = {
+        .player_count = 1,
+        .self_index = 0,
+    };
+    bool has_r_occ = false;
     if (emit_fall) {
         emit_event(game, GAME_EVENT_FALL, game->marble_position,
                    (Vec3){0, 0, 1}, game->fall_time,
                    game->current_surface, game_surface_material(game));
     }
     if (game->level->arcade_respawn != NULL && game->level->course != NULL) {
-        NativeArcadeRespawnOccupancy r_occ = {
-            .player_count = 1,
-            .self_index = 0,
-        };
         NativeArcadeRespawnQuery rq = {
             .saved_cell_x = game->arcade_progress.saved_cell_x,
             .saved_cell_y = game->arcade_progress.saved_cell_y,
@@ -1884,21 +1889,91 @@ static void respawn(NativeGame *game, bool emit_fall)
             if (native_arcade_occupancy_capture(
                     &player_body, 1, &game->arcade_actors, &snap)) {
                 native_arcade_occupancy_respawn_view(&snap, 0, &r_occ);
+                has_r_occ = true;
+            }
+        }
+        if (game->level->arcade_physics_enabled) {
+            float saved_x = ((float)game->arcade_progress.saved_cell_x + 0.5f) * 0.25f;
+            float saved_y = ((float)game->arcade_progress.saved_cell_y + 0.5f) * 0.25f;
+            float saved_z = arcade_contact_z_position_to_world(
+                game->arcade_progress.saved_z_q16);
+            if (hypotf(saved_x - ref_x, saved_y - ref_y) > 2.50f ||
+                fabsf(saved_z - ref_z) > 1.75f) {
+                NativeSurfaceSample saved_sample = {0};
+                if (game_course_surface_sample(
+                        game, false, saved_x, saved_y, saved_z, 0.75f, 256.0f,
+                        native_course_invalid_face_ref(), &saved_sample) &&
+                    fabsf(saved_sample.height - saved_z) <= 0.50f) {
+                    game->checkpoint = (Vec3){
+                        saved_x,
+                        saved_y,
+                        saved_sample.height +
+                            game->marble_radius / saved_sample.normal.z,
+                    };
+                    game->checkpoint_course_face = saved_sample.course_face;
+                    resample_dynamic_checkpoint = false;
+                    ref_x = saved_x;
+                    ref_y = saved_y;
+                    ref_z = saved_sample.height;
+                }
             }
         }
         if (native_arcade_respawn_select(
                 game->level->arcade_respawn->bytes,
                 game->level->arcade_respawn->byte_count,
                 &rq, &r_occ, &target) &&
-            target.source != NATIVE_ARCADE_RESPAWN_TOTAL_FAILURE) {
+            target.source == NATIVE_ARCADE_RESPAWN_NEAREST) {
             float tx = arcade_position_to_world(target.position_x);
             float ty = arcade_position_to_world(target.position_y);
-            float hint_z = arcade_contact_z_position_to_world(
-                game->arcade_progress.saved_z_q16);
-            game->checkpoint = (Vec3){tx, ty, hint_z + game->marble_radius};
-            game->checkpoint_course_face = native_course_invalid_face_ref();
-            native_arcade_progress_place(&game->arcade_progress, target.layer);
-            resample_dynamic_checkpoint = false;
+            float dx = tx - ref_x;
+            float dy = ty - ref_y;
+            float dist = sqrtf(dx * dx + dy * dy);
+            float dir = (game->level->has_arcade_race &&
+                         game->level->arcade_race == 4u) ? -1.0f : 1.0f;
+            float fwd = (dx + dy) * dir;
+            NativeSurfaceSample target_sample = {0};
+            if (dist <= 2.00f && fwd <= 0.50f &&
+                game_course_surface_sample(
+                    game, false, tx, ty, ref_z, 3.5f, 256.0f,
+                    native_course_invalid_face_ref(), &target_sample) &&
+                fabsf(target_sample.height - ref_z) <= 1.75f) {
+                float hint_z = arcade_contact_z_position_to_world(
+                    game->arcade_progress.saved_z_q16);
+                game->checkpoint = (Vec3){tx, ty, hint_z + game->marble_radius};
+                game->checkpoint_course_face = native_course_invalid_face_ref();
+                native_arcade_progress_place(&game->arcade_progress, target.layer);
+                resample_dynamic_checkpoint = false;
+            }
+        }
+        if (has_r_occ && game->level->local_respawn_enabled) {
+            int16_t cp_wx = signed_high_word(
+                (int32_t)llround((double)game->checkpoint.x *
+                                 arcade_position_units_per_world));
+            int16_t cp_wy = signed_high_word(
+                (int32_t)llround((double)game->checkpoint.y *
+                                 arcade_position_units_per_world));
+            if (native_arcade_respawn_occupied(
+                    &r_occ, cp_wx, cp_wy,
+                    NATIVE_ARCADE_RESPAWN_HOLD_END_RADIUS)) {
+                int16_t alt_wx = signed_high_word(
+                    (int32_t)llround((double)game->local_respawn_candidate.x *
+                                     arcade_position_units_per_world));
+                int16_t alt_wy = signed_high_word(
+                    (int32_t)llround((double)game->local_respawn_candidate.y *
+                                     arcade_position_units_per_world));
+                float adx = game->local_respawn_candidate.x - ref_x;
+                float ady = game->local_respawn_candidate.y - ref_y;
+                if (sqrtf(adx * adx + ady * ady) <= 2.00f &&
+                    fabsf((game->local_respawn_candidate.z -
+                           game->marble_radius) - ref_z) <= 1.75f &&
+                    !native_arcade_respawn_occupied(
+                        &r_occ, alt_wx, alt_wy,
+                        NATIVE_ARCADE_RESPAWN_HOLD_END_RADIUS)) {
+                    game->checkpoint = game->local_respawn_candidate;
+                    game->checkpoint_course_face =
+                        game->local_respawn_candidate_face;
+                }
+            }
         }
     }
     game->marble_position = game->checkpoint;
@@ -1949,11 +2024,21 @@ static void respawn(NativeGame *game, bool emit_fall)
     game->marble_angular_velocity = (Vec3){0, 0, 0};
     game->grounded = true;
     reset_arcade_planar_body(game);
+    if (game->level->arcade_respawn != NULL &&
+        game->level->arcade_physics_enabled) {
+        native_arcade_progress_save_if_safe(
+            &game->arcade_progress, 0u,
+            (uint8_t)game->arcade_support_state,
+            game->arcade_planar_body.position_x,
+            game->arcade_planar_body.position_y,
+            game->arcade_vertical_body.position_z);
+    }
     game->dizzy_time = 0;
     game->dizzy_severity = 0;
     game->shatter_time = 0;
     game->fall_time = 0;
     game->arcade_player_state = 0;
+    game->arcade_intermediate_warp_hold = 0;
     game->marble_hidden = false;
     game->arcade_region_finished = false;
     native_arcade_dispatch_timer_write(
@@ -3231,6 +3316,14 @@ static bool step_arcade_dispatch_pre_support(NativeGame *game, bool *held_out)
                 game->arcade_body_start_x_q19 = player_body.x;
                 game->arcade_body_start_y_q19 = player_body.y;
                 game->previous_marble_position = game->marble_position;
+                game->checkpoint = game->marble_position;
+                game->checkpoint_course_face = native_course_invalid_face_ref();
+                game->local_respawn_candidate = game->marble_position;
+                game->local_respawn_candidate_face =
+                    native_course_invalid_face_ref();
+                game->local_respawn_previous = game->marble_position;
+                game->local_respawn_previous_face =
+                    native_course_invalid_face_ref();
                 emit_event(game, GAME_EVENT_BUMPER_HIT, game->marble_position,
                            (Vec3){0, 0, 1}, 6.0f, game->current_surface,
                            game_surface_material(game));
@@ -3309,6 +3402,49 @@ static bool step_arcade_dispatch_pre_support(NativeGame *game, bool *held_out)
     return game->shatter_time > 0.0f;
 }
 
+static void engage_intermediate_warp_tube(NativeGame *game)
+{
+    const float exit_x = 20.625f;
+    const float exit_y = 19.375f;
+    int32_t x_q19 = rounded_i32((double)exit_x * arcade_position_units_per_world);
+    int32_t y_q19 = rounded_i32((double)exit_y * arcade_position_units_per_world);
+    int32_t z_q16 = game_arcade_ground_q16(game, x_q19, y_q19);
+    float exit_z = arcade_contact_z_position_to_world(z_q16) +
+                   game->marble_radius;
+
+    game->arcade_planar_body = (ArcadePlanarBody){x_q19, y_q19, 0, 0};
+    game->arcade_vertical_body = (ArcadeVerticalBody){z_q16, 0};
+    game->arcade_grounded_z_q16 = z_q16;
+    game->arcade_body_start_x_q19 = x_q19;
+    game->arcade_body_start_y_q19 = y_q19;
+    game->arcade_body_start_z_q16 = z_q16;
+    game->marble_position = (Vec3){exit_x, exit_y, exit_z};
+    game->previous_marble_position = game->marble_position;
+    game->checkpoint = game->marble_position;
+    game->checkpoint_course_face = native_course_invalid_face_ref();
+    game->local_respawn_candidate = game->marble_position;
+    game->local_respawn_candidate_face = native_course_invalid_face_ref();
+    game->local_respawn_previous = game->marble_position;
+    game->local_respawn_previous_face = native_course_invalid_face_ref();
+    game->marble_velocity = (Vec3){0, 0, 0};
+    game->marble_angular_velocity = (Vec3){0, 0, 0};
+    game->arcade_stun = (ArcadeStunState){0};
+    game->dizzy_time = 0;
+    game->dizzy_severity = 0;
+    game->grounded = true;
+    game->arcade_support_state = ARCADE_SUPPORT_GROUNDED;
+    game->arcade_vertical_airborne = false;
+    game->fall_time = 0;
+    game->marble_hidden = true;
+    game->arcade_intermediate_warp_hold = NATIVE_ARCADE_DISPATCH_HOLD_BODIES;
+    native_arcade_progress_place(&game->arcade_progress, 9);
+    native_arcade_progress_save_if_safe(&game->arcade_progress, 0, 0,
+                                        x_q19, y_q19, z_q16);
+    emit_event(game, GAME_EVENT_BUMPER_HIT, game->marble_position,
+               (Vec3){0, 0, 1}, 5.5f, game->current_surface,
+               game_surface_material(game));
+}
+
 static void step_arcade_actors_and_post_body(NativeGame *game,
                                              bool arcade_exact_course)
 {
@@ -3377,6 +3513,31 @@ static void step_arcade_actors_and_post_body(NativeGame *game,
         }
     }
 
+    /* Intermediate Race warp tubes transport from Wave Deck (-2.0m) to Lower Bridges (-7.375m). */
+    if (game->mode == GAME_PLAYING && game->level->has_arcade_race &&
+        game->level->arcade_race == 2u && arcade_exact_course &&
+        game->arcade_intermediate_warp_hold == 0 &&
+        game->shatter_time <= 0.0f && !game->player_captured) {
+        float mx = game->marble_position.x;
+        float my = game->marble_position.y;
+        float contact_z = game->marble_position.z - game->marble_radius;
+        int16_t cx = arcade_q19_to_cell(game->arcade_planar_body.position_x);
+        int16_t cy = arcade_q19_to_cell(game->arcade_planar_body.position_y);
+        bool in_upper_intake =
+            contact_z >= -2.45f && contact_z <= -1.65f &&
+            hypotf(mx - 18.875f, my - 18.375f) <= 0.38f;
+        bool in_lower_intake =
+            contact_z >= -2.45f && contact_z <= -1.65f &&
+            hypotf(mx - 18.875f, my - 20.000f) <= 0.38f;
+        bool in_pocket_chute =
+            cx >= 75 && cx <= 80 && cy >= 69 && cy <= 86 &&
+            contact_z < -2.15f && contact_z > -6.10f;
+        if (in_upper_intake || in_lower_intake || in_pocket_chute) {
+            engage_intermediate_warp_tube(game);
+            return;
+        }
+    }
+
     if (game->mode == GAME_PLAYING && game->level->arcade_physics_enabled &&
         game->level->arcade_region != NULL &&
         game->arcade_player_state != NATIVE_ARCADE_DISPATCH_STATE_HOLD) {
@@ -3385,14 +3546,42 @@ static void step_arcade_actors_and_post_body(NativeGame *game,
         int16_t sy = arcade_q19_to_cell(game->arcade_body_start_y_q19);
         int16_t cx = arcade_q19_to_cell(game->arcade_planar_body.position_x);
         int16_t cy = arcade_q19_to_cell(game->arcade_planar_body.position_y);
-        if (native_arcade_region_departure(
-                game->level->arcade_region, game->arcade_progress.live_layer,
-                sx, sy, cx, cy, &rstep)) {
-            if (rstep.event == NATIVE_ARCADE_REGION_EVENT_LAYER_CHANGED) {
-                native_arcade_progress_place(&game->arcade_progress,
-                                             rstep.new_layer);
-            } else if (rstep.event == NATIVE_ARCADE_REGION_EVENT_FINISH) {
-                game->arcade_region_finished = true;
+        int dx_cells = (int)cx - (int)sx;
+        int dy_cells = (int)cy - (int)sy;
+        int adx = dx_cells < 0 ? -dx_cells : dx_cells;
+        int ady = dy_cells < 0 ? -dy_cells : dy_cells;
+        int steps = adx > ady ? adx : ady;
+        if (steps <= 1) {
+            if (native_arcade_region_departure(
+                    game->level->arcade_region, game->arcade_progress.live_layer,
+                    sx, sy, cx, cy, &rstep)) {
+                if (rstep.event == NATIVE_ARCADE_REGION_EVENT_LAYER_CHANGED) {
+                    native_arcade_progress_place(&game->arcade_progress,
+                                                 rstep.new_layer);
+                } else if (rstep.event == NATIVE_ARCADE_REGION_EVENT_FINISH) {
+                    game->arcade_region_finished = true;
+                }
+            }
+        } else {
+            int16_t prev_x = sx;
+            int16_t prev_y = sy;
+            for (int k = 1; k <= steps; ++k) {
+                int16_t step_x = (int16_t)(sx + (dx_cells * k) / steps);
+                int16_t step_y = (int16_t)(sy + (dy_cells * k) / steps);
+                if (native_arcade_region_departure(
+                        game->level->arcade_region,
+                        game->arcade_progress.live_layer,
+                        prev_x, prev_y, step_x, step_y, &rstep)) {
+                    if (rstep.event == NATIVE_ARCADE_REGION_EVENT_LAYER_CHANGED) {
+                        native_arcade_progress_place(&game->arcade_progress,
+                                                     rstep.new_layer);
+                    } else if (rstep.event == NATIVE_ARCADE_REGION_EVENT_FINISH) {
+                        game->arcade_region_finished = true;
+                        break;
+                    }
+                }
+                prev_x = step_x;
+                prev_y = step_y;
             }
         }
         native_arcade_progress_save_if_safe(
@@ -3496,6 +3685,39 @@ static void update_playing(NativeGame *game, float dt, float input_x,
                 game->arcade_body_time -= dt;
                 advance_race_clock(game, dt);
                 return;
+            }
+        }
+        game->arcade_body_time -= dt;
+        advance_race_clock(game, dt);
+        return;
+    }
+
+    if (game->arcade_intermediate_warp_hold > 0 &&
+        game->level->has_arcade_race && game->level->arcade_race == 2u) {
+        if (game->arcade_body_time <= 0.000001f) {
+            game->arcade_body_time += arcade_body_seconds;
+            --game->arcade_intermediate_warp_hold;
+            if (game->arcade_intermediate_warp_hold == 0) {
+                game->marble_hidden = false;
+                game->arcade_planar_body.velocity_x = 0;
+                game->arcade_planar_body.velocity_y = INT32_C(0x14000);
+                game->marble_velocity.x = 0.0f;
+                game->marble_velocity.y = (float)(
+                    (double)game->arcade_planar_body.velocity_y /
+                    arcade_velocity_units_per_world_second);
+                game->marble_velocity.z = 0.0f;
+                game->previous_marble_position = game->marble_position;
+                game->arcade_grounded_z_q16 =
+                    game->arcade_vertical_body.position_z;
+                game->arcade_body_start_x_q19 =
+                    game->arcade_planar_body.position_x;
+                game->arcade_body_start_y_q19 =
+                    game->arcade_planar_body.position_y;
+                game->arcade_body_start_z_q16 =
+                    game->arcade_vertical_body.position_z;
+                emit_event(game, GAME_EVENT_BUMPER_HIT, game->marble_position,
+                           (Vec3){0, 0, 1}, 6.0f, game->current_surface,
+                           game_surface_material(game));
             }
         }
         game->arcade_body_time -= dt;
@@ -3761,13 +3983,12 @@ static void update_playing(NativeGame *game, float dt, float input_x,
             game->arcade_support_state == ARCADE_SUPPORT_AIRBORNE) {
             int cx = arcade_q19_to_cell(game->arcade_planar_body.position_x);
             int cy = arcade_q19_to_cell(game->arcade_planar_body.position_y);
-            /* Cushion Intermediate's unimplemented stage-2 chute/catapult drops (x=70..90, y=72..98). */
-            if (cx >= 70 && cx <= 90 && cy >= 72 && cy <= 98 &&
-                game->arcade_grounded_z_q16 -
-                        game->arcade_vertical_body.position_z >
-                    INT32_C(0x100000)) {
+            /* Prevent shatter when entering Intermediate's warp chute pocket before post-body handoff. */
+            if (cx >= 75 && cx <= 80 && cy >= 69 && cy <= 86 &&
+                game->arcade_grounded_z_q16 >
+                    game->arcade_vertical_body.position_z) {
                 game->arcade_grounded_z_q16 =
-                    game->arcade_vertical_body.position_z + INT32_C(0x100000);
+                    game->arcade_vertical_body.position_z;
             }
         } else if (game->level->has_arcade_race &&
                    game->level->arcade_race == 5u &&
@@ -4630,6 +4851,10 @@ uint64_t native_game_state_hash(const NativeGame *game)
                           sizeof(game->arcade_region_finished));
         hash = hash_bytes(hash, &game->arcade_player_state,
                           sizeof(game->arcade_player_state));
+        if (game->level->arcade_race == 2u) {
+            hash = hash_bytes(hash, &game->arcade_intermediate_warp_hold,
+                              sizeof(game->arcade_intermediate_warp_hold));
+        }
         hash = hash_bytes(hash, &game->arcade_progress,
                           sizeof(game->arcade_progress));
         {

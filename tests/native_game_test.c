@@ -3846,6 +3846,142 @@ static void test_silly_catapult_launches_to_upper_deck(void)
           peak_z, game.marble_position.z);
 }
 
+static void test_intermediate_warp_tube_transports_to_lower_bridges(void)
+{
+    NativeGame game;
+    bool saw_hold = false;
+    bool released = false;
+    unsigned step;
+
+    puts("intermediate warp tube transports to lower bridges");
+    native_game_init(&game, native_level_by_index(2));
+    native_game_start(&game);
+    game.countdown_time = 0.0f;
+    sync_test_arcade_pose(&game, 18.875f, 20.000f, -2.000f, true);
+
+    for (step = 0; step < 120; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+        if (game.arcade_intermediate_warp_hold > 0 && game.marble_hidden) {
+            saw_hold = true;
+        } else if (saw_hold && game.arcade_intermediate_warp_hold == 0 &&
+                   !game.marble_hidden) {
+            released = true;
+            break;
+        }
+    }
+    CHECK(saw_hold,
+          "entering Intermediate lower warp intake engages 18-body hold");
+    CHECK(released && game.falls == 0 && game.shatter_time == 0.0f &&
+              game.arcade_progress.live_layer == 9u &&
+              fabsf(game.marble_position.x - 20.625f) < 0.25f &&
+              fabsf(game.marble_position.y - 19.375f) < 0.75f &&
+              fabsf((game.marble_position.z - game.marble_radius) + 7.375f) <
+                  0.10f &&
+              game.marble_velocity.y > 0.5f,
+          "18-body warp hold releases onto lower bridge exit without shatter "
+          "(pos %.3f, %.3f, %.3f vy %.3f layer %u)",
+          game.marble_position.x, game.marble_position.y,
+          game.marble_position.z, game.marble_velocity.y,
+          (unsigned)game.arcade_progress.live_layer);
+
+    native_game_init(&game, native_level_by_index(2));
+    native_game_start(&game);
+    game.countdown_time = 0.0f;
+    sync_test_arcade_pose(&game, 18.875f, 18.375f, -2.000f, true);
+    for (int step = 0; step < 4; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.arcade_intermediate_warp_hold == 18 && game.marble_hidden &&
+              game.shatter_time == 0.0f,
+          "upper warp intake engages 18-body hold cleanly");
+
+    native_game_init(&game, native_level_by_index(2));
+    native_game_start(&game);
+    game.countdown_time = 0.0f;
+    sync_test_arcade_pose(&game, 19.250f, 18.375f, -2.300f, false);
+    for (int step = 0; step < 4; ++step) {
+        native_game_update_controls(&game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(game.arcade_intermediate_warp_hold == 18 && game.marble_hidden &&
+              game.shatter_time == 0.0f && !game.arcade_stun.active,
+          "recessed funnel pocket drop warps without shatter or dizzy stun");
+}
+
+static void test_respawn_stays_near_fall_without_screen_jumps(void)
+{
+    static const struct {
+        size_t level_index;
+        float x;
+        float y;
+        uint8_t layer;
+        const char *label;
+    } cases[] = {
+        {1, 10.375f, 9.625f, 2, "Beginner mid-course plateau"},
+        {2, 6.375f, 4.875f, 1, "Intermediate upper bridge approach"},
+        {3, 22.125f, 21.375f, 3, "Aerial ridge approach"},
+        {4, 23.875f, 22.625f, 2, "Silly reverse runway"},
+    };
+    size_t i;
+
+    puts("respawn stays near fall without screen jumps");
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        NativeGame game;
+        const NativeLevel *lvl = native_level_by_index(cases[i].level_index);
+        float hz = 0.0f;
+        float fall_x, fall_y, fall_z, dx, dy, dz;
+        unsigned step;
+
+        CHECK(lvl != NULL &&
+                  native_level_height(lvl, cases[i].x, cases[i].y, &hz, NULL),
+              "%s height sample resolves", cases[i].label);
+        if (lvl == NULL) continue;
+
+        native_game_init(&game, lvl);
+        native_game_start(&game);
+        game.countdown_time = 0.0f;
+        native_arcade_progress_place(&game.arcade_progress, cases[i].layer);
+        sync_test_arcade_pose(&game, cases[i].x, cases[i].y, hz, true);
+        game.checkpoint = game.marble_position;
+        game.checkpoint_course_face = native_course_invalid_face_ref();
+        game.local_respawn_candidate = game.marble_position;
+        game.local_respawn_candidate_face = native_course_invalid_face_ref();
+        game.local_respawn_previous = game.marble_position;
+        game.local_respawn_previous_face = native_course_invalid_face_ref();
+        for (step = 0; step < 8; ++step) {
+            native_game_update_controls(&game, 1.0f / 120.0f,
+                                        (NativeControls){0, 0, 0});
+        }
+        CHECK(game.grounded, "%s settles grounded cleanly", cases[i].label);
+
+        fall_x = cases[i].x;
+        fall_y = cases[i].y;
+        fall_z = hz;
+
+        {
+            int32_t saved_grounded_z = game.arcade_grounded_z_q16;
+            sync_test_arcade_pose(&game, 1.375f, 1.375f, fall_z - 6.0f, false);
+            game.arcade_grounded_z_q16 = saved_grounded_z;
+            game.arcade_vertical_body.position_z =
+                saved_grounded_z - INT32_C(0x900000);
+            game.fall_time = 1.2f;
+        }
+        for (step = 0; step < 8 && game.falls == 0; ++step) {
+            native_game_update_controls(&game, 1.0f / 120.0f,
+                                        (NativeControls){0, 0, 0});
+        }
+        dx = game.marble_position.x - fall_x;
+        dy = game.marble_position.y - fall_y;
+        dz = (game.marble_position.z - game.marble_radius) - fall_z;
+        CHECK(game.falls == 1 && hypotf(dx, dy) <= 2.00f && fabsf(dz) <= 1.75f,
+              "%s respawns locally without screen jump "
+              "(falls=%u dxy=%.2f dz=%.2f)",
+              cases[i].label, game.falls, hypotf(dx, dy), dz);
+    }
+}
+
 int main(void)
 {
     (void)0;
@@ -3878,6 +4014,8 @@ int main(void)
     test_arcade_table_respawn_preserves_dynamic_state();
     test_beginner_tube_teleport_hold_and_actors();
     test_silly_catapult_launches_to_upper_deck();
+    test_intermediate_warp_tube_transports_to_lower_bridges();
+    test_respawn_stays_near_fall_without_screen_jumps();
     if (failures != 0) {
         fprintf(stderr, "%d native game test(s) failed\n", failures);
         return 1;

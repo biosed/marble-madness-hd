@@ -242,6 +242,7 @@ def compute_route_cells(
     allow_uphill_catapult: bool = False,
     state_coords: list[dict[tuple[int, int], tuple[int | None, ...]]] | None = None,
     min_avg_raw: float | None = None,
+    allow_intermediate_warp: bool = False,
 ) -> list[tuple[int, int]]:
     coords_list = state_coords if state_coords else [by_coord]
     # Precompute center-corridor clearance penalty so routes hug centers rather than lips/voids.
@@ -325,6 +326,8 @@ def compute_route_cells(
                 neighbors.append((v, 1.4142 + dz_cost + clearance_cost.get(v, 0.0)))
         if allow_uphill_catapult and u == (88, 89):
             neighbors.append(((85, 85), 10.0))
+        if allow_intermediate_warp and u in ((75, 73), (75, 80)):
+            neighbors.append(((82, 77), 5.0))
         for v, step_cost in neighbors:
             nc = cost + step_cost
             if nc < dist.get(v, 1e18):
@@ -503,6 +506,7 @@ def build_course_json(
             allow_uphill_catapult=(slug == "silly"),
             state_coords=state_coords,
             min_avg_raw=(0x4000 - 44.0) if slug == "ultimate" else None,
+            allow_intermediate_warp=(slug == "intermediate"),
         )
 
     def _is_drop_or_void(a: int, b: int, ref_z: float) -> bool:

@@ -260,6 +260,62 @@ vec2 sd_dustpan(vec3 q, float fill) {
     return vec2(d, mat);
 }
 
+vec2 sd_warp_portal(vec3 q, float is_exit) {
+    float r_xy = length(q.xy);
+    float d_shell = 1e6;
+    if (is_exit < 0.5) {
+        /* Ribbed ultraviolet/bronze intake funnel flush on deck (z in [0, 0.56]) */
+        float cyl = max(r_xy - 0.86, max(-q.z, q.z - 0.52));
+        float lip = length(vec2(r_xy - 0.90, q.z - 0.50)) - 0.11;
+        d_shell = min(cyl, lip);
+        for (int k = 0; k < 3; ++k) {
+            float zk = 0.10 + float(k) * 0.15;
+            float rk = 0.90 + float(k) * 0.03;
+            float d_rib = length(vec2(r_xy - rk, q.z - zk)) - 0.068;
+            d_shell = min(d_shell, d_rib);
+        }
+        float d_bore = -(r_xy - 0.64);
+        d_bore = max(d_bore, 0.05 - q.z);
+        float d_funnel = max(d_shell, -d_bore);
+        float mat = (d_funnel > d_shell + 0.001) ? 1.0 : 0.0;
+        float d = d_funnel;
+
+        /* Swirling inward-pulling energy vortex floor disc */
+        float d_disc = max(r_xy - 0.65, max(q.z - 0.10, 0.02 - q.z));
+        if (d_disc < d) {
+            d = d_disc;
+            mat = 2.0;
+        }
+        return vec2(d, mat);
+    }
+
+    /* Hooded exit spout oriented toward +X */
+    float cyl = max(r_xy - 0.88, max(-q.z, q.z - 0.64));
+    vec3 dome_p = q - vec3(0.0, 0.0, 0.62);
+    float dome = (length(dome_p / vec3(0.88, 0.88, 0.40)) - 1.0) * 0.40;
+    dome = max(dome, -dome_p.z);
+    d_shell = min(cyl, dome);
+    for (int k = 0; k < 2; ++k) {
+        float zk = 0.14 + float(k) * 0.22;
+        float d_rib = length(vec2(r_xy - 0.90, q.z - zk)) - 0.065;
+        d_shell = min(d_shell, d_rib);
+    }
+    /* Carve forward tunnel opening along +X */
+    float mouth_r = length(vec2(q.y, (q.z - 0.36) * 1.15)) - 0.56;
+    float d_carve = max(mouth_r, -q.x + 0.05);
+    float d_spout = max(d_shell, -d_carve);
+    float mat = (d_spout > d_shell + 0.001) ? 1.0 : 0.0;
+    float d = d_spout;
+
+    float pad_r = length(vec2(q.x - 0.32, q.y));
+    float d_pad = max(pad_r - 0.58, max(q.z - 0.065, 0.005 - q.z));
+    if (d_pad < d) {
+        d = d_pad;
+        mat = 2.0;
+    }
+    return vec2(d, mat);
+}
+
 void main() {
     vec3 ro = u_camera_pos_time.xyz;
     vec3 rd = normalize(v_world_pos - ro);
@@ -275,6 +331,7 @@ void main() {
     bool is_popup      = (raw_w <= -8.0 && raw_w > -10.0);
     bool is_broom      = (raw_w <= -12.0 && raw_w > -14.0);
     bool is_dustpan    = (raw_w <= -14.0 && raw_w > -16.0);
+    bool is_warp_portal = (raw_w <= -16.0 && raw_w > -18.0);
     float radius = abs(raw_w);
     if (is_finish_star) radius -= 1.5;
     if (is_shard) radius -= 2.0;
@@ -284,6 +341,7 @@ void main() {
     if (raw_w <= -10.0 && raw_w > -12.0) radius -= 10.0;
     if (is_broom) radius -= 12.0;
     if (is_dustpan) radius -= 14.0;
+    if (is_warp_portal) radius -= 16.0;
 
     if (is_dizzy_sprite || is_finish_star) {
         /*
@@ -602,6 +660,96 @@ void main() {
             col = vec3(0.06, 0.34, 1.0) * (0.55 + 0.85 * NdotL) +
                   vec3(0.28, 0.82, 1.0) * facet * 1.8 +
                   vec3(1.0) * spec * 2.5;
+        }
+        out_hdr = vec4(col, 1.0);
+        return;
+    }
+
+    if (is_warp_portal) {
+        float r_safe = max(radius, 0.01);
+        vec2 fwd = (length(u_marble_quat.xy) > 0.001)
+                       ? normalize(u_marble_quat.xy)
+                       : vec2(1.0, 0.0);
+        vec2 right2 = vec2(-fwd.y, fwd.x);
+        float is_exit = u_marble_quat.z;
+        float anim_t = u_camera_pos_time.w;
+        vec3 d_o = ro - center;
+        vec3 ro_q = vec3(dot(d_o.xy, fwd), dot(d_o.xy, right2), d_o.z) / r_safe;
+        vec3 rd_q = vec3(dot(rd.xy, fwd), dot(rd.xy, right2), rd.z);
+
+        float t0, t1;
+        if (!ray_box(ro_q, rd_q, vec3(-1.15, -1.15, -0.05), vec3(1.15, 1.15, 1.12), t0, t1)) {
+            discard;
+        }
+        float t = max(t0, 0.0);
+        bool hit = false;
+        vec2 dm = vec2(0.0);
+        for (int s = 0; s < 32; ++s) {
+            vec3 q = ro_q + rd_q * t;
+            dm = sd_warp_portal(q, is_exit);
+            if (dm.x < 0.003) {
+                hit = true;
+                break;
+            }
+            t += dm.x * 0.85;
+            if (t > t1) break;
+        }
+        if (!hit) discard;
+
+        vec3 q_hit = ro_q + rd_q * t;
+        const float eps = 0.003;
+        float d_x = sd_warp_portal(q_hit + vec3(eps, 0.0, 0.0), is_exit).x -
+                    sd_warp_portal(q_hit - vec3(eps, 0.0, 0.0), is_exit).x;
+        float d_y = sd_warp_portal(q_hit + vec3(0.0, eps, 0.0), is_exit).x -
+                    sd_warp_portal(q_hit - vec3(0.0, eps, 0.0), is_exit).x;
+        float d_z = sd_warp_portal(q_hit + vec3(0.0, 0.0, eps), is_exit).x -
+                    sd_warp_portal(q_hit - vec3(0.0, 0.0, eps), is_exit).x;
+        vec3 n_q = normalize(vec3(d_x, d_y, d_z));
+        vec3 N_w = normalize(vec3(fwd * n_q.x + right2 * n_q.y, n_q.z));
+        vec3 hit_w = center + vec3(fwd * q_hit.x + right2 * q_hit.y, q_hit.z) * r_safe;
+
+        vec4 clip_w = u_view_proj * vec4(hit_w, 1.0);
+        gl_FragDepth = clip_w.z / clip_w.w;
+
+        vec3 V_w = -rd;
+        vec3 L_w = normalize(u_light_dir_speed.xyz);
+        vec3 H_w = normalize(V_w + L_w);
+        float NdotL = max(dot(N_w, L_w), 0.0);
+        float NdotV = max(dot(N_w, V_w), 0.0);
+        float spec = pow(max(dot(N_w, H_w), 0.0), 96.0);
+        float rim = pow(1.0 - NdotV, 3.0);
+
+        vec3 col;
+        if (dm.y < 0.5) {
+            /* Brushed violet-bronze exterior collar with neon rim accent */
+            vec3 metal_base = (is_exit < 0.5)
+                                  ? vec3(0.28, 0.11, 0.42)
+                                  : vec3(0.10, 0.30, 0.38);
+            vec3 accent = (is_exit < 0.5)
+                              ? vec3(0.92, 0.24, 1.00)
+                              : vec3(0.16, 0.95, 0.78);
+            col = metal_base * (0.35 + 0.85 * NdotL) +
+                  vec3(0.96, 0.90, 1.00) * spec * 1.45 +
+                  accent * rim * 0.65;
+        } else if (dm.y < 1.5) {
+            /* Dark recessed inner pipe throat */
+            vec3 glow_rim = (is_exit < 0.5)
+                                ? vec3(0.65, 0.12, 0.95)
+                                : vec3(0.08, 0.65, 0.72);
+            col = vec3(0.008, 0.008, 0.022) + glow_rim * rim * 0.45;
+        } else {
+            /* Animated concentric warp vortex / launch pad rings */
+            float pr = (is_exit < 0.5)
+                           ? length(q_hit.xy)
+                           : length(vec2(q_hit.x - 0.32, q_hit.y));
+            float phase_dir = (is_exit < 0.5) ? (pr * 22.0 + anim_t * 8.0)
+                                              : (pr * 22.0 - anim_t * 8.0);
+            float pulse = 0.5 + 0.5 * sin(phase_dir);
+            vec3 ring_a = (is_exit < 0.5)
+                              ? vec3(0.85, 0.18, 1.00)
+                              : vec3(0.12, 0.96, 0.65);
+            vec3 ring_b = vec3(0.22, 0.88, 1.00);
+            col = mix(ring_a, ring_b, pulse) * (1.35 + 2.15 * pow(pulse, 2.0));
         }
         out_hdr = vec4(col, 1.0);
         return;

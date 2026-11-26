@@ -471,13 +471,12 @@ void main() {
             roughness = 0.18;
             metallic = 0.88;
             clearcoat = 0.65;
-            float uv_y = fract(v_uv.y);
-            float top_mask = smoothstep(0.35, 0.92, N.z);
-            float top_wire = (1.0 - smoothstep(0.0, 0.34, min(uv_y, 1.0 - uv_y))) * top_mask;
-            float side_lip = (1.0 - smoothstep(0.0, 0.10, min(uv_y, 1.0 - uv_y))) * (1.0 - top_mask);
-            float rim_wire = max(top_wire, side_lip * 0.55);
-            emissive = seg_col * (0.012 + 0.022 * wall_az + 3.95 * rim_wire) +
-                       vec3(1.25) * pow(top_wire, 2.0);
+            float uv_y = clamp(v_uv.y, 0.0, 1.0);
+            float top_mask = smoothstep(0.45, 0.92, N.z);
+            float top_core = smoothstep(0.92, 0.12, abs(uv_y - 0.5) * 2.0);
+            float top_wire = top_core * top_mask;
+            emissive = seg_col * (0.010 + 0.022 * wall_az + 3.85 * top_wire) +
+                       vec3(1.15) * pow(top_wire, 2.2);
         }
     } else if (mat_id == 5) {
         /* Arcade Bumper Glossy Clearcoated Dome (space.py line 129) */
