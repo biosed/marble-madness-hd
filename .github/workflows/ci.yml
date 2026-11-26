@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    name: Build & Check (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies & glslc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config python3 cmake ninja-build \
+            ca-certificates curl gpg \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxi-dev libxfixes-dev libxss-dev libwayland-dev \
+            libxkbcommon-dev libdecor-0-dev libasound2-dev \
+            libpulse-dev libdbus-1-dev libudev-dev libgl-dev libvulkan-dev
+          if apt-cache show glslc >/dev/null 2>&1; then
+            sudo apt-get install -y --no-install-recommends glslc
+          else
+            curl -fsSL https://packages.lunarg.com/lunarg-signing-key-pub.asc | \
+              sudo gpg --dearmor -o /usr/share/keyrings/lunarg-vulkan.gpg
+            echo "deb [signed-by=/usr/share/keyrings/lunarg-vulkan.gpg] https://packages.lunarg.com/vulkan/1.3.296 noble main" | \
+              sudo tee /etc/apt/sources.list.d/lunarg-vulkan-noble.list
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends shaderc || \
+              sudo apt-get install -y --no-install-recommends vulkan-sdk
+          fi
+          command -v glslc
+          glslc --version
+
+      - name: Cache SDL3
+        id: cache-sdl3
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sdl3-install
+          key: sdl3-release-3.2.10-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build SDL3
+        if: steps.cache-sdl3.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch release-3.2.10 https://github.com/libsdl-org/SDL.git "${{ runner.temp }}/SDL"
+          cmake -S "${{ runner.temp }}/SDL" -B "${{ runner.temp }}/sdl3-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="${{ runner.temp }}/sdl3-install" \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_SHARED=ON -DSDL_STATIC=OFF
+          cmake --build "${{ runner.temp }}/sdl3-build"
+          cmake --install "${{ runner.temp }}/sdl3-build"
+
+      - name: Build and run full test suite
+        env:
+          PKG_CONFIG_PATH: ${{ runner.temp }}/sdl3-install/lib/pkgconfig:${{ runner.temp }}/sdl3-install/lib/x86_64-linux-gnu/pkgconfig
+          LD_LIBRARY_PATH: ${{ runner.temp }}/sdl3-install/lib:${{ runner.temp }}/sdl3-install/lib/x86_64-linux-gnu
+        run: |
+          make -j"$(nproc)"
+          make -j"$(nproc)" check

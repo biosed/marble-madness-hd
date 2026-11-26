@@ -6573,21 +6573,41 @@ bool hd_gpu_render_to_sdl_renderer(SDL_Renderer *renderer, const RenderView *vie
            SDL_RenderPresent(renderer);
 }
 
+static void *hd_gpu_render_offscreen_map(const RenderView *view, int width,
+                                        int height, HdPreset preset)
+{
+    if (view == NULL || width <= 0 || height <= 0) return NULL;
+    if (!ensure_gpu_device(preset, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM) ||
+        !rebuild_present_pipelines(&g_gpu, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM) ||
+        !ensure_render_targets(&g_gpu, width, height, true)) {
+        return NULL;
+    }
+    if (!execute_gpu_frame(&g_gpu, view, NULL, g_gpu.tex_ldr, width, height,
+                           true, false)) {
+        return NULL;
+    }
+    return SDL_MapGPUTransferBuffer(g_gpu.device, g_gpu.readback_tb, false);
+}
+
+bool hd_gpu_render_rgba_frame(const RenderView *view, int width, int height,
+                              HdPreset preset, uint8_t *rgba_out)
+{
+    void *pixels;
+    if (rgba_out == NULL) return false;
+    pixels = hd_gpu_render_offscreen_map(view, width, height, preset);
+    if (pixels == NULL) return false;
+    memcpy(rgba_out, pixels, (size_t)width * (size_t)height * 4u);
+    SDL_UnmapGPUTransferBuffer(g_gpu.device, g_gpu.readback_tb);
+    return true;
+}
+
 bool hd_gpu_save_preview_bmp(const RenderView *view, int width, int height,
                              HdPreset preset, const char *bmp_path)
 {
     void *pixels;
     SDL_Surface *surf;
     bool ok;
-    if (!ensure_gpu_device(preset, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM) ||
-        !rebuild_present_pipelines(&g_gpu, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM) ||
-        !ensure_render_targets(&g_gpu, width, height, true)) {
-        return false;
-    }
-    if (!execute_gpu_frame(&g_gpu, view, NULL, g_gpu.tex_ldr, width, height, true, false)) {
-        return false;
-    }
-    pixels = SDL_MapGPUTransferBuffer(g_gpu.device, g_gpu.readback_tb, false);
+    pixels = hd_gpu_render_offscreen_map(view, width, height, preset);
     if (pixels == NULL) return false;
     surf = SDL_CreateSurfaceFrom(width, height, SDL_PIXELFORMAT_ABGR8888,
                                  pixels, width * 4);

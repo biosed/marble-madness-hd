@@ -9,4 +9,18 @@ build/
 dist/
 *.ppm
 *.wav
+*.rgba
+*.raw
+
+# Python and local tooling caches
+__pycache__/
+*.pyc
+*.pyo
+.ruff_cache/
+
+# Local AI agent scratch directories
+.agents/
+.aws/
+.claude/
+.codex/
 

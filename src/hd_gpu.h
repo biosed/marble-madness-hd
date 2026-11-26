@@ -269,6 +269,8 @@ bool hd_gpu_render_window(SDL_Window *window, const RenderView *view);
  * Works under SDL_VIDEODRIVER=offscreen as well as desktop windows.
  */
 bool hd_gpu_render_to_sdl_renderer(SDL_Renderer *renderer, const RenderView *view);
+bool hd_gpu_render_rgba_frame(const RenderView *view, int width, int height,
+                              HdPreset preset, uint8_t *rgba_out);
 bool hd_gpu_save_preview_bmp(const RenderView *view, int width, int height,
                              HdPreset preset, const char *bmp_path);
 

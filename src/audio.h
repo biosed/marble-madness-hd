@@ -6,7 +6,10 @@
 typedef struct NativeAudio NativeAudio;
 
 NativeAudio *native_audio_create(void);
+NativeAudio *native_audio_create_offline(void);
 void native_audio_update(NativeAudio *audio, const NativeGame *game);
+void native_audio_render_offline(NativeAudio *audio, float *stereo_out,
+                                 size_t frames);
 void native_audio_destroy(NativeAudio *audio);
 
 /* Rebuilds the mix for a device channel count; updates call this on their own

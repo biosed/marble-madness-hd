@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "audio_engine.h"
 #include "hd_gpu.h"
 #include "levels.h"
 #include "levels_arcade_preview.h"
@@ -22,13 +23,18 @@ typedef struct Options {
     bool benchmark;
     bool fullscreen;
     bool level_explicit;
+    bool record_title;
     unsigned level_index;
     int arcade_preview_index;
     unsigned steps;
     unsigned benchmark_frames;
+    unsigned record_start_step;
+    unsigned record_frames;
     int width;
     int height;
     const char *preview_path;
+    const char *record_rgba_path;
+    const char *record_wav_path;
     HdPreset preset;
     HdCameraProfile camera_profile;
 } Options;
@@ -38,21 +44,26 @@ static void usage(FILE *stream, const char *program)
     fprintf(stream,
             "Usage: %s [OPTIONS]\n\n"
             "A standalone native Marble Madness-inspired rebuild. No ROM required.\n\n"
-            "  --headless       run deterministic game logic without a window\n"
-            "  --autoplay       use the native course-following test controller\n"
-            "  --level N        select race 1-6 (default 1)\n"
+            "  --headless          run deterministic game logic without a window\n"
+            "  --autoplay          use the native course-following test controller\n"
+            "  --level N           select race 1-6 (default 1)\n"
             "  --arcade-preview practice|beginner\n"
-            "                  play reviewed terrain with frozen/estimated gaps\n"
-            "  --steps N        fixed 120 Hz steps for headless mode (default 1200)\n"
-            "  --width N        initial window width (default 1280)\n"
-            "  --height N       initial window height (default 720)\n"
-            "  --preview FILE   render a deterministic BMP preview and exit\n"
-            "  --fullscreen     use a borderless desktop fullscreen window\n"
-            "  --preset NAME    low, default, or high (default: default)\n"
-            "  --camera NAME    arcade, wide, or legacy (default: arcade)\n"
-            "  --bench          run the fixed offscreen GPU benchmark and exit\n"
-            "  --bench-frames N benchmark frame count (default 300)\n"
-            "  --help           show this help\n",
+            "                     play reviewed terrain with frozen/estimated gaps\n"
+            "  --steps N           fixed 120 Hz steps for headless/preview (default 1200)\n"
+            "  --width N           initial window width (default 1280)\n"
+            "  --height N          initial window height (default 720)\n"
+            "  --preview FILE      render a deterministic BMP preview and exit\n"
+            "  --record-rgba FILE  render offscreen 60 Hz RGBA frames and exit\n"
+            "  --record-wav FILE   write synchronized 48 kHz stereo PCM WAV audio\n"
+            "  --record-start-step N  fast-forward N 120 Hz steps before recording\n"
+            "  --record-frames N   60 Hz frame count to record (default 300)\n"
+            "  --record-title      record the animated title screen instead of gameplay\n"
+            "  --fullscreen        use a borderless desktop fullscreen window\n"
+            "  --preset NAME       low, default, or high (default: default)\n"
+            "  --camera NAME       arcade, wide, or legacy (default: arcade)\n"
+            "  --bench             run the fixed offscreen GPU benchmark and exit\n"
+            "  --bench-frames N    benchmark frame count (default 300)\n"
+            "  --help              show this help\n",
             program);
 }
 
@@ -103,6 +114,7 @@ static bool parse_options(int argc, char **argv, Options *options)
     *options = (Options){
         .steps = 1200,
         .benchmark_frames = 300,
+        .record_frames = 300,
         .width = 1280,
         .height = 720,
         .preset = HD_PRESET_DEFAULT,
@@ -183,6 +195,24 @@ static bool parse_options(int argc, char **argv, Options *options)
             options->height = (int)parsed;
         } else if (strcmp(argv[i], "--preview") == 0 && i + 1 < argc) {
             options->preview_path = argv[++i];
+        } else if (strcmp(argv[i], "--record-rgba") == 0 && i + 1 < argc) {
+            options->record_rgba_path = argv[++i];
+        } else if (strcmp(argv[i], "--record-wav") == 0 && i + 1 < argc) {
+            options->record_wav_path = argv[++i];
+        } else if (strcmp(argv[i], "--record-start-step") == 0 &&
+                   i + 1 < argc) {
+            if (!parse_unsigned(argv[++i], &options->record_start_step)) {
+                fprintf(stderr, "invalid record start step: %s\n", argv[i]);
+                return false;
+            }
+        } else if (strcmp(argv[i], "--record-frames") == 0 && i + 1 < argc) {
+            if (!parse_unsigned(argv[++i], &options->record_frames) ||
+                options->record_frames == 0) {
+                fprintf(stderr, "invalid record frame count: %s\n", argv[i]);
+                return false;
+            }
+        } else if (strcmp(argv[i], "--record-title") == 0) {
+            options->record_title = true;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             usage(stdout, argv[0]);
             exit(0);
@@ -192,8 +222,14 @@ static bool parse_options(int argc, char **argv, Options *options)
         }
     }
     if ((options->headless ? 1 : 0) + (options->benchmark ? 1 : 0) +
-            (options->preview_path != NULL ? 1 : 0) > 1) {
-        fprintf(stderr, "--headless, --bench, and --preview are mutually exclusive\n");
+            (options->preview_path != NULL ? 1 : 0) +
+            (options->record_rgba_path != NULL ? 1 : 0) > 1) {
+        fprintf(stderr,
+                "--headless, --bench, --preview, and --record-rgba are mutually exclusive\n");
+        return false;
+    }
+    if (options->record_wav_path != NULL && options->record_rgba_path == NULL) {
+        fprintf(stderr, "--record-wav requires --record-rgba\n");
         return false;
     }
     if (options->level_explicit && options->arcade_preview_index >= 0) {
@@ -786,6 +822,38 @@ static NativeControls autoplay_arcade_controls(const NativeGame *game,
     }
 }
 
+static void step_autoplay_or_demo(const Options *options,
+                                  NativeGame *game,
+                                  AutoplayState *autoplay,
+                                  unsigned step)
+{
+    if (use_proportional_arcade_autoplay(options, game)) {
+        NativeControls controls = autoplay_arcade_controls(game, autoplay);
+        NativeSurfaceSample cur_sample;
+        if (game->grounded && !game->marble_hidden &&
+            game->countdown_time <= 0.0f && game->respawn_cue_time <= 0.0f &&
+            native_game_surface_sample_at(
+                game, false, game->marble_position.x,
+                game->marble_position.y, &cur_sample) &&
+            cur_sample.normal.z > 0.25f) {
+            float sx = -cur_sample.normal.x / cur_sample.normal.z;
+            float sy = -cur_sample.normal.y / cur_sample.normal.z;
+            float up_dot = sx * controls.move_x + sy * controls.move_y;
+            if (up_dot > 0.35f && game->arcade_body_time <= 0.000001f) {
+                int16_t extra_tx = (int16_t)lroundf(controls.move_x * 40.0f);
+                int16_t extra_ty = (int16_t)lroundf(-controls.move_y * 40.0f);
+                native_game_add_trackball_counts(game, extra_tx, extra_ty);
+            }
+        }
+        native_game_update_controls(game, 1.0f / 120.0f, controls);
+    } else {
+        uint32_t input = options->autoplay
+                             ? autoplay_input(game, autoplay)
+                             : headless_demo_input(step);
+        native_game_update(game, 1.0f / 120.0f, input);
+    }
+}
+
 static int run_headless(const Options *options)
 {
     NativeGame game;
@@ -795,35 +863,7 @@ static int run_headless(const Options *options)
     native_game_init(&game, level);
     native_game_start(&game);
     for (step = 0; step < options->steps; ++step) {
-        if (use_proportional_arcade_autoplay(options, &game)) {
-            NativeControls controls =
-                autoplay_arcade_controls(&game, &autoplay);
-            NativeSurfaceSample cur_sample;
-            if (game.grounded && !game.marble_hidden &&
-                game.countdown_time <= 0.0f && game.respawn_cue_time <= 0.0f &&
-                native_game_surface_sample_at(
-                    &game, false, game.marble_position.x,
-                    game.marble_position.y, &cur_sample) &&
-                cur_sample.normal.z > 0.25f) {
-                float sx = -cur_sample.normal.x / cur_sample.normal.z;
-                float sy = -cur_sample.normal.y / cur_sample.normal.z;
-                float up_dot = sx * controls.move_x + sy * controls.move_y;
-                if (up_dot > 0.35f && game.arcade_body_time <= 0.000001f) {
-                    int16_t extra_tx =
-                        (int16_t)lroundf(controls.move_x * 40.0f);
-                    int16_t extra_ty =
-                        (int16_t)lroundf(-controls.move_y * 40.0f);
-                    native_game_add_trackball_counts(
-                        &game, extra_tx, extra_ty);
-                }
-            }
-            native_game_update_controls(&game, 1.0f / 120.0f, controls);
-        } else {
-            uint32_t input = options->autoplay
-                                 ? autoplay_input(&game, &autoplay)
-                                 : headless_demo_input(step);
-            native_game_update(&game, 1.0f / 120.0f, input);
-        }
+        step_autoplay_or_demo(options, &game, &autoplay, step);
         if (options->autoplay && game.mode != GAME_PLAYING) {
             ++step;
             break;
@@ -922,6 +962,26 @@ static uint32_t race_finish_bonus_points(size_t level_index, float time_remainin
     return race_clear_bonus[idx] + secs * 1000u + 10000u;
 }
 
+static RenderView build_offscreen_render_view(const Options *options,
+                                              const NativeGame *game,
+                                              float best_progress)
+{
+    RenderView view = native_game_render_view(game, 1.0f);
+    if (!arcade_preview_selected(options) &&
+        options->level_index + 1 < native_level_count()) {
+        view.has_next_race = true;
+        view.next_time_bonus =
+            native_level_by_index(options->level_index + 1)->time_limit;
+    }
+    if (game->mode == GAME_FINISHED) {
+        view.score = race_finish_bonus_points(options->level_index,
+                                              game->time_remaining);
+    } else {
+        view.score = (uint32_t)(best_progress * 100.0f + 0.5f) * 100u;
+    }
+    return view;
+}
+
 static int run_preview(const Options *options)
 {
     NativeGame game;
@@ -937,49 +997,10 @@ static int run_preview(const Options *options)
     native_game_init(&game, selected_level(options));
     native_game_start(&game);
     for (step = 0; step < options->steps; ++step) {
-        if (use_proportional_arcade_autoplay(options, &game)) {
-            NativeControls controls =
-                autoplay_arcade_controls(&game, &autoplay);
-            NativeSurfaceSample cur_sample;
-            if (game.grounded && !game.marble_hidden &&
-                game.countdown_time <= 0.0f && game.respawn_cue_time <= 0.0f &&
-                native_game_surface_sample_at(
-                    &game, false, game.marble_position.x,
-                    game.marble_position.y, &cur_sample) &&
-                cur_sample.normal.z > 0.25f) {
-                float sx = -cur_sample.normal.x / cur_sample.normal.z;
-                float sy = -cur_sample.normal.y / cur_sample.normal.z;
-                float up_dot = sx * controls.move_x + sy * controls.move_y;
-                if (up_dot > 0.35f && game.arcade_body_time <= 0.000001f) {
-                    int16_t extra_tx =
-                        (int16_t)lroundf(controls.move_x * 40.0f);
-                    int16_t extra_ty =
-                        (int16_t)lroundf(-controls.move_y * 40.0f);
-                    native_game_add_trackball_counts(
-                        &game, extra_tx, extra_ty);
-                }
-            }
-            native_game_update_controls(&game, 1.0f / 120.0f, controls);
-        } else {
-            native_game_update(&game, 1.0f / 120.0f,
-                               options->autoplay ? autoplay_input(&game, &autoplay)
-                                                 : headless_demo_input(step));
-        }
+        step_autoplay_or_demo(options, &game, &autoplay, step);
     }
-    view = native_game_render_view(&game, 1.0f);
-    if (!arcade_preview_selected(options) &&
-        options->level_index + 1 < native_level_count()) {
-        view.has_next_race = true;
-        view.next_time_bonus =
-            native_level_by_index(options->level_index + 1)->time_limit;
-    }
-    if (game.mode == GAME_FINISHED) {
-        view.score = race_finish_bonus_points(options->level_index,
-                                              game.time_remaining);
-    } else {
-        view.score = (uint32_t)(estimate_stage_progress_main(&game) * 100.0f +
-                                0.5f) * 100u;
-    }
+    view = build_offscreen_render_view(
+        options, &game, estimate_stage_progress_main(&game));
     if (!hd_gpu_save_preview_bmp(&view, options->width, options->height,
                                  options->preset, options->preview_path)) {
         fprintf(stderr, "preview capture failed: %s\n", SDL_GetError());
@@ -988,6 +1009,198 @@ static int run_preview(const Options *options)
     result = 0;
 
 cleanup:
+    hd_gpu_shutdown();
+    SDL_Quit();
+    return result;
+}
+
+static void put_le16(uint8_t *dst, uint16_t v)
+{
+    dst[0] = (uint8_t)(v & 0xffu);
+    dst[1] = (uint8_t)((v >> 8) & 0xffu);
+}
+
+static void put_le32(uint8_t *dst, uint32_t v)
+{
+    dst[0] = (uint8_t)(v & 0xffu);
+    dst[1] = (uint8_t)((v >> 8) & 0xffu);
+    dst[2] = (uint8_t)((v >> 16) & 0xffu);
+    dst[3] = (uint8_t)((v >> 24) & 0xffu);
+}
+
+static bool write_wav_header(FILE *fp, uint32_t sample_rate, uint16_t channels,
+                             uint32_t data_bytes)
+{
+    uint8_t hdr[44];
+    uint16_t block_align = (uint16_t)(channels * 2u);
+    uint32_t byte_rate = sample_rate * (uint32_t)block_align;
+    memcpy(hdr + 0, "RIFF", 4);
+    put_le32(hdr + 4, 36u + data_bytes);
+    memcpy(hdr + 8, "WAVEfmt ", 8);
+    put_le32(hdr + 16, 16u);
+    put_le16(hdr + 20, 1u);
+    put_le16(hdr + 22, channels);
+    put_le32(hdr + 24, sample_rate);
+    put_le32(hdr + 28, byte_rate);
+    put_le16(hdr + 32, block_align);
+    put_le16(hdr + 34, 16u);
+    memcpy(hdr + 36, "data", 4);
+    put_le32(hdr + 40, data_bytes);
+    return fwrite(hdr, 1, sizeof(hdr), fp) == sizeof(hdr);
+}
+
+static bool write_pcm16_stereo(FILE *fp, const float *stereo, size_t frames)
+{
+    int16_t pcm[2048];
+    size_t offset = 0;
+    while (offset < frames) {
+        size_t chunk = frames - offset;
+        if (chunk > 1024u) chunk = 1024u;
+        for (size_t i = 0; i < chunk * 2u; ++i) {
+            float s = stereo[offset * 2u + i];
+            if (s > 1.0f) s = 1.0f;
+            if (s < -1.0f) s = -1.0f;
+            pcm[i] = (int16_t)lroundf(s * 32767.0f);
+        }
+        if (fwrite(pcm, sizeof(int16_t), chunk * 2u, fp) != chunk * 2u) {
+            return false;
+        }
+        offset += chunk;
+    }
+    return true;
+}
+
+static int run_record(const Options *options)
+{
+    NativeGame game;
+    AutoplayState autoplay = {0};
+    NativeAudio *audio = NULL;
+    FILE *rgba_fp = NULL;
+    FILE *wav_fp = NULL;
+    uint8_t *rgba_buf = NULL;
+    float audio_step_buf[(AE_RATE / 120) * 2];
+    const size_t audio_step_frames = (size_t)(AE_RATE / 120);
+    const size_t frame_bytes =
+        (size_t)options->width * (size_t)options->height * 4u;
+    uint32_t wav_data_bytes = 0;
+    float best_progress = 0.0f;
+    unsigned step = 0;
+    int result = 1;
+
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
+        fprintf(stderr, "SDL initialization failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    rgba_buf = malloc(frame_bytes);
+    if (rgba_buf == NULL) {
+        fprintf(stderr, "out of memory allocating RGBA frame buffer\n");
+        goto cleanup;
+    }
+    rgba_fp = fopen(options->record_rgba_path, "wb");
+    if (rgba_fp == NULL) {
+        fprintf(stderr, "cannot open %s for writing\n",
+                options->record_rgba_path);
+        goto cleanup;
+    }
+    if (options->record_wav_path != NULL) {
+        wav_fp = fopen(options->record_wav_path, "wb");
+        if (wav_fp == NULL) {
+            fprintf(stderr, "cannot open %s for writing\n",
+                    options->record_wav_path);
+            goto cleanup;
+        }
+        if (!write_wav_header(wav_fp, (uint32_t)AE_RATE, 2u, 0u)) {
+            fprintf(stderr, "failed writing WAV header\n");
+            goto cleanup;
+        }
+        audio = native_audio_create_offline();
+        if (audio == NULL) {
+            fprintf(stderr, "failed to create offline audio engine\n");
+            goto cleanup;
+        }
+    }
+
+    native_game_init(&game, selected_level(options));
+    if (!options->record_title) {
+        native_game_start(&game);
+        for (step = 0; step < options->record_start_step; ++step) {
+            step_autoplay_or_demo(options, &game, &autoplay, step);
+            best_progress = fmaxf(best_progress,
+                                  estimate_stage_progress_main(&game));
+            if (audio != NULL) {
+                native_audio_update(audio, &game);
+                native_audio_render_offline(audio, audio_step_buf,
+                                            audio_step_frames);
+            }
+        }
+    } else if (audio != NULL) {
+        native_audio_update(audio, &game);
+    }
+
+    for (unsigned frame = 0; frame < options->record_frames; ++frame) {
+        RenderView view;
+        if (!options->record_title) {
+            for (int sub = 0; sub < 2; ++sub, ++step) {
+                step_autoplay_or_demo(options, &game, &autoplay, step);
+                best_progress = fmaxf(best_progress,
+                                      estimate_stage_progress_main(&game));
+                if (audio != NULL) {
+                    native_audio_update(audio, &game);
+                    native_audio_render_offline(audio, audio_step_buf,
+                                                audio_step_frames);
+                    if (!write_pcm16_stereo(wav_fp, audio_step_buf,
+                                            audio_step_frames)) {
+                        fprintf(stderr, "failed writing WAV PCM samples\n");
+                        goto cleanup;
+                    }
+                    wav_data_bytes +=
+                        (uint32_t)(audio_step_frames * 2u * sizeof(int16_t));
+                }
+            }
+            view = build_offscreen_render_view(options, &game, best_progress);
+        } else {
+            if (audio != NULL) {
+                for (int sub = 0; sub < 2; ++sub) {
+                    native_audio_update(audio, &game);
+                    native_audio_render_offline(audio, audio_step_buf,
+                                                audio_step_frames);
+                    if (!write_pcm16_stereo(wav_fp, audio_step_buf,
+                                            audio_step_frames)) {
+                        fprintf(stderr, "failed writing WAV PCM samples\n");
+                        goto cleanup;
+                    }
+                    wav_data_bytes +=
+                        (uint32_t)(audio_step_frames * 2u * sizeof(int16_t));
+                }
+            }
+            view = build_offscreen_render_view(options, &game, 0.0f);
+            view.elapsed = (float)frame / 60.0f;
+        }
+        if (!hd_gpu_render_rgba_frame(&view, options->width, options->height,
+                                      options->preset, rgba_buf)) {
+            fprintf(stderr, "RGBA frame render failed at frame %u\n", frame);
+            goto cleanup;
+        }
+        if (fwrite(rgba_buf, 1, frame_bytes, rgba_fp) != frame_bytes) {
+            fprintf(stderr, "failed writing RGBA frame %u\n", frame);
+            goto cleanup;
+        }
+    }
+
+    if (wav_fp != NULL) {
+        if (fseek(wav_fp, 0, SEEK_SET) != 0 ||
+            !write_wav_header(wav_fp, (uint32_t)AE_RATE, 2u, wav_data_bytes)) {
+            fprintf(stderr, "failed finalizing WAV header\n");
+            goto cleanup;
+        }
+    }
+    result = 0;
+
+cleanup:
+    if (wav_fp != NULL) fclose(wav_fp);
+    if (rgba_fp != NULL) fclose(rgba_fp);
+    free(rgba_buf);
+    native_audio_destroy(audio);
     hd_gpu_shutdown();
     SDL_Quit();
     return result;
@@ -1380,6 +1593,7 @@ int main(int argc, char **argv)
     if (options.headless) return run_headless(&options);
     if (options.benchmark) return run_benchmark(&options);
     if (options.preview_path != NULL) return run_preview(&options);
+    if (options.record_rgba_path != NULL) return run_record(&options);
     return run_interactive(&options);
 }
 

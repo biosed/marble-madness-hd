@@ -75,15 +75,10 @@ static void push_message(NativeAudio *audio, const Message *message)
     SDL_SetAtomicInt(&audio->write_index, next);
 }
 
-static void SDLCALL audio_callback(void *userdata, SDL_AudioStream *stream,
-                                   int additional_amount, int total_amount)
+static void drain_messages_to_engine(NativeAudio *audio)
 {
-    NativeAudio *audio = userdata;
-    const int frame_bytes = audio->channels * (int)sizeof(float);
     int read = SDL_GetAtomicInt(&audio->read_index);
     int write = SDL_GetAtomicInt(&audio->write_index);
-    int frames = additional_amount / frame_bytes;
-    (void)total_amount;
 
     while (read != write) {
         const Message *message = &audio->messages[read];
@@ -95,6 +90,17 @@ static void SDLCALL audio_callback(void *userdata, SDL_AudioStream *stream,
         read = (read + 1) % MESSAGE_CAPACITY;
     }
     SDL_SetAtomicInt(&audio->read_index, read);
+}
+
+static void SDLCALL audio_callback(void *userdata, SDL_AudioStream *stream,
+                                   int additional_amount, int total_amount)
+{
+    NativeAudio *audio = userdata;
+    const int frame_bytes = audio->channels * (int)sizeof(float);
+    int frames = additional_amount / frame_bytes;
+    (void)total_amount;
+
+    drain_messages_to_engine(audio);
 
     while (frames > 0) {
         int take = frames < RENDER_CHUNK_FRAMES ? frames : RENDER_CHUNK_FRAMES;
@@ -421,7 +427,7 @@ void native_audio_update(NativeAudio *audio, const NativeGame *game)
     v = game->marble_velocity;
 
     /* The default output can change while playing, such as when a TV turns on. */
-    if (--audio->steps_until_device_poll <= 0) {
+    if (audio->stream != NULL && --audio->steps_until_device_poll <= 0) {
         int device_channels = query_device_channels();
         audio->steps_until_device_poll = DEVICE_POLL_STEPS;
         if (device_channels != audio->device_channels) {
@@ -549,6 +555,34 @@ static void push_cue(NativeAudio *audio, AeEventType type, float strength, AeVec
     message.data.event.strength = strength;
     message.data.event.position = position;
     push_message(audio, &message);
+}
+
+NativeAudio *native_audio_create_offline(void)
+{
+    NativeAudio *audio = SDL_calloc(1, sizeof(*audio));
+    AeConfig config;
+
+    if (audio == NULL) return NULL;
+    config = ae_default_config(AE_LAYOUT_STEREO);
+    audio->device_channels = 2;
+    audio->channels = ae_layout_channels(config.layout);
+    audio->engine = ae_create(&config);
+    if (audio->engine == NULL) {
+        SDL_free(audio);
+        return NULL;
+    }
+    return audio;
+}
+
+void native_audio_render_offline(NativeAudio *audio, float *stereo_out,
+                                 size_t frames)
+{
+    if (audio == NULL || audio->engine == NULL || stereo_out == NULL ||
+        frames == 0) {
+        return;
+    }
+    drain_messages_to_engine(audio);
+    ae_render(audio->engine, stereo_out, frames);
 }
 
 void native_audio_destroy(NativeAudio *audio)
