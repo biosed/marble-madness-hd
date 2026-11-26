@@ -4165,9 +4165,17 @@ static void draw_splash_screen_ui(UiBatch *b, const RenderView *view,
         }
     }
 
-    /* --- 3. Minimal Arcade Credit Line (FREE PLAY) --- */
+    /* --- 3. Minimal Arcade Credit Line & Race Selector --- */
     {
         float foot_y = (float)height - 48.0f * s;
+        if (view != NULL && view->level != NULL && view->level->has_arcade_race) {
+            char race_buf[96];
+            snprintf(race_buf, sizeof(race_buf), "<  RACE %u: %s  >",
+                     (unsigned)view->level->arcade_race + 1u,
+                     view->level->name);
+            ui_text_centered(b, cx, (float)height - 162.0f * s, 1.75f * s,
+                             race_buf, 1.00f, 0.86f, 0.34f, 0.96f);
+        }
         ui_text_centered(b, cx, foot_y, 2.0f * s,
                          "FREE  PLAY",
                          0.38f, 0.86f, 1.00f, 0.96f);
@@ -4243,7 +4251,7 @@ static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
     float panel_h = 72.0f * s;
     float left_w = 368.0f * s;
     float center_w = 276.0f * s;
-    float right_w = 356.0f * s;
+    float right_w = 384.0f * s;
     float center_x = (float)width * 0.5f - center_w * 0.5f;
     float right_x = (float)width - margin - right_w;
     float speed = hypotf(view->marble_velocity.x, view->marble_velocity.y);
@@ -4289,30 +4297,48 @@ static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
     ui_text(&b, center_x + 72.0f * s, margin + 33.0f * s, 3.4f * s, buf,
             0.99f, time_ratio < 0.22f ? 0.42f : 0.90f, time_ratio < 0.22f ? 0.42f : 0.52f, 1.0f);
 
-    /* Right Glassmorphic Capsule: Tachometer Arc, Velocity & Falls (debug FPS off by default) */
+    /* Right Glassmorphic Capsule: Tachometer Arc, Score, Speed & Falls */
     ui_glass_panel(&b, right_x, margin, right_w, panel_h, 16.0f * s, 0.32f, 0.78f, 0.96f, 0.95f);
     ui_arc_gauge(&b, right_x + 36.0f * s, margin + 36.0f * s, 20.0f * s, 3.6f * s,
                  clamp_f(speed / 12.0f, 0.04f, 1.0f), 0.28f, 0.86f, 1.0f, 1.0f);
-    snprintf(buf, sizeof(buf), "SPEED %4.1f", speed);
-    ui_text(&b, right_x + 68.0f * s, margin + 15.0f * s, 2.1f * s, buf,
+    snprintf(buf, sizeof(buf), "SCORE %07u", view->score);
+    ui_text(&b, right_x + 68.0f * s, margin + 15.0f * s, 2.05f * s, buf,
             0.94f, 0.97f, 1.0f, 1.0f);
     if (SDL_getenv("MARBLE_HUD_DEBUG") != NULL) {
-        snprintf(buf, sizeof(buf), "FALLS %u  %.2f MS", view->falls, st->smooth_frame_ms);
+        snprintf(buf, sizeof(buf), "SPD %4.1f  FALLS %u  %.1f MS",
+                 speed, view->falls, st->smooth_frame_ms);
     } else {
-        snprintf(buf, sizeof(buf), "FALLS %u", view->falls);
+        snprintf(buf, sizeof(buf), "SPD %4.1f  FALLS %u", speed, view->falls);
     }
-    ui_text(&b, right_x + 68.0f * s, margin + 44.0f * s, 1.75f * s, buf,
+    ui_text(&b, right_x + 68.0f * s, margin + 44.0f * s, 1.65f * s, buf,
             0.68f, 0.86f, 0.96f, 0.92f);
 
-    if (view->mode == GAME_PLAYING && view->countdown_time > 0.0f) {
-        float mw = 320.0f * s, mh = 68.0f * s;
+    if (view->mode == GAME_PLAYING && view->paused) {
+        float mw = 560.0f * s, mh = 118.0f * s;
+        float mx = (float)width * 0.5f - mw * 0.5f;
+        float my = (float)height * 0.44f;
+        ui_glass_panel(&b, mx, my, mw, mh, 20.0f * s, 0.34f, 0.82f, 0.98f, 0.97f);
+        ui_text_centered(&b, (float)width * 0.5f, my + 24.0f * s, 3.0f * s,
+                         "GAME  PAUSED", 0.98f, 0.94f, 0.62f, 1.0f);
+        ui_text_centered(&b, (float)width * 0.5f, my + 74.0f * s, 1.70f * s,
+                         "Y / P RESUME   BACK RESTART   B TITLE",
+                         0.84f, 0.92f, 0.98f, 0.95f);
+    } else if (view->mode == GAME_PLAYING && view->countdown_time > 0.0f) {
+        bool has_carry = view->time_carried > 0.05f;
+        float mw = has_carry ? 360.0f * s : 320.0f * s;
+        float mh = has_carry ? 92.0f * s : 68.0f * s;
         float mx = (float)width * 0.5f - mw * 0.5f;
         float my = margin + panel_h + 18.0f * s;
         int sec = (int)ceilf(view->countdown_time);
         ui_glass_panel(&b, mx, my, mw, mh, 18.0f * s, 0.94f, 0.74f, 0.32f, 0.96f);
         snprintf(buf, sizeof(buf), "GET READY   %d", sec);
-        ui_text(&b, mx + 42.0f * s, my + 22.0f * s, 2.8f * s, buf,
-                0.99f, 0.90f, 0.46f, 1.0f);
+        ui_text_centered(&b, (float)width * 0.5f, my + (has_carry ? 18.0f : 22.0f) * s,
+                         2.8f * s, buf, 0.99f, 0.90f, 0.46f, 1.0f);
+        if (has_carry) {
+            snprintf(buf, sizeof(buf), "BONUS CARRIED  +%04.1fS", view->time_carried);
+            ui_text_centered(&b, (float)width * 0.5f, my + 56.0f * s, 1.75f * s,
+                             buf, 0.42f, 0.98f, 0.82f, 1.0f);
+        }
     } else if (view->mode == GAME_PLAYING && view->race_start_cue_time > 0.0f) {
         float mw = 240.0f * s, mh = 64.0f * s;
         float mx = (float)width * 0.5f - mw * 0.5f;
@@ -4321,18 +4347,38 @@ static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
         ui_text(&b, mx + 66.0f * s, my + 20.0f * s, 2.8f * s, "ROLL!",
                 0.76f, 1.0f, 0.86f, 1.0f);
     } else if (view->mode == GAME_FINISHED || view->mode == GAME_TIME_UP) {
-        float mw = 580.0f * s, mh = 120.0f * s;
+        float mw = 636.0f * s, mh = 124.0f * s;
         float mx = (float)width * 0.5f - mw * 0.5f;
-        float my = (float)height * 0.76f;
+        float my = (float)height * 0.75f;
+        char sub[128];
         ui_glass_panel(&b, mx, my, mw, mh, 20.0f * s, 0.92f, 0.74f, 0.34f, 0.96f);
-        if (view->mode == GAME_FINISHED) {
-            snprintf(buf, sizeof(buf), "COURSE COMPLETE   %05.2f SEC", view->finish_time);
+        if (view->mode == GAME_FINISHED && view->has_next_race) {
+            int carry_s = (int)(fmaxf(0.0f, view->time_remaining) + 0.5f);
+            snprintf(buf, sizeof(buf), "RACE CLEAR  %05.2fS   CARRY +%02dS",
+                     view->finish_time, carry_s);
+            snprintf(sub, sizeof(sub),
+                     "SCORE %07u  -  PRESS START FOR NEXT RACE", view->score);
+        } else if (view->mode == GAME_FINISHED && view->level != NULL &&
+                   view->level->has_arcade_race &&
+                   view->level->arcade_race == 5u) {
+            snprintf(buf, sizeof(buf), "ALL 6 RACES COMPLETE!   CHAMPION!");
+            snprintf(sub, sizeof(sub), "FINAL SCORE %07u  -  PRESS START",
+                     view->score);
+        } else if (view->mode == GAME_FINISHED) {
+            snprintf(buf, sizeof(buf), "COURSE COMPLETE   %05.2f SEC",
+                     view->finish_time);
+            snprintf(sub, sizeof(sub), "PRESS START OR ENTER TO RACE AGAIN");
         } else {
-            snprintf(buf, sizeof(buf), "TIME EXPIRED   TRY AGAIN");
+            int pct = (int)(progress * 100.0f + 0.5f);
+            snprintf(buf, sizeof(buf), "TIME EXPIRED   STAGE %d%%   SCORE %07u",
+                     pct, view->score);
+            snprintf(sub, sizeof(sub),
+                     "START RETRY   DPAD / LB RB RACE   B TITLE");
         }
-        ui_text(&b, mx + 48.0f * s, my + 26.0f * s, 2.7f * s, buf, 0.98f, 0.90f, 0.54f, 1.0f);
-        ui_text(&b, mx + 82.0f * s, my + 76.0f * s, 1.8f * s, "PRESS START OR ENTER TO RACE AGAIN",
-                0.86f, 0.92f, 0.96f, 0.94f);
+        ui_text_centered(&b, (float)width * 0.5f, my + 26.0f * s, 2.35f * s,
+                         buf, 0.98f, 0.90f, 0.54f, 1.0f);
+        ui_text_centered(&b, (float)width * 0.5f, my + 76.0f * s, 1.70f * s,
+                         sub, 0.86f, 0.92f, 0.96f, 0.94f);
     }
 
     SDL_UnmapGPUTransferBuffer(st->device, st->tb_ui);

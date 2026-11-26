@@ -855,6 +855,73 @@ static int run_headless(const Options *options)
     return 0;
 }
 
+static float estimate_stage_progress_main(const NativeGame *game)
+{
+    if (game == NULL || game->level == NULL) return 0.0f;
+    if (game->mode == GAME_FINISHED) return 1.0f;
+    if (game->level->course != NULL &&
+        game->level->course->route != NULL &&
+        game->level->course->route_count >= 2) {
+        const NativeCourseAsset *course = game->level->course;
+        float mx = game->marble_position.x;
+        float my = game->marble_position.y;
+        float mz = game->marble_position.z - game->marble_radius;
+        float total_arc = 0.0f;
+        float best_arc = 0.0f;
+        float best_d2 = 1e30f;
+        size_t k;
+
+        for (k = 0; k + 1 < course->route_count; ++k) {
+            const NativeCourseRouteNode *n0 = &course->route[k];
+            const NativeCourseRouteNode *n1 = &course->route[k + 1];
+            float x0 = native_course_q_to_float(n0->x_q);
+            float y0 = native_course_q_to_float(n0->y_q);
+            float z0 = native_course_q_to_float(n0->z_q);
+            float x1 = native_course_q_to_float(n1->x_q);
+            float y1 = native_course_q_to_float(n1->y_q);
+            float z1 = native_course_q_to_float(n1->z_q);
+            float vx = x1 - x0;
+            float vy = y1 - y0;
+            float seg_len = hypotf(vx, vy);
+            float seg_w = fminf(seg_len, 2.5f);
+            float denom = vx * vx + vy * vy;
+            float t = 0.0f;
+            float px, py, pz, dx, dy, dz, d2;
+            if (denom > 1e-6f) {
+                t = ((mx - x0) * vx + (my - y0) * vy) / denom;
+                if (t < 0.0f) t = 0.0f;
+                if (t > 1.0f) t = 1.0f;
+            }
+            px = x0 + t * vx;
+            py = y0 + t * vy;
+            pz = z0 + t * (z1 - z0);
+            dx = mx - px;
+            dy = my - py;
+            dz = mz - pz;
+            d2 = dx * dx + dy * dy + 0.18f * dz * dz;
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                best_arc = total_arc + t * seg_w;
+            }
+            total_arc += seg_w;
+        }
+        return total_arc > 1e-4f
+                   ? fminf(1.0f, fmaxf(0.0f, best_arc / total_arc))
+                   : 0.0f;
+    }
+    return 0.0f;
+}
+
+static uint32_t race_finish_bonus_points(size_t level_index, float time_remaining)
+{
+    static const uint32_t race_clear_bonus[6] = {
+        2000u, 5000u, 10000u, 15000u, 20000u, 50000u,
+    };
+    size_t idx = level_index < 6u ? level_index : 5u;
+    uint32_t secs = (uint32_t)floorf(fmaxf(0.0f, time_remaining));
+    return race_clear_bonus[idx] + secs * 1000u + 10000u;
+}
+
 static int run_preview(const Options *options)
 {
     NativeGame game;
@@ -900,6 +967,19 @@ static int run_preview(const Options *options)
         }
     }
     view = native_game_render_view(&game, 1.0f);
+    if (!arcade_preview_selected(options) &&
+        options->level_index + 1 < native_level_count()) {
+        view.has_next_race = true;
+        view.next_time_bonus =
+            native_level_by_index(options->level_index + 1)->time_limit;
+    }
+    if (game.mode == GAME_FINISHED) {
+        view.score = race_finish_bonus_points(options->level_index,
+                                              game.time_remaining);
+    } else {
+        view.score = (uint32_t)(estimate_stage_progress_main(&game) * 100.0f +
+                                0.5f) * 100u;
+    }
     if (!hd_gpu_save_preview_bmp(&view, options->width, options->height,
                                  options->preset, options->preview_path)) {
         fprintf(stderr, "preview capture failed: %s\n", SDL_GetError());
@@ -1047,6 +1127,11 @@ static int run_interactive(const Options *options)
     NativeInputEvents input = {0, 0, 0, true};
     size_t selected_level_index = options->level_index;
     ArcadeInteractiveInput arcade_input;
+    uint32_t campaign_score = 0;
+    float best_progress = 0.0f;
+    bool finish_scored = false;
+    bool paused = false;
+    bool prev_hidden_rumble = false;
     uint64_t previous_time;
     double accumulator = 0;
     int result = 1;
@@ -1092,6 +1177,24 @@ static int run_interactive(const Options *options)
                     (size_t)selected < native_level_count() &&
                     game.mode != GAME_PLAYING) {
                     selected_level_index = (size_t)selected;
+                    campaign_score = 0;
+                    best_progress = 0.0f;
+                    finish_scored = false;
+                    paused = false;
+                    native_game_init(
+                        &game, native_level_by_index(selected_level_index));
+                    input.keyboard = 0;
+                } else if (event.key.key == SDLK_P && !event.key.repeat &&
+                           game.mode == GAME_PLAYING) {
+                    paused = !paused;
+                    if (paused) input.keyboard = 0;
+                } else if (event.key.key == SDLK_BACKSPACE &&
+                           !event.key.repeat &&
+                           (paused || game.mode != GAME_PLAYING)) {
+                    paused = false;
+                    campaign_score = 0;
+                    best_progress = 0.0f;
+                    finish_scored = false;
                     native_game_init(
                         &game, native_level_by_index(selected_level_index));
                     input.keyboard = 0;
@@ -1105,20 +1208,46 @@ static int run_interactive(const Options *options)
                 continue;
             }
             if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
-                       !arcade_preview_selected(options) &&
-                       gamepad != NULL && game.mode != GAME_PLAYING &&
-                       event.gbutton.which == SDL_GetGamepadID(gamepad)) {
-                if (event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_LEFT) {
-                    selected_level_index =
-                        (selected_level_index + native_level_count() - 1) %
-                        native_level_count();
+                gamepad != NULL &&
+                event.gbutton.which == SDL_GetGamepadID(gamepad)) {
+                if (event.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH &&
+                    game.mode == GAME_PLAYING) {
+                    paused = !paused;
+                    if (paused) input.keyboard = 0;
+                } else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST &&
+                           (paused || game.mode != GAME_PLAYING)) {
+                    paused = false;
+                    campaign_score = 0;
+                    best_progress = 0.0f;
+                    finish_scored = false;
                     native_game_init(
                         &game, native_level_by_index(selected_level_index));
-                } else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
-                    selected_level_index =
-                        (selected_level_index + 1) % native_level_count();
-                    native_game_init(
-                        &game, native_level_by_index(selected_level_index));
+                    input.keyboard = 0;
+                } else if (!arcade_preview_selected(options) &&
+                           game.mode != GAME_PLAYING) {
+                    if (event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_LEFT ||
+                        event.gbutton.button ==
+                            SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) {
+                        selected_level_index =
+                            (selected_level_index + native_level_count() - 1) %
+                            native_level_count();
+                        campaign_score = 0;
+                        best_progress = 0.0f;
+                        finish_scored = false;
+                        native_game_init(
+                            &game, native_level_by_index(selected_level_index));
+                    } else if (event.gbutton.button ==
+                                   SDL_GAMEPAD_BUTTON_DPAD_RIGHT ||
+                               event.gbutton.button ==
+                                   SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
+                        selected_level_index =
+                            (selected_level_index + 1) % native_level_count();
+                        campaign_score = 0;
+                        best_progress = 0.0f;
+                        finish_scored = false;
+                        native_game_init(
+                            &game, native_level_by_index(selected_level_index));
+                    }
                 }
             }
         }
@@ -1143,18 +1272,65 @@ static int run_interactive(const Options *options)
                                            input.legacy_mouse_x,
                                            input.legacy_mouse_y, actions);
             }
-            bool advance_pressed =
+            bool start_edge =
                 (controls.actions & INPUT_START) != 0 &&
                 (game.previous_input & INPUT_START) == 0;
+            bool restart_edge =
+                (controls.actions & INPUT_RESTART) != 0 &&
+                (game.previous_input & INPUT_RESTART) == 0;
+            if (paused && game.mode == GAME_PLAYING) {
+                if (restart_edge) {
+                    paused = false;
+                    best_progress = 0.0f;
+                    finish_scored = false;
+                    native_game_start_with_carry(&game, game.time_carried);
+                    game.previous_input = controls.actions;
+                }
+                accumulator -= 1.0 / 120.0;
+                continue;
+            }
             if (!arcade_preview_selected(options) &&
-                game.mode == GAME_FINISHED && advance_pressed &&
-                selected_level_index + 1 < native_level_count()) {
-                ++selected_level_index;
-                native_game_advance_level(
-                    &game, native_level_by_index(selected_level_index));
+                game.mode == GAME_FINISHED && start_edge) {
+                if (selected_level_index + 1 < native_level_count()) {
+                    ++selected_level_index;
+                    native_game_advance_level(
+                        &game, native_level_by_index(selected_level_index));
+                } else {
+                    selected_level_index = 0;
+                    campaign_score = 0;
+                    native_game_init(&game, native_level_by_index(0));
+                }
+                best_progress = 0.0f;
+                finish_scored = false;
+                prev_hidden_rumble = game.marble_hidden;
+                game.previous_input = controls.actions;
+                accumulator -= 1.0 / 120.0;
+                continue;
+            }
+            if ((game.mode == GAME_TITLE && start_edge) ||
+                (game.mode == GAME_TIME_UP && start_edge) ||
+                restart_edge) {
+                if (game.mode == GAME_TITLE) {
+                    campaign_score = 0;
+                }
+                best_progress = 0.0f;
+                finish_scored = false;
             }
             native_game_update_controls(&game, 1.0f / 120.0f, controls);
+            best_progress = fmaxf(best_progress,
+                                  estimate_stage_progress_main(&game));
+            if (game.mode == GAME_FINISHED && !finish_scored) {
+                campaign_score += race_finish_bonus_points(
+                    selected_level_index, game.time_remaining);
+                finish_scored = true;
+            }
             rumble_for_events(gamepad, &game);
+            if (gamepad != NULL && game.marble_hidden != prev_hidden_rumble &&
+                game.shatter_time <= 0.0f && !game.player_captured) {
+                SDL_RumbleGamepad(gamepad, (Uint16)(0.35f * 65535.0f),
+                                  (Uint16)(0.60f * 65535.0f), 110);
+            }
+            prev_hidden_rumble = game.marble_hidden;
             native_audio_update(audio, &game);
             input.legacy_mouse_x *= expf(-8.0f / 120.0f);
             input.legacy_mouse_y *= expf(-8.0f / 120.0f);
@@ -1163,6 +1339,12 @@ static int run_interactive(const Options *options)
         {
             RenderView view = native_game_render_view(
                 &game, (float)(accumulator / (1.0 / 120.0)));
+            view.paused = paused;
+            view.score = campaign_score +
+                         (finish_scored
+                              ? 0u
+                              : (uint32_t)(best_progress * 100.0f + 0.5f) *
+                                    100u);
             if (!arcade_preview_selected(options) &&
                 selected_level_index + 1 < native_level_count()) {
                 view.has_next_race = true;

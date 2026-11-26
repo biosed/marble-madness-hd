@@ -92,6 +92,8 @@ typedef struct RenderView {
     unsigned current_surface;
     unsigned falls;
     bool grounded;
+    uint32_t score;
+    bool paused;
 
     const NativeGameEvent *events;
     size_t event_count;

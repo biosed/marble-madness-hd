@@ -691,6 +691,64 @@ static void trigger_steelie_wake(AeEngine *e, const AeEvent *ev)
     voice_start(v, 0.42f, 0.40f, ev->position, 40, 2600.0f, 0.1f);
 }
 
+static void trigger_hazard_hop(AeEngine *e, const AeEvent *ev)
+{
+    Voice *v = voice_alloc(e);
+    resonator_set(&v->modes[0], 210.0f, 0.18f, 0.90f);
+    resonator_set(&v->modes[1], 335.0f, 0.14f, 0.65f);
+    resonator_set(&v->modes[2], 520.0f, 0.09f, 0.40f);
+    v->mode_count = 3;
+    v->chirp_frequency = 290.0f;
+    v->chirp_env = 0.22f;
+    v->chirp_decay = expf(-1.0f / (0.09f * (float)AE_RATE));
+    voice_start(v, 0.30f, 0.32f, ev->position, 18, 3400.0f, 0.06f);
+}
+
+static void trigger_hazard_chomp(AeEngine *e, const AeEvent *ev)
+{
+    Voice *v = voice_alloc(e);
+    resonator_set(&v->modes[0], 165.0f, 0.24f, 1.00f);
+    resonator_set(&v->modes[1], 248.0f, 0.18f, 0.80f);
+    resonator_set(&v->modes[2], 510.0f, 0.12f, 0.55f);
+    resonator_set(&v->modes[3], 880.0f, 0.08f, 0.35f);
+    v->mode_count = 4;
+    v->sub_frequency = 135.0f;
+    v->sub_end_frequency = 44.0f;
+    v->sub_env = 0.62f;
+    v->sub_decay = expf(-1.0f / (0.22f * (float)AE_RATE));
+    voice_start(v, 0.46f, 0.36f, ev->position, 44, 4200.0f, 0.18f);
+}
+
+static void trigger_acid_dissolve(AeEngine *e, const AeEvent *ev)
+{
+    Voice *v = voice_alloc(e);
+    resonator_set(&v->modes[0], 580.0f, 0.38f, 0.70f);
+    resonator_set(&v->modes[1], 940.0f, 0.30f, 0.85f);
+    resonator_set(&v->modes[2], 1420.0f, 0.24f, 0.65f);
+    resonator_set(&v->modes[3], 2150.0f, 0.18f, 0.45f);
+    v->mode_count = 4;
+    v->sub_frequency = 190.0f;
+    v->sub_end_frequency = 72.0f;
+    v->sub_env = 0.30f;
+    v->sub_decay = expf(-1.0f / (0.28f * (float)AE_RATE));
+    voice_start(v, 0.40f, 0.45f, ev->position, 180, 5600.0f, 0.04f);
+}
+
+static void trigger_warp_tube(AeEngine *e, const AeEvent *ev)
+{
+    Voice *v = voice_alloc(e);
+    bool entry = ev->strength > 0.5f;
+    resonator_set(&v->modes[0], 310.0f, 0.32f, 0.90f);
+    resonator_set(&v->modes[1], 620.0f, 0.24f, 0.65f);
+    resonator_set(&v->modes[2], 935.0f, 0.16f, 0.42f);
+    v->mode_count = 3;
+    v->sub_frequency = entry ? 230.0f : 92.0f;
+    v->sub_end_frequency = entry ? 74.0f : 245.0f;
+    v->sub_env = 0.50f;
+    v->sub_decay = expf(-1.0f / (0.24f * (float)AE_RATE));
+    voice_start(v, 0.42f, 0.52f, ev->position, 96, 2800.0f, 0.05f);
+}
+
 void ae_trigger(AeEngine *e, const AeEvent *ev)
 {
     switch (ev->type) {
@@ -755,6 +813,18 @@ void ae_trigger(AeEngine *e, const AeEvent *ev)
     case AE_EVENT_STEELIE_HIT:
         sfx_place(e, ev);
         sfx_start(e, &arcade_sfx_steelie);
+        break;
+    case AE_EVENT_HAZARD_HOP:
+        trigger_hazard_hop(e, ev);
+        break;
+    case AE_EVENT_HAZARD_CHOMP:
+        trigger_hazard_chomp(e, ev);
+        break;
+    case AE_EVENT_ACID_DISSOLVE:
+        trigger_acid_dissolve(e, ev);
+        break;
+    case AE_EVENT_WARP_TUBE:
+        trigger_warp_tube(e, ev);
         break;
     }
 }

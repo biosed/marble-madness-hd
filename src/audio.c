@@ -55,6 +55,10 @@ struct NativeAudio {
     bool previous_steelie_chasing;
     bool previous_steelie_touching;
     bool audio_initialized;
+    const NativeLevel *previous_level;
+    NativeHazardPhase previous_hazard_phase[NATIVE_GAME_MAX_HAZARDS];
+    bool previous_marble_hidden;
+    bool tracking_primed;
     SDL_AtomicInt read_index;
     SDL_AtomicInt write_index;
     Message messages[MESSAGE_CAPACITY];
@@ -349,6 +353,51 @@ static void push_state_cues(NativeAudio *audio, const NativeGame *game)
         push_cue(audio, AE_EVENT_STEELIE_HIT, 1.0f,
                  to_listener(game, game->marble_position, game->marble_position.z));
     }
+    if (!audio->tracking_primed || game->level != audio->previous_level ||
+        (game->mode == GAME_TITLE && audio->previous_mode != GAME_TITLE) ||
+        game->falls != audio->previous_falls ||
+        game->respawn_cue_time > audio->previous_respawn_cue) {
+        size_t hi;
+        for (hi = 0; hi < NATIVE_GAME_MAX_HAZARDS; ++hi) {
+            audio->previous_hazard_phase[hi] = game->hazards[hi].phase;
+        }
+        audio->previous_marble_hidden = game->marble_hidden;
+        audio->previous_level = game->level;
+        audio->tracking_primed = true;
+    } else if (game->mode == GAME_PLAYING) {
+        size_t hi;
+        size_t hcount = game->hazard_count < NATIVE_GAME_MAX_HAZARDS
+                            ? game->hazard_count
+                            : NATIVE_GAME_MAX_HAZARDS;
+        for (hi = 0; hi < hcount; ++hi) {
+            const NativeHazardState *hs = &game->hazards[hi];
+            if (hs->active && hs->phase != audio->previous_hazard_phase[hi]) {
+                AeVec3 hat = to_listener(game, hs->position,
+                                         game->marble_position.z);
+                if (hs->phase == HAZARD_CAPTURE) {
+                    push_cue(audio,
+                             hs->type == HAZARD_ACID_OOZE
+                                 ? AE_EVENT_ACID_DISSOLVE
+                                 : AE_EVENT_HAZARD_CHOMP,
+                             1.0f, hat);
+                } else if (hs->phase == HAZARD_DISSOLVE) {
+                    push_cue(audio, AE_EVENT_ACID_DISSOLVE, 1.0f, hat);
+                } else if (hs->phase == HAZARD_AIRBORNE) {
+                    push_cue(audio, AE_EVENT_HAZARD_HOP, 1.0f, hat);
+                }
+            }
+            audio->previous_hazard_phase[hi] = hs->phase;
+        }
+        if (game->marble_hidden != audio->previous_marble_hidden &&
+            game->shatter_time <= 0.0f && !game->player_captured) {
+            push_cue(audio, AE_EVENT_WARP_TUBE,
+                     game->marble_hidden ? 1.0f : 0.25f,
+                     to_listener(game, game->marble_position,
+                                 game->marble_position.z));
+        }
+        audio->previous_marble_hidden = game->marble_hidden;
+        audio->previous_level = game->level;
+    }
     audio->previous_steelie_chasing = game->steelie_active && game->steelie_chasing;
     audio->previous_steelie_touching = game->steelie_touching_player;
     audio->previous_falls = game->falls;
@@ -397,15 +446,30 @@ void native_audio_update(NativeAudio *audio, const NativeGame *game)
         p->angular_speed = sqrtf(w.x * w.x + w.y * w.y + w.z * w.z);
     }
     p->time_remaining = game->time_remaining;
-    p->material = game->current_surface < level->surface_count
-                      ? (int)level->surfaces[game->current_surface].material : 0;
+    if (level->surface_count > 0 && game->current_surface < level->surface_count) {
+        p->material = (int)level->surfaces[game->current_surface].material;
+    } else if (level->course != NULL) {
+        float dg = hypotf(game->marble_position.x - level->goal.x,
+                          game->marble_position.y - level->goal.y);
+        uint8_t tag = game->arcade_support_surface_tag;
+        if (dg <= fmaxf(0.4f, level->goal_radius * 1.25f)) {
+            p->material = SURFACE_GOAL;
+        } else if ((tag >= 0x2Du && tag <= 0x31u) ||
+                   (tag >= 0x38u && tag <= 0x3Bu)) {
+            p->material = SURFACE_ICE;
+        } else {
+            p->material = SURFACE_STONE;
+        }
+    } else {
+        p->material = SURFACE_STONE;
+    }
     p->tonal_seed = race_score_index(level->name);
     p->grounded = game->grounded;
     p->playing = game->mode == GAME_PLAYING;
     p->falling = game->mode == GAME_PLAYING && !game->grounded && v.z < -6.0f;
     /* The beat drops on GO and stops at the finish. */
     p->beat = game->mode == GAME_PLAYING && game->countdown_time <= 0;
-    p->dizzy = game->dizzy_time > 0;
+    p->dizzy = game->dizzy_time > 0 || game->arcade_stun.active;
     p->steelie_active = game->steelie_active;
     p->steelie_chasing = game->steelie_chasing;
     p->steelie_grounded = game->steelie_grounded;
@@ -413,6 +477,22 @@ void native_audio_update(NativeAudio *audio, const NativeGame *game)
         Vec3 sv = game->steelie_velocity;
         p->steelie = to_listener(game, game->steelie_position, marble_z);
         p->steelie_speed = sqrtf(sv.x * sv.x + sv.y * sv.y + sv.z * sv.z);
+    }
+    if (game->steelie2_active) {
+        float d1 = game->steelie_active
+                       ? hypotf(game->steelie_position.x - game->marble_position.x,
+                                game->steelie_position.y - game->marble_position.y)
+                       : 1e9f;
+        float d2 = hypotf(game->steelie2_position.x - game->marble_position.x,
+                          game->steelie2_position.y - game->marble_position.y);
+        if (!game->steelie_active || d2 < d1) {
+            p->steelie_active = true;
+            p->steelie_grounded = true;
+            p->steelie = to_listener(game, game->steelie2_position, marble_z);
+            p->steelie_speed = hypotf(
+                game->steelie2_position.x - game->previous_steelie2_position.x,
+                game->steelie2_position.y - game->previous_steelie2_position.y) * 120.0f;
+        }
     }
     push_message(audio, &message);
     /* The contact that starts a steelie touch also raises a bumper event: it is one hit. */

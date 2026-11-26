@@ -56,6 +56,22 @@ int main(void)
         game.current_surface = (unsigned)i;
         native_audio_update(audio, &game);
     }
+    /* Exercise spatial hazard hop/chomp/acid and warp-tube cue edges. */
+    game.countdown_time = 0.0f;
+    game.hazard_count = 2;
+    game.hazards[0].active = true;
+    game.hazards[0].type = HAZARD_MARBLE_MUNCHER;
+    game.hazards[0].phase = HAZARD_AIRBORNE;
+    game.hazards[0].position = game.marble_position;
+    game.hazards[1].active = true;
+    game.hazards[1].type = HAZARD_ACID_OOZE;
+    game.hazards[1].phase = HAZARD_CAPTURE;
+    game.hazards[1].position = game.marble_position;
+    game.marble_hidden = true;
+    native_audio_update(audio, &game);
+    game.hazards[0].phase = HAZARD_CAPTURE;
+    game.marble_hidden = false;
+    native_audio_update(audio, &game);
     SDL_Delay(20);
 
     /* A TV turning on or off changes the device layout while the game runs. */

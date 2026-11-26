@@ -62,6 +62,10 @@ typedef enum AeEventType {
     AE_EVENT_WALL, /* A terrain wall: 0x34. */
     AE_EVENT_FALL_START, /* 0x45, until AE_EVENT_IMPACT, AE_EVENT_FALL_STOP or AE_EVENT_FALL. */
     AE_EVENT_FALL_STOP, /* 0x46 alone. */
+    AE_EVENT_HAZARD_HOP,
+    AE_EVENT_HAZARD_CHOMP,
+    AE_EVENT_ACID_DISSOLVE,
+    AE_EVENT_WARP_TUBE,
 } AeEventType;
 
 typedef struct AeEvent {
