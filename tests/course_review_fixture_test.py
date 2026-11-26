@@ -218,7 +218,10 @@ class PracticeReviewFixtureTests(unittest.TestCase):
                 text=True,
                 env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
             )
-            self.assertEqual(list(Path(temporary).iterdir()), [output])
+            self.assertEqual(
+                [p.resolve() for p in Path(temporary).iterdir()],
+                [output.resolve()],
+            )
 
     def test_cli_refuses_the_production_course_tree(self) -> None:
         forbidden = REVIEW_DIR / "practice.review-fixture.generated.json"
