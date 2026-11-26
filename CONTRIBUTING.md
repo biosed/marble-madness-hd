@@ -11,7 +11,7 @@ Thanks for contributing! This project aims to keep all six classic races fast, d
 
 ## Development Setup
 
-Install a C11 compiler (`gcc` or `clang`), `make`, `pkg-config`, `python3`, `glslc`, and SDL3 development headers (`libsdl3-dev` / `SDL3-devel`).
+Install a C11 compiler (`gcc` or `clang`), `make`, `pkg-config`, `python3`, `glslc`, and SDL3 development headers (`libsdl3-dev` / `SDL3-devel` on Linux, or `mingw-w64-ucrt-x86_64-{gcc,pkgconf,shaderc,sdl3,python}` + `make` in MSYS2 UCRT64 on Windows).
 
 Build and run the full verification suite:
 

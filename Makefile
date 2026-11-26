@@ -1,13 +1,23 @@
+ifeq ($(OS),Windows_NT)
+CC ?= gcc
+EXE := .exe
+LDFLAGS += -static-libgcc
+DIST_ROOT ?= $(CURDIR)/dist/marble-hd-win64
+DIST_ARCHIVE ?= $(DIST_ROOT).zip
+else
 CC ?= cc
+EXE :=
+LDFLAGS += -Wl,-rpath,'$$ORIGIN/lib'
+DIST_ROOT ?= $(CURDIR)/dist/marble-hd-$(shell uname -m)
+DIST_ARCHIVE ?= $(DIST_ROOT).tar.gz
+endif
+
 CPPFLAGS += $(shell pkg-config --cflags sdl3) -Isrc
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -Werror -ffp-contract=off
-LDFLAGS += -Wl,-rpath,'$$ORIGIN/lib'
 LDLIBS += $(shell pkg-config --libs sdl3) -lm
 
 BUILD := build
-DIST_ROOT ?= $(CURDIR)/dist/marble-hd-$(shell uname -m)
-DIST_ARCHIVE ?= $(DIST_ROOT).tar.gz
 COURSE_FIXTURE_JSON := data/courses/fixtures/course_v1_fixture.json
 COURSE_GENERATED_DIR := $(BUILD)/generated
 COURSE_FIXTURE_C := $(COURSE_GENERATED_DIR)/native_course_fixture.c
@@ -133,7 +143,7 @@ BEGINNER_STEP_RULE_TEST_OBJECTS := $(BUILD)/beginner_step_rule_test.o \
 
 .PHONY: all arcade-preview-assets clean check dist dist-core
 
-all: $(BUILD)/marble-hd
+all: $(BUILD)/marble-hd$(EXE)
 
 $(BUILD):
 	mkdir -p $@
@@ -420,82 +430,82 @@ $(BUILD)/beginner_step_rule_test.o: tests/beginner_step_rule_test.c \
 		src/screen_basis.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/marble-hd: $(NATIVE_OBJECTS) Makefile
+$(BUILD)/marble-hd$(EXE): $(NATIVE_OBJECTS) Makefile
 	$(CC) $(LDFLAGS) $(NATIVE_OBJECTS) $(LDLIBS) -o $@
 
-$(BUILD)/audio-smoke: $(AUDIO_SMOKE_OBJECTS)
+$(BUILD)/audio-smoke$(EXE): $(AUDIO_SMOKE_OBJECTS)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
-$(BUILD)/audio-engine-test: $(AUDIO_ENGINE_TEST_OBJECTS)
+$(BUILD)/audio-engine-test$(EXE): $(AUDIO_ENGINE_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
-$(BUILD)/native-game-test: $(NATIVE_GAME_TEST_OBJECTS)
+$(BUILD)/native-game-test$(EXE): $(NATIVE_GAME_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
-$(BUILD)/native-course-test: $(NATIVE_COURSE_TEST_OBJECTS)
+$(BUILD)/native-course-test$(EXE): $(NATIVE_COURSE_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
-$(BUILD)/native-course-dynamic-test: $(NATIVE_COURSE_DYNAMIC_TEST_OBJECTS)
+$(BUILD)/native-course-dynamic-test$(EXE): $(NATIVE_COURSE_DYNAMIC_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
-$(BUILD)/arcade-physics-test: $(ARCADE_PHYSICS_TEST_OBJECTS)
+$(BUILD)/arcade-physics-test$(EXE): $(ARCADE_PHYSICS_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
-$(BUILD)/native-arcade-stream-test: $(NATIVE_ARCADE_STREAM_TEST_OBJECTS)
+$(BUILD)/native-arcade-stream-test$(EXE): $(NATIVE_ARCADE_STREAM_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
-$(BUILD)/native-arcade-respawn-test: $(NATIVE_ARCADE_RESPAWN_TEST_OBJECTS)
+$(BUILD)/native-arcade-respawn-test$(EXE): $(NATIVE_ARCADE_RESPAWN_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
-$(BUILD)/native-arcade-occupancy-test: $(NATIVE_ARCADE_OCCUPANCY_TEST_OBJECTS)
+$(BUILD)/native-arcade-occupancy-test$(EXE): $(NATIVE_ARCADE_OCCUPANCY_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
-$(BUILD)/native-arcade-progress-test: $(NATIVE_ARCADE_PROGRESS_TEST_OBJECTS)
+$(BUILD)/native-arcade-progress-test$(EXE): $(NATIVE_ARCADE_PROGRESS_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
-$(BUILD)/native-arcade-actors-test: $(NATIVE_ARCADE_ACTORS_TEST_OBJECTS)
+$(BUILD)/native-arcade-actors-test$(EXE): $(NATIVE_ARCADE_ACTORS_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
-$(BUILD)/native-arcade-dispatch-test: $(NATIVE_ARCADE_DISPATCH_TEST_OBJECTS)
+$(BUILD)/native-arcade-dispatch-test$(EXE): $(NATIVE_ARCADE_DISPATCH_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
-$(BUILD)/native-arcade-player-lifecycle-test: \
+$(BUILD)/native-arcade-player-lifecycle-test$(EXE): \
 		$(NATIVE_ARCADE_PLAYER_LIFECYCLE_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
-$(BUILD)/native-arcade-later-tables-test: \
+$(BUILD)/native-arcade-later-tables-test$(EXE): \
 		$(NATIVE_ARCADE_LATER_TABLES_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
-$(BUILD)/native-arcade-dispatch-tables-test: \
+$(BUILD)/native-arcade-dispatch-tables-test$(EXE): \
 		$(NATIVE_ARCADE_DISPATCH_TABLES_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -o $@
 
-$(BUILD)/levels-arcade-preview-test: $(ARCADE_PREVIEW_LEVEL_TEST_OBJECTS)
+$(BUILD)/levels-arcade-preview-test$(EXE): $(ARCADE_PREVIEW_LEVEL_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
-$(BUILD)/arcade-input-sdl-test: $(ARCADE_INPUT_SDL_TEST_OBJECTS)
+$(BUILD)/arcade-input-sdl-test$(EXE): $(ARCADE_INPUT_SDL_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
-$(BUILD)/arcade-input-windup-test: $(ARCADE_INPUT_WINDUP_TEST_OBJECTS)
+$(BUILD)/arcade-input-windup-test$(EXE): $(ARCADE_INPUT_WINDUP_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
-$(BUILD)/beginner-step-rule-test: $(BEGINNER_STEP_RULE_TEST_OBJECTS)
+$(BUILD)/beginner-step-rule-test$(EXE): $(BEGINNER_STEP_RULE_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
-check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
-	$(BUILD)/native-game-test $(BUILD)/native-course-test \
-	$(BUILD)/native-course-dynamic-test $(BUILD)/arcade-physics-test \
-	$(BUILD)/native-arcade-stream-test $(BUILD)/native-arcade-actors-test \
-	$(BUILD)/native-arcade-dispatch-test \
-	$(BUILD)/native-arcade-player-lifecycle-test \
-	$(BUILD)/native-arcade-later-tables-test \
-	$(BUILD)/native-arcade-dispatch-tables-test \
-	$(BUILD)/native-arcade-respawn-test \
-	$(BUILD)/native-arcade-occupancy-test \
-	$(BUILD)/native-arcade-progress-test \
-	$(BUILD)/levels-arcade-preview-test $(BUILD)/beginner-step-rule-test \
-	$(BUILD)/arcade-input-windup-test $(BUILD)/arcade-input-sdl-test \
+check: $(BUILD)/marble-hd$(EXE) $(BUILD)/audio-smoke$(EXE) $(BUILD)/audio-engine-test$(EXE) \
+	$(BUILD)/native-game-test$(EXE) $(BUILD)/native-course-test$(EXE) \
+	$(BUILD)/native-course-dynamic-test$(EXE) $(BUILD)/arcade-physics-test$(EXE) \
+	$(BUILD)/native-arcade-stream-test$(EXE) $(BUILD)/native-arcade-actors-test$(EXE) \
+	$(BUILD)/native-arcade-dispatch-test$(EXE) \
+	$(BUILD)/native-arcade-player-lifecycle-test$(EXE) \
+	$(BUILD)/native-arcade-later-tables-test$(EXE) \
+	$(BUILD)/native-arcade-dispatch-tables-test$(EXE) \
+	$(BUILD)/native-arcade-respawn-test$(EXE) \
+	$(BUILD)/native-arcade-occupancy-test$(EXE) \
+	$(BUILD)/native-arcade-progress-test$(EXE) \
+	$(BUILD)/levels-arcade-preview-test$(EXE) $(BUILD)/beginner-step-rule-test$(EXE) \
+	$(BUILD)/arcade-input-windup-test$(EXE) $(BUILD)/arcade-input-sdl-test$(EXE) \
 	arcade-preview-assets
 	PYTHONDONTWRITEBYTECODE=1 python3 tools/compile_courses.py \
 		$(COURSE_FIXTURE_JSON) --out-dir $(COURSE_GENERATED_DIR) --check
@@ -526,44 +536,48 @@ check: $(BUILD)/marble-hd $(BUILD)/audio-smoke $(BUILD)/audio-engine-test \
 		--out-dir $(ARCADE_GENERATED_DIR) --check
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/course_arcade_preview_test.py
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/course_arcade_dynamic_compiler_test.py
-	sh tests/native_smoke.sh ./$(BUILD)/marble-hd
-	SDL_AUDIODRIVER=dummy ./$(BUILD)/audio-smoke
-	./$(BUILD)/audio-engine-test
-	./$(BUILD)/native-game-test
-	./$(BUILD)/native-course-test
-	./$(BUILD)/native-course-dynamic-test
-	./$(BUILD)/arcade-physics-test
-	./$(BUILD)/native-arcade-stream-test
-	./$(BUILD)/native-arcade-actors-test
-	./$(BUILD)/native-arcade-dispatch-test
-	./$(BUILD)/native-arcade-player-lifecycle-test
-	./$(BUILD)/native-arcade-later-tables-test
-	./$(BUILD)/native-arcade-dispatch-tables-test
-	./$(BUILD)/native-arcade-respawn-test
-	./$(BUILD)/native-arcade-occupancy-test
-	./$(BUILD)/native-arcade-progress-test
-	./$(BUILD)/levels-arcade-preview-test
-	./$(BUILD)/beginner-step-rule-test
-	./$(BUILD)/arcade-input-windup-test
-	./$(BUILD)/arcade-input-sdl-test
+	sh tests/native_smoke.sh ./$(BUILD)/marble-hd$(EXE)
+	SDL_AUDIODRIVER=dummy ./$(BUILD)/audio-smoke$(EXE)
+	./$(BUILD)/audio-engine-test$(EXE)
+	./$(BUILD)/native-game-test$(EXE)
+	./$(BUILD)/native-course-test$(EXE)
+	./$(BUILD)/native-course-dynamic-test$(EXE)
+	./$(BUILD)/arcade-physics-test$(EXE)
+	./$(BUILD)/native-arcade-stream-test$(EXE)
+	./$(BUILD)/native-arcade-actors-test$(EXE)
+	./$(BUILD)/native-arcade-dispatch-test$(EXE)
+	./$(BUILD)/native-arcade-player-lifecycle-test$(EXE)
+	./$(BUILD)/native-arcade-later-tables-test$(EXE)
+	./$(BUILD)/native-arcade-dispatch-tables-test$(EXE)
+	./$(BUILD)/native-arcade-respawn-test$(EXE)
+	./$(BUILD)/native-arcade-occupancy-test$(EXE)
+	./$(BUILD)/native-arcade-progress-test$(EXE)
+	./$(BUILD)/levels-arcade-preview-test$(EXE)
+	./$(BUILD)/beginner-step-rule-test$(EXE)
+	./$(BUILD)/arcade-input-windup-test$(EXE)
+	./$(BUILD)/arcade-input-sdl-test$(EXE)
 
 .PHONY: native-arcade-player-lifecycle-check native-arcade-later-tables-check
 native-arcade-player-lifecycle-check: \
-		$(BUILD)/native-arcade-player-lifecycle-test
-	./$(BUILD)/native-arcade-player-lifecycle-test
+		$(BUILD)/native-arcade-player-lifecycle-test$(EXE)
+	./$(BUILD)/native-arcade-player-lifecycle-test$(EXE)
 
 native-arcade-later-tables-check: \
-		$(BUILD)/native-arcade-later-tables-test
-	./$(BUILD)/native-arcade-later-tables-test
+		$(BUILD)/native-arcade-later-tables-test$(EXE)
+	./$(BUILD)/native-arcade-later-tables-test$(EXE)
 
 dist: CFLAGS := $(filter-out -Werror,$(CFLAGS))
 dist: dist-core
 	rm -f -- $(DIST_ARCHIVE)
+ifeq ($(OS),Windows_NT)
+	PYTHONDONTWRITEBYTECODE=1 python3 -c "import shutil; shutil.make_archive('$(basename $(DIST_ARCHIVE))', 'zip', '$(dir $(DIST_ROOT))', '$(notdir $(DIST_ROOT))')"
+else
 	tar -C $(dir $(DIST_ROOT)) -czf $(DIST_ARCHIVE) $(notdir $(DIST_ROOT))
+endif
 	@printf 'distribution: %s\n' $(DIST_ARCHIVE)
 
-dist-core: $(BUILD)/marble-hd scripts/package_dist.sh
-	sh scripts/package_dist.sh $(BUILD)/marble-hd $(DIST_ROOT) $(CURDIR)
+dist-core: $(BUILD)/marble-hd$(EXE) scripts/package_dist.sh
+	sh scripts/package_dist.sh $(BUILD)/marble-hd$(EXE) $(DIST_ROOT) $(CURDIR)
 
 clean:
 	rm -rf $(BUILD)
@@ -571,6 +585,6 @@ clean:
 -include render.mk
 
 # render.mk owns its renderer list; this data relocation is added centrally.
-$(BUILD)/hd-gpu-overlay-test: $(ARCADE_COURSE_OBJECTS) $(ARCADE_DYNAMIC_OBJECT) \
+$(BUILD)/hd-gpu-overlay-test$(EXE): $(ARCADE_COURSE_OBJECTS) $(ARCADE_DYNAMIC_OBJECT) \
 	$(ARCADE_RUNTIME_DATA_OBJECTS)
 

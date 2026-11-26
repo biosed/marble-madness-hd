@@ -6,7 +6,7 @@
 [![Renderer](https://img.shields.io/badge/Renderer-SDL3%20%7C%20Vulkan%20HDR10-orange)](render.mk)
 [![ROM-Free](https://img.shields.io/badge/Clean--Room-100%25%20ROM--Free-brightgreen)](#rom-free-clean-room-build)
 
-A standalone, **100% ROM-free** Linux-native HD rebuild of all six Arcade *Marble Madness* races — **Practice**, **Beginner**, **Intermediate**, **Aerial**, **Silly**, and **Ultimate** — written in C11 and SDL3 with a direct Vulkan HDR10 renderer, deterministic 120 Hz / 30 Hz fixed-point arcade physics, and a 7.1.4 procedural spatial audio engine.
+A standalone, **100% ROM-free** native **Linux & Windows** HD rebuild of all six Arcade *Marble Madness* races — **Practice**, **Beginner**, **Intermediate**, **Aerial**, **Silly**, and **Ultimate** — written in C11 and SDL3 with a direct Vulkan HDR10 renderer, deterministic 120 Hz / 30 Hz fixed-point arcade physics, and a 7.1.4 procedural spatial audio engine.
 
 <p align="center">
   <a href="docs/media/gameplay.mp4">
@@ -78,6 +78,13 @@ You need a **C11 compiler**, **`pkg-config`**, **Python 3**, **`glslc`** (Vulkan
   ```sh
   sudo apt-get install build-essential pkg-config python3 libsdl3-dev glslc
   ```
+- **Windows (`x86_64` via [MSYS2 UCRT64](https://www.msys2.org/))** (with up-to-date GPU Vulkan drivers installed):
+  ```sh
+  pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf \
+    mingw-w64-ucrt-x86_64-shaderc mingw-w64-ucrt-x86_64-sdl3 \
+    mingw-w64-ucrt-x86_64-python make
+  ```
+  Or download the ready-to-run **`marble-hd-win64.zip`** portable archive directly from [GitHub Releases](https://github.com/biosed/marble-madness-hd/releases).
 
 ### Build & Run
 
@@ -85,10 +92,10 @@ You need a **C11 compiler**, **`pkg-config`**, **Python 3**, **`glslc`** (Vulkan
 git clone https://github.com/biosed/marble-madness-hd.git
 cd marble-madness-hd
 make -j8
-./build/marble-hd
+./build/marble-hd        # or ./build/marble-hd.exe on Windows (MSYS2 UCRT64)
 ```
 
-To build a portable distribution tarball (`dist/marble-hd-$(uname -m).tar.gz`):
+To build a portable distribution archive (`dist/marble-hd-<arch>.tar.gz` on Linux, `dist/marble-hd-win64.zip` on Windows):
 
 ```sh
 make dist

@@ -58,10 +58,92 @@ jobs:
           cmake --build "${{ runner.temp }}/sdl3-build"
           cmake --install "${{ runner.temp }}/sdl3-build"
 
-      - name: Build and run full test suite
+      - name: Build, check, and package Linux tarball
         env:
           PKG_CONFIG_PATH: ${{ runner.temp }}/sdl3-install/lib/pkgconfig:${{ runner.temp }}/sdl3-install/lib/x86_64-linux-gnu/pkgconfig
           LD_LIBRARY_PATH: ${{ runner.temp }}/sdl3-install/lib:${{ runner.temp }}/sdl3-install/lib/x86_64-linux-gnu
         run: |
           make -j"$(nproc)"
           make -j"$(nproc)" check
+          make dist
+
+      - name: Upload Linux release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: marble-hd-linux-x86_64
+          path: dist/marble-hd-*.tar.gz
+
+  build-and-test-windows:
+    name: Build & Check (Windows x86_64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Setup MSYS2 UCRT64 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-shaderc
+            mingw-w64-ucrt-x86_64-sdl3
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-python
+            make
+            git
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check SDL3 version in MSYS2
+        id: sdl3-check
+        run: |
+          echo "glslc=$(command -v glslc)"
+          glslc --version
+          echo "msys2_sdl3=$(pkg-config --modversion sdl3 || echo missing)"
+          if pkg-config --atleast-version=3.4.0 sdl3; then
+            echo "need_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "need_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache custom SDL3 (if MSYS2 < 3.4.0)
+        id: cache-sdl3-win
+        if: steps.sdl3-check.outputs.need_build == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sdl3-install
+          key: sdl3-release-3.4.20-${{ runner.os }}-${{ runner.arch }}-ucrt64
+
+      - name: Build SDL3 3.4.20 (fallback)
+        if: steps.sdl3-check.outputs.need_build == 'true' && steps.cache-sdl3-win.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch release-3.4.20 https://github.com/libsdl-org/SDL.git "${{ runner.temp }}/SDL"
+          cmake -S "${{ runner.temp }}/SDL" -B "${{ runner.temp }}/sdl3-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$(cygpath -m "${{ runner.temp }}/sdl3-install")" \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_SHARED=ON -DSDL_STATIC=OFF
+          cmake --build "${{ runner.temp }}/sdl3-build"
+          cmake --install "${{ runner.temp }}/sdl3-build"
+
+      - name: Build, check, and package Windows ZIP
+        run: |
+          if [ "${{ steps.sdl3-check.outputs.need_build }}" = "true" ]; then
+            prefix=$(cygpath -u "${{ runner.temp }}/sdl3-install")
+            export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:$PKG_CONFIG_PATH"
+            export PATH="$prefix/bin:$PATH"
+          fi
+          make -j"$(nproc)"
+          make -j"$(nproc)" check
+          make dist
+          ./dist/marble-hd-win64/marble-hd.exe --headless --steps 1200
+
+      - name: Upload Windows release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: marble-hd-win64
+          path: dist/marble-hd-win64.zip

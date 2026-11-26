@@ -30,7 +30,7 @@ $(BUILD)/hd_gpu.o: src/hd_gpu.c src/hd_gpu.h src/render_view.h \
 $(BUILD)/native_render.o: src/native_render.c src/native_render.h src/hd_gpu.h src/render_view.h | $(BUILD)
 
 NATIVE_OBJECTS += $(BUILD)/hd_gpu.o
-$(BUILD)/marble-hd: $(BUILD)/hd_gpu.o
+$(BUILD)/marble-hd$(EXE): $(BUILD)/hd_gpu.o
 
 HD_GPU_OVERLAY_TEST_OBJECTS := $(BUILD)/hd_gpu_overlay_test.o \
 	$(BUILD)/hd_gpu.o $(BUILD)/native_game.o $(BUILD)/levels.o \
@@ -45,13 +45,13 @@ $(BUILD)/hd_gpu_overlay_test.o: tests/hd_gpu_overlay_test.c \
 		src/levels_arcade_preview.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/hd-gpu-overlay-test: $(HD_GPU_OVERLAY_TEST_OBJECTS)
+$(BUILD)/hd-gpu-overlay-test$(EXE): $(HD_GPU_OVERLAY_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
 .PHONY: render-overlay-check
 check: render-overlay-check
-render-overlay-check: $(BUILD)/hd-gpu-overlay-test
-	$(BUILD)/hd-gpu-overlay-test
+render-overlay-check: $(BUILD)/hd-gpu-overlay-test$(EXE)
+	./$(BUILD)/hd-gpu-overlay-test$(EXE)
 
 .PHONY: render-dist
 

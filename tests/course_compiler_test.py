@@ -6,10 +6,24 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+
+def resolve_c_compiler() -> str:
+    env_cc = os.environ.get("CC")
+    if env_cc:
+        found = shutil.which(env_cc)
+        if found:
+            return found
+        return env_cc
+    return shutil.which("cc") or shutil.which("gcc") or "cc"
+
+
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -125,7 +139,7 @@ def main() -> int:
                 "generated C preserves all four authoritative cell corners")
         exact_compile = subprocess.run(
             [
-                os.environ.get("CC", "cc"),
+                resolve_c_compiler(),
                 *extra_cflags,
                 "-std=c11",
                 "-Wall",
@@ -243,22 +257,23 @@ int main(void) {
 """,
             encoding="utf-8",
         )
+        verifier_bin = temp / f"extended-verify{EXE_SUFFIX}"
         extended_verify = subprocess.run(
             [
-                os.environ.get("CC", "cc"), *extra_cflags,
+                resolve_c_compiler(), *extra_cflags,
                 "-std=c11", "-Wall", "-Wextra",
                 "-Wpedantic", "-Werror", f"-I{ROOT / 'src'}",
                 f"-I{extended_output}", str(verifier),
                 str(extended_output / "native_course_fixture.c"),
                 str(ROOT / "src" / "native_course.c"), "-lm", "-o",
-                str(temp / "extended-verify"),
+                str(verifier_bin),
             ],
             text=True, capture_output=True, check=False,
         )
         require(extended_verify.returncode == 0,
                 "v1.1 generated C passes strict compilation")
         verifier_run = subprocess.run(
-            [str(temp / "extended-verify")], text=True,
+            [str(verifier_bin)], text=True,
             capture_output=True, check=False,
         )
         require(verifier_run.returncode == 0,
