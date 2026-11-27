@@ -117,6 +117,7 @@ typedef struct HdGpuState {
 
     SDL_GPUGraphicsPipeline *pipe_shadow;
     SDL_GPUGraphicsPipeline *pipe_course;
+    SDL_GPUGraphicsPipeline *pipe_course_retro;
     SDL_GPUGraphicsPipeline *pipe_marble;
     SDL_GPUGraphicsPipeline *pipe_post;
     SDL_GPUGraphicsPipeline *pipe_ui;
@@ -185,6 +186,7 @@ typedef struct HdGpuState {
 } HdGpuState;
 
 static HdCameraProfile g_camera_profile = HD_CAMERA_ARCADE;
+static HdVisualStyle g_visual_style = HD_STYLE_NEON_HD;
 
 static HdGpuState g_gpu;
 
@@ -3295,7 +3297,7 @@ cleanup:
 static bool init_gpu_pipelines(HdGpuState *st)
 {
     SDL_GPUShader *sh_shadow_v = NULL, *sh_shadow_f = NULL;
-    SDL_GPUShader *sh_course_v = NULL, *sh_course_f = NULL;
+    SDL_GPUShader *sh_course_v = NULL, *sh_course_f = NULL, *sh_course_retro_f = NULL;
     SDL_GPUShader *sh_marble_v = NULL, *sh_marble_f = NULL;
     SDL_GPUSamplerCreateInfo sinfo;
     bool ok = false;
@@ -3321,11 +3323,12 @@ static bool init_gpu_pipelines(HdGpuState *st)
     sh_shadow_f = load_spirv_shader(st->device, "shadow.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0);
     sh_course_v = load_spirv_shader(st->device, "course.vert", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
     sh_course_f = load_spirv_shader(st->device, "course.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+    sh_course_retro_f = load_spirv_shader(st->device, "course_retro.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
     sh_marble_v = load_spirv_shader(st->device, "marble.vert", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
     sh_marble_f = load_spirv_shader(st->device, "marble.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 1);
 
     if (!sh_shadow_v || !sh_shadow_f || !sh_course_v || !sh_course_f ||
-        !sh_marble_v || !sh_marble_f) {
+        !sh_course_retro_f || !sh_marble_v || !sh_marble_f) {
         goto cleanup;
     }
 
@@ -3376,6 +3379,8 @@ static bool init_gpu_pipelines(HdGpuState *st)
         pinfo.target_info.has_depth_stencil_target = true;
         pinfo.target_info.depth_stencil_format = st->depth_format;
         st->pipe_course = SDL_CreateGPUGraphicsPipeline(st->device, &pinfo);
+        pinfo.fragment_shader = sh_course_retro_f;
+        st->pipe_course_retro = SDL_CreateGPUGraphicsPipeline(st->device, &pinfo);
     }
 
     /* 3. Analytic Ray-Sphere Hero Marble Pipeline */
@@ -3422,14 +3427,16 @@ static bool init_gpu_pipelines(HdGpuState *st)
     sinfo.mag_filter = SDL_GPU_FILTER_NEAREST;
     st->sampler_shadow = SDL_CreateGPUSampler(st->device, &sinfo);
 
-    ok = st->pipe_shadow && st->pipe_course && st->pipe_marble &&
-         st->pipe_post && st->pipe_ui && st->sampler_linear && st->sampler_shadow;
+    ok = st->pipe_shadow && st->pipe_course && st->pipe_course_retro &&
+         st->pipe_marble && st->pipe_post && st->pipe_ui &&
+         st->sampler_linear && st->sampler_shadow;
 
 cleanup:
     if (sh_shadow_v) SDL_ReleaseGPUShader(st->device, sh_shadow_v);
     if (sh_shadow_f) SDL_ReleaseGPUShader(st->device, sh_shadow_f);
     if (sh_course_v) SDL_ReleaseGPUShader(st->device, sh_course_v);
     if (sh_course_f) SDL_ReleaseGPUShader(st->device, sh_course_f);
+    if (sh_course_retro_f) SDL_ReleaseGPUShader(st->device, sh_course_retro_f);
     if (sh_marble_v) SDL_ReleaseGPUShader(st->device, sh_marble_v);
     if (sh_marble_f) SDL_ReleaseGPUShader(st->device, sh_marble_f);
     return ok;
@@ -4286,23 +4293,32 @@ static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
 
     progress = compute_course_stage_progress(view);
 
+    bool retro = (g_visual_style == HD_STYLE_RETRO_1984);
+    float panel_rad = retro ? 3.0f * s : 16.0f * s;
+    float center_rad = retro ? 3.0f * s : 18.0f * s;
+    float modal_rad = retro ? 4.0f * s : 20.0f * s;
+
     /* Left Glassmorphic Capsule: Course Name & Progress Pill */
-    ui_glass_panel(&b, margin, margin, left_w, panel_h, 16.0f * s, 0.88f, 0.70f, 0.34f, 0.95f);
+    ui_glass_panel(&b, margin, margin, left_w, panel_h, panel_rad,
+                   retro ? 0.96f : 0.88f, retro ? 0.78f : 0.70f,
+                   retro ? 0.20f : 0.34f, 0.95f);
     ui_text(&b, margin + 22.0f * s, margin + 15.0f * s, 2.4f * s, view->level->name,
-            0.98f, 0.95f, 0.88f, 1.0f);
+            retro ? 0.98f : 0.98f, retro ? 0.96f : 0.95f,
+            retro ? 0.84f : 0.88f, 1.0f);
     snprintf(buf, sizeof(buf), "STAGE %3d%%", (int)(progress * 100.0f + 0.5f));
     ui_text(&b, margin + 22.0f * s, margin + 44.0f * s, 1.65f * s, buf,
             0.78f, 0.82f, 0.88f, 0.92f);
     ui_pill_bar(&b, margin + 156.0f * s, margin + 46.0f * s, 188.0f * s, 9.0f * s,
                 0.14f, 0.17f, 0.22f, 0.92f);
     ui_pill_bar(&b, margin + 156.0f * s, margin + 46.0f * s, fmaxf(10.0f * s, 188.0f * s * progress), 9.0f * s,
-                0.95f, 0.72f, 0.26f, 1.0f);
+                retro ? 0.98f : 0.95f, retro ? 0.80f : 0.72f,
+                retro ? 0.18f : 0.26f, 1.0f);
 
     /* Center Glassmorphic Capsule: Circular Chronometer Gauge + Digital Readout */
-    ui_glass_panel(&b, center_x, margin, center_w, panel_h, 18.0f * s,
-                   time_ratio < 0.22f ? 0.96f : 0.90f,
-                   time_ratio < 0.22f ? 0.32f : 0.72f,
-                   time_ratio < 0.22f ? 0.32f : 0.30f, 0.96f);
+    ui_glass_panel(&b, center_x, margin, center_w, panel_h, center_rad,
+                   time_ratio < 0.22f ? 0.96f : (retro ? 0.96f : 0.90f),
+                   time_ratio < 0.22f ? 0.32f : (retro ? 0.78f : 0.72f),
+                   time_ratio < 0.22f ? 0.32f : (retro ? 0.20f : 0.30f), 0.96f);
     ui_arc_gauge(&b, center_x + 38.0f * s, margin + 36.0f * s, 20.0f * s, 3.6f * s, time_ratio,
                  time_ratio < 0.22f ? 0.98f : 0.95f,
                  time_ratio < 0.22f ? 0.32f : 0.76f,
@@ -4314,7 +4330,9 @@ static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
             0.99f, time_ratio < 0.22f ? 0.42f : 0.90f, time_ratio < 0.22f ? 0.42f : 0.52f, 1.0f);
 
     /* Right Glassmorphic Capsule: Tachometer Arc, Score, Speed & Falls */
-    ui_glass_panel(&b, right_x, margin, right_w, panel_h, 16.0f * s, 0.32f, 0.78f, 0.96f, 0.95f);
+    ui_glass_panel(&b, right_x, margin, right_w, panel_h, panel_rad,
+                   retro ? 0.28f : 0.32f, retro ? 0.88f : 0.78f,
+                   retro ? 0.94f : 0.96f, 0.95f);
     ui_arc_gauge(&b, right_x + 36.0f * s, margin + 36.0f * s, 20.0f * s, 3.6f * s,
                  clamp_f(speed / 12.0f, 0.04f, 1.0f), 0.28f, 0.86f, 1.0f, 1.0f);
     snprintf(buf, sizeof(buf), "SCORE %07u", view->score);
@@ -4333,11 +4351,11 @@ static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
         float mw = 610.0f * s, mh = 118.0f * s;
         float mx = (float)width * 0.5f - mw * 0.5f;
         float my = (float)height * 0.44f;
-        ui_glass_panel(&b, mx, my, mw, mh, 20.0f * s, 0.34f, 0.82f, 0.98f, 0.97f);
+        ui_glass_panel(&b, mx, my, mw, mh, modal_rad, 0.34f, 0.82f, 0.98f, 0.97f);
         ui_text_centered(&b, (float)width * 0.5f, my + 24.0f * s, 3.0f * s,
                          "GAME  PAUSED", 0.98f, 0.94f, 0.62f, 1.0f);
         ui_text_centered(&b, (float)width * 0.5f, my + 74.0f * s, 1.55f * s,
-                         "P/Y RESUME  R/X RESTART  C CAM  M MUTE  B TITLE",
+                         "P/Y RESUME  R/X RESTART  C CAM  V RETRO  B TITLE",
                          0.84f, 0.92f, 0.98f, 0.95f);
     } else if (view->mode == GAME_PLAYING && view->countdown_time > 0.0f) {
         bool has_carry = view->time_carried > 0.05f;
@@ -5785,7 +5803,10 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         pass = SDL_BeginGPURenderPass(cmd, &cti, 1, &dti);
 
         /* 2A: Space Skybox, Rainbow Road / Tron Course, WipEout Hulls & Bumpers */
-        SDL_BindGPUGraphicsPipeline(pass, st->pipe_course);
+        SDL_BindGPUGraphicsPipeline(
+            pass,
+            (g_visual_style == HD_STYLE_RETRO_1984) ? st->pipe_course_retro
+                                                    : st->pipe_course);
         memcpy(cv_ubo.view_proj, view_proj, sizeof(view_proj));
         memcpy(cv_ubo.light_vp, light_vp, sizeof(light_vp));
         SDL_PushGPUVertexUniformData(cmd, 0, &cv_ubo, sizeof(cv_ubo));
@@ -5873,6 +5894,8 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
                 sf_ubo.hazard_scene[1] = (float)view->level->arcade_race;
                 sf_ubo.hazard_scene[2] = 1.0f;
             }
+            sf_ubo.hazard_scene[3] =
+                (g_visual_style == HD_STYLE_RETRO_1984) ? 1.0f : 0.0f;
             for (i = 0; i < visible_hazards; ++i) {
                 const NativeHazardState *hazard = &view->hazards[i];
                 NativeHazardSpec spec = view_hazard_spec(view, i);
@@ -5943,6 +5966,8 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         mv_ubo.shape_scale[0] = mv_ubo.shape_scale[1] = mv_ubo.shape_scale[2] = 1.0f;
         mv_ubo.shape_scale[3] = 0.0f;
         memcpy(mf_ubo.shape_scale, mv_ubo.shape_scale, sizeof(mf_ubo.shape_scale));
+        mf_ubo.shape_scale[3] =
+            (g_visual_style == HD_STYLE_RETRO_1984) ? 1.0f : 0.0f;
 
         if (shatter_visual_active) {
             render_shatter_sweep_up(st, view, cmd, pass, &mv_ubo, &mf_ubo,
@@ -5970,6 +5995,8 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
 
             memcpy(mf_ubo.marble_pos_radius, mv_ubo.marble_pos_radius, sizeof(mf_ubo.marble_pos_radius));
             memcpy(mf_ubo.shape_scale, mv_ubo.shape_scale, sizeof(mf_ubo.shape_scale));
+            mf_ubo.shape_scale[3] =
+                (g_visual_style == HD_STYLE_RETRO_1984) ? 1.0f : 0.0f;
             mf_ubo.marble_quat[0] = marble_quat.x;
             mf_ubo.marble_quat[1] = marble_quat.y;
             mf_ubo.marble_quat[2] = marble_quat.z;
@@ -5979,6 +6006,8 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
 
             mv_ubo.shape_scale[0] = mv_ubo.shape_scale[1] = mv_ubo.shape_scale[2] = 1.0f;
             memcpy(mf_ubo.shape_scale, mv_ubo.shape_scale, sizeof(mf_ubo.shape_scale));
+            mf_ubo.shape_scale[3] =
+                (g_visual_style == HD_STYLE_RETRO_1984) ? 1.0f : 0.0f;
 
             /* Arcade-matched stun: short yellow/red streaks and tight pin sparks. */
             if (!look_target_mode && dizzy_visual_time > 0.0f) {
@@ -6205,6 +6234,8 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             mv_ubo.shape_scale[3] = 0.0f;
             memcpy(mf_ubo.shape_scale, mv_ubo.shape_scale,
                    sizeof(mf_ubo.shape_scale));
+            mf_ubo.shape_scale[3] =
+                (g_visual_style == HD_STYLE_RETRO_1984) ? 1.0f : 0.0f;
             for (p_i = 0; p_i < portal_count; ++p_i) {
                 const WarpPortalVisual *wp = &portals[p_i];
                 float rz = hd_gpu_render_z(wp->z);
@@ -6250,8 +6281,12 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
         SDL_BindGPUGraphicsPipeline(pass, st->pipe_post);
         pf_ubo.resolution_exposure_bloom[0] = (float)st->internal_w;
         pf_ubo.resolution_exposure_bloom[1] = (float)st->internal_h;
-        pf_ubo.resolution_exposure_bloom[2] = 1.08f;
-        pf_ubo.resolution_exposure_bloom[3] = (st->preset == HD_PRESET_LOW) ? 0.14f : 0.32f;
+        pf_ubo.resolution_exposure_bloom[2] =
+            (g_visual_style == HD_STYLE_RETRO_1984) ? 1.00f : 1.08f;
+        pf_ubo.resolution_exposure_bloom[3] =
+            (g_visual_style == HD_STYLE_RETRO_1984)
+                ? 0.0f
+                : ((st->preset == HD_PRESET_LOW) ? 0.14f : 0.32f);
         pf_ubo.hdr_params[0] = hdr_mode;
         pf_ubo.hdr_params[1] = st->paper_white_nits;
         pf_ubo.hdr_params[2] = st->peak_nits;
@@ -6315,6 +6350,19 @@ void hd_gpu_set_camera_profile(HdCameraProfile profile)
         profile = HD_CAMERA_ARCADE;
     }
     g_camera_profile = profile;
+}
+
+void hd_gpu_set_visual_style(HdVisualStyle style)
+{
+    if (style != HD_STYLE_RETRO_1984) {
+        style = HD_STYLE_NEON_HD;
+    }
+    g_visual_style = style;
+}
+
+HdVisualStyle hd_gpu_get_visual_style(void)
+{
+    return g_visual_style;
 }
 
 float hd_gpu_camera_distance_scale(HdCameraProfile profile,
@@ -6784,6 +6832,7 @@ void hd_gpu_shutdown(void)
         if (g_gpu.sampler_shadow)   SDL_ReleaseGPUSampler(g_gpu.device, g_gpu.sampler_shadow);
         if (g_gpu.pipe_shadow)      SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.pipe_shadow);
         if (g_gpu.pipe_course)      SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.pipe_course);
+        if (g_gpu.pipe_course_retro) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.pipe_course_retro);
         if (g_gpu.pipe_marble)      SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.pipe_marble);
         if (g_gpu.pipe_post)        SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.pipe_post);
         if (g_gpu.pipe_ui)          SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.pipe_ui);

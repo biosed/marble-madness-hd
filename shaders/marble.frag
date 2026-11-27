@@ -334,6 +334,7 @@ void main() {
     vec3 rd = normalize(v_world_pos - ro);
     vec3 center = u_marble_pos_radius.xyz;
     float raw_w = u_marble_pos_radius.w;
+    bool retro = (u_shape_scale.w > 0.5);
     bool is_dizzy_sprite = (raw_w < 0.0 && raw_w >= -0.45);
     bool is_steelie      = (raw_w < -0.45 && raw_w > -1.5) ||
                            (raw_w <= -10.0 && raw_w > -12.0);
@@ -972,6 +973,19 @@ void main() {
     vec3 floor_seg_col = vec3(0.84, 0.42, 0.06);
 
     if (is_steelie) {
+        if (retro) {
+            /* Classic 1984 Atari Player-2/Steelie opaque glossy black marble */
+            vec3 H = normalize(V + L);
+            float NdotL = max(dot(N, L), 0.0);
+            float NdotV = clamp(dot(N, V), 0.0, 1.0);
+            float NdotH = max(dot(N, H), 0.0);
+            float spec = pow(NdotH, 48.0) * 1.35 * NdotL;
+            vec3 r_col = vec3(0.055, 0.055, 0.072) * (0.35 + 0.65 * NdotL) +
+                         vec3(0.88, 0.90, 0.96) * spec +
+                         vec3(0.16, 0.18, 0.22) * pow(1.0 - NdotV, 3.0) * NdotL;
+            out_hdr = vec4(r_col, 1.0);
+            return;
+        }
         /*
          * Black Steelie (space.py lines 144-147):
          * base = (.03, .03, .035), roughness = .07, metallic = 1.0
@@ -1001,6 +1015,25 @@ void main() {
         vec3 rim_light = mix(floor_seg_col, vec3(1.0, 0.25, 0.48), 0.35) * pow(1.0 - NdotV, 5.2) * 0.68;
 
         out_hdr = vec4(base_diff + refl_col * F + vec3(0.92, 0.94, 1.0) * spec + rim_light, 1.0);
+        return;
+    }
+
+    if (retro) {
+        /* Classic 1984 Atari Player-1 opaque glossy blue marble with rotating spin stripe */
+        float NdotV = clamp(dot(N, V), 0.0, 1.0);
+        float NdotL = max(dot(N, L), 0.0);
+        vec3 H = normalize(V + L);
+        float NdotH = max(dot(N, H), 0.0);
+        vec3 local_n = quat_rotate_inv(u_marble_quat, N);
+        float meridian = smoothstep(0.16, 0.04, abs(local_n.y));
+        float equator = smoothstep(0.16, 0.04, abs(local_n.z));
+        float spin_mark = clamp(max(meridian * 0.65, equator * 0.45), 0.0, 1.0);
+        vec3 marble_albedo = mix(vec3(0.06, 0.24, 0.86), vec3(0.28, 0.64, 1.00), spin_mark);
+        float spec = pow(NdotH, 64.0) * 1.15 * NdotL;
+        vec3 rim_edge = marble_albedo * 0.25;
+        vec3 r_col = marble_albedo * (0.28 + 0.72 * NdotL) + vec3(0.96, 0.98, 1.00) * spec;
+        r_col = mix(r_col, rim_edge, pow(1.0 - NdotV, 3.2) * 0.75);
+        out_hdr = vec4(r_col, 1.0);
         return;
     }
 

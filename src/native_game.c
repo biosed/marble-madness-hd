@@ -436,12 +436,16 @@ static void finish_arcade_planar_body_gradients(
     NativeGame *game, ArcadeSupportState support_state,
     int16_t gradient_x, int16_t gradient_y)
 {
+    const bool reverse_slope =
+        game->level != NULL && game->level->has_arcade_race &&
+        game->level->arcade_race == 4u;
     ArcadeDragMode drag_mode = ARCADE_DRAG_DEFAULT;
     bool apply_drag = true;
     ArcadePlanarStep step = {
         .drag_mode = ARCADE_DRAG_DEFAULT,
         .gradient_x = gradient_x,
         .gradient_y = gradient_y,
+        .reverse_slope = reverse_slope,
     };
     if (game->level->arcade_dispatcher != NULL) {
         apply_drag = native_arcade_dispatch_drag(
@@ -454,7 +458,7 @@ static void finish_arcade_planar_body_gradients(
             &game->arcade_planar_body, &step, support_state);
     } else {
         arcade_physics_apply_slope(
-            &game->arcade_planar_body, gradient_x, gradient_y, false);
+            &game->arcade_planar_body, gradient_x, gradient_y, reverse_slope);
     }
     game->arcade_support_state = support_state;
     game->grounded = support_state == ARCADE_SUPPORT_GROUNDED;
@@ -1716,6 +1720,7 @@ static void native_game_start_with_carry_internal(NativeGame *game,
     game->fall_time = 0;
     game->finish_time = 0;
     game->arcade_finish_body_steps_remaining = 0;
+    game->arcade_bonus_score = 0;
     game->falls = 0;
     game->event_count = 0;
     game->grounded = true;
@@ -2497,6 +2502,32 @@ static void update_popup_bumper(NativeGame *game, size_t index, float dt)
             kick = fmaxf(0, spec->impulse * 0.5f - normal_speed);
             game->marble_velocity = vec3_add(
                 game->marble_velocity, vec3_scale(normal, kick));
+            if (game->level->arcade_physics_enabled) {
+                game->arcade_planar_body.position_x = rounded_i32(
+                    (double)game->marble_position.x *
+                    arcade_position_units_per_world);
+                game->arcade_planar_body.position_y = rounded_i32(
+                    (double)game->marble_position.y *
+                    arcade_position_units_per_world);
+                game->arcade_planar_body.velocity_x = rounded_i32(
+                    (double)game->marble_velocity.x *
+                    arcade_velocity_units_per_world_second);
+                game->arcade_planar_body.velocity_y = rounded_i32(
+                    (double)game->marble_velocity.y *
+                    arcade_velocity_units_per_world_second);
+                if (game->marble_velocity.z > 0.45f) {
+                    game->arcade_vertical_body.position_z =
+                        arcade_contact_z_from_world(
+                            (double)game->marble_position.z -
+                            game->marble_radius);
+                    game->arcade_vertical_body.velocity_z = rounded_i32(
+                        (double)game->marble_velocity.z *
+                        arcade_z_velocity_units_per_world_second);
+                    game->arcade_support_state = ARCADE_SUPPORT_AIRBORNE;
+                    game->arcade_vertical_airborne = true;
+                    game->grounded = false;
+                }
+            }
             emit_event(game, GAME_EVENT_BUMPER_HIT, game->marble_position,
                        normal, kick, state->surface_index,
                        game_surface_material(game));
@@ -3133,6 +3164,10 @@ static void handle_actor_events(NativeGame *game,
             if (game->shatter_time <= 0.0f && game->mode == GAME_PLAYING) {
                 trigger_arcade_shatter(game);
             }
+        } else if (ev->type == NATIVE_ARCADE_ACTOR_EVENT_AWARD) {
+            if (game->mode == GAME_PLAYING && ev->value == 3u) {
+                game->arcade_bonus_score += 1000u;
+            }
         } else if (ev->type == NATIVE_ARCADE_ACTOR_EVENT_SOUND) {
             emit_event(game, GAME_EVENT_BUMPER_HIT, game->marble_position,
                        (Vec3){0, 0, 1}, 4.5f, game->current_surface,
@@ -3306,6 +3341,15 @@ static bool step_arcade_dispatch_pre_support(NativeGame *game, bool *held_out)
         if (native_arcade_dispatch_hold_body(
                 &player_body, &game->arcade_dispatch_timers.players[0], &res)) {
             if (res.hold_released) {
+                size_t ei;
+                for (ei = 0; ei < res.event_count; ++ei) {
+                    if (res.events[ei].type ==
+                            NATIVE_ARCADE_DISPATCH_EVENT_AWARD &&
+                        res.events[ei].value > 0) {
+                        game->arcade_bonus_score +=
+                            (uint32_t)res.events[ei].value;
+                    }
+                }
                 native_arcade_player_lifecycle_hold_release(
                     &player_body, &game->arcade_lifecycle, &res, &lres);
                 game->arcade_player_state = 0;
@@ -4857,6 +4901,8 @@ uint64_t native_game_state_hash(const NativeGame *game)
         }
         hash = hash_bytes(hash, &game->arcade_progress,
                           sizeof(game->arcade_progress));
+        hash = hash_bytes(hash, &game->arcade_bonus_score,
+                          sizeof(game->arcade_bonus_score));
         {
             uint64_t stream_hash =
                 native_arcade_stream_state_hash(&game->arcade_stream);

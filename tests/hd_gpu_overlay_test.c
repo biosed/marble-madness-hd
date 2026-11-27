@@ -1608,6 +1608,15 @@ int main(void)
         CHECK(viewports_ok,
               "splash UI respects vertex capacity, discard thresholds, and "
               "viewport bounds across 720p/1080p/360p/4:3/ultrawide/narrow");
+
+        CHECK(hd_gpu_get_visual_style() == HD_STYLE_NEON_HD,
+              "visual style defaults to HD_STYLE_NEON_HD");
+        hd_gpu_set_visual_style(HD_STYLE_RETRO_1984);
+        CHECK(hd_gpu_get_visual_style() == HD_STYLE_RETRO_1984,
+              "visual style switches cleanly to HD_STYLE_RETRO_1984");
+        hd_gpu_set_visual_style(HD_STYLE_NEON_HD);
+        CHECK(hd_gpu_get_visual_style() == HD_STYLE_NEON_HD,
+              "visual style restores cleanly to HD_STYLE_NEON_HD");
     }
 
     if (failures != 0) {

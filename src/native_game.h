@@ -393,6 +393,7 @@ typedef struct NativeGame {
     Vec3 previous_steelie2_position;
     Vec3 steelie2_position;
     float steelie2_radius;
+    uint32_t arcade_bonus_score;
 } NativeGame;
 
 const NativeLevel *native_practice_level(void);

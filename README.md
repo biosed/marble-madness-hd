@@ -54,7 +54,7 @@ A standalone, **100% ROM-free** native **Linux & Windows** HD rebuild of all six
 - **All 6 Classic Races**: Practice, Beginner, Intermediate, Aerial, Silly, and Ultimate, playable sequentially in a full campaign with time-carry bonuses and campaign scoring, or selectable individually from the title screen.
 - **Deterministic Fixed-Point Simulation**: 120 Hz outer simulation wrapping verified 30 Hz fixed-point arcade ball physics (`src/arcade_physics.c`), authentic slope/edge/lip interaction, region-line progression, bounded local fall-off respawn, and mid-air finish detection.
 - **Live Enemies & Interactive Mechanics**: Chasing Black Steelies (including Ultimate's dual Steelies), Slinkies, Marble Munchers, bubbling Acid Ooze, Vacuum cleaners, Pistons, 3D open-bore Vortex Warp Tubes, Silly Race 3D spring catapult, dynamic wave/crushers, and guard bars.
-- **Vulkan HDR10 Renderer**: Direct SDL3 GPU swapchain negotiating `HDR10_ST2084` (BT.2020) when supported with automatic SDR fallback, mitered isometric parapet edges, depth-dimmed chasms, shadow mapping, and a software/vector 2.5D fallback (`src/native_render.c`).
+- **Vulkan HDR10 Renderer & 1984 Retro Mode**: Direct SDL3 GPU swapchain negotiating `HDR10_ST2084` (BT.2020) with Neon Space HD shading (`shaders/course.frag`), live-toggleable (`V` / `--retro`) **1984 Arcade Retro Mode** (`shaders/course_retro.frag`) recreating classic matte Escher pastel palettes, shadow mapping, and a software/vector 2.5D fallback (`src/native_render.c`).
 - **Procedural 7.1.4 Spatial Audio**: Object-based procedural synthesizer (`src/audio_engine.c`) rendering multi-material marble rolling, spatialized walls/bars, hazard hops/chomps/dissolves, warp cues, and dynamic race scores folded to `stereo`, `5.1`, `7.1`, or `binaural` headphones.
 - **Headless CI & Offscreen Tooling**: Bit-deterministic state hashing (`native_game_state_hash`), full 6-level `--autoplay` smoke verification with zero falls, deterministic `--preview` BMP capture, GPU benchmarking, and offline `--record-rgba` / `--record-wav` capture.
 
@@ -113,6 +113,9 @@ make dist
 | **Pause / Resume** | `P` | &mdash; | `Y` (North) |
 | **Restart Race** | `R` | &mdash; | `X` (West) |
 | **Toggle Camera (`arcade` / `wide`)** | `C` | &mdash; | `L3` (Left Stick Press) |
+| **Toggle Style (`Neon HD` / `1984 Retro`)** | `V` | &mdash; | `R3` (Right Stick Press) |
+| **Toggle 45&deg; Isometric Key Mapping** | `I` | &mdash; | &mdash; |
+| **Adjust Mouse / Trackball Sensitivity** | `[` / `]` | 0.25x &ndash; 3.00x | &mdash; |
 | **Toggle Mute** | `M` | &mdash; | &mdash; |
 | **Toggle Fullscreen** | `F11` / `Alt+Enter` | &mdash; | &mdash; |
 | **Return to Title (Paused / Clear)** | `Backspace` | &mdash; | `B` (East) |
@@ -146,6 +149,9 @@ python3 scripts/record_gameplay_showcase.py
 | `--level N` | Select race `1`&ndash;`6` (default: `1`) |
 | `--preset low\|default\|high` | Select internal rendering/shadow preset (`default`: 1080p / 2048 shadow) |
 | `--camera arcade\|wide\|legacy` | Camera framing profile (default: `arcade`) |
+| `--retro` | Start in classic 1984 arcade pastel isometric style (live toggle: `V`) |
+| `--iso-keys` | Rotate keyboard `WASD`/Arrows 45&deg; to align with the isometric grid (live toggle: `I`) |
+| `--mouse-sens F` | Mouse/trackball sensitivity multiplier `0.25`&ndash;`3.00` (default: `1.0`) |
 | `--fullscreen` | Start borderless fullscreen |
 | `--autoplay` | Drive the marble with the built-in route-following controller |
 | `--headless` / `--steps N` | Run deterministic 120 Hz simulation steps without opening a window |

@@ -23,6 +23,11 @@ typedef enum HdCameraProfile {
     HD_CAMERA_LEGACY = 2,
 } HdCameraProfile;
 
+typedef enum HdVisualStyle {
+    HD_STYLE_NEON_HD = 0,
+    HD_STYLE_RETRO_1984 = 1,
+} HdVisualStyle;
+
 /*
  * Scalar-only course mesh cache identity. Overlay contexts are borrowed and
  * must never be cached; only their semantic identity/current geometry epoch
@@ -251,6 +256,8 @@ static inline Vec3 hd_gpu_render_sphere_center(Vec3 world_center, float radius)
  * deterministic CPU tests and visual-review tooling; it performs no GPU work.
  */
 void hd_gpu_set_camera_profile(HdCameraProfile profile);
+void hd_gpu_set_visual_style(HdVisualStyle style);
+HdVisualStyle hd_gpu_get_visual_style(void);
 float hd_gpu_camera_distance_scale(HdCameraProfile profile,
                                    float marble_radius, float speed);
 Vec3 hd_gpu_camera_eye_offset(HdCameraProfile profile, float scale);

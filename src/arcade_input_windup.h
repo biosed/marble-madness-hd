@@ -466,17 +466,14 @@ static inline int16_t arcade_clamped_counts(float value)
 }
 
 /*
- * One 120 Hz tick for an arcade-physics level: sends counts to the game and
- * returns the controls for native_game_update_controls. pad_right/pad_down are
- * the gamepad's screen axes, and actions carries start and restart from any
- * source. Call it before updating the game.
+ * Variant of arcade_interactive_tick taking pre-mapped keyboard screen axes
+ * (so callers can opt into rotated/isometric digital mappings without altering
+ * the standard keyboard windup state machine).
  */
-static inline NativeControls arcade_interactive_tick(
-    ArcadeInteractiveInput *input, NativeGame *game, uint32_t keyboard,
-    float pad_right, float pad_down, uint32_t actions)
+static inline NativeControls arcade_interactive_tick_axes(
+    ArcadeInteractiveInput *input, NativeGame *game, float key_right,
+    float key_down, float pad_right, float pad_down, uint32_t actions)
 {
-    float key_right = arcade_key_axis(keyboard, INPUT_RIGHT, INPUT_LEFT);
-    float key_down = arcade_key_axis(keyboard, INPUT_DOWN, INPUT_UP);
     NativeControls controls;
     bool transitioned = input->has_previous &&
                         (input->previous_mode != game->mode ||
@@ -487,11 +484,6 @@ static inline NativeControls arcade_interactive_tick(
     input->previous_level = game->level;
     if (!input->focused) {
         return native_controls_from_screen(0, 0, 0);
-    }
-    /* Two keys count as length 1, so an equal stick opposing them cancels. */
-    if (key_right != 0 && key_down != 0) {
-        key_right *= MARBLE_SCREEN_AXIS;
-        key_down *= MARBLE_SCREEN_AXIS;
     }
     arcade_pad_sanitize(&pad_right, &pad_down);
     controls = native_controls_from_screen(key_right + pad_right,
@@ -530,6 +522,28 @@ static inline NativeControls arcade_interactive_tick(
         }
     }
     return controls;
+}
+
+/*
+ * One 120 Hz tick for an arcade-physics level: sends counts to the game and
+ * returns the controls for native_game_update_controls. pad_right/pad_down are
+ * the gamepad's screen axes, and actions carries start and restart from any
+ * source. Call it before updating the game.
+ */
+static inline NativeControls arcade_interactive_tick(
+    ArcadeInteractiveInput *input, NativeGame *game, uint32_t keyboard,
+    float pad_right, float pad_down, uint32_t actions)
+{
+    float key_right = arcade_key_axis(keyboard, INPUT_RIGHT, INPUT_LEFT);
+    float key_down = arcade_key_axis(keyboard, INPUT_DOWN, INPUT_UP);
+
+    /* Two keys count as length 1, so an equal stick opposing them cancels. */
+    if (key_right != 0 && key_down != 0) {
+        key_right *= MARBLE_SCREEN_AXIS;
+        key_down *= MARBLE_SCREEN_AXIS;
+    }
+    return arcade_interactive_tick_axes(input, game, key_right, key_down,
+                                        pad_right, pad_down, actions);
 }
 
 #endif

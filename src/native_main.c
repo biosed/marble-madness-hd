@@ -25,6 +25,9 @@ typedef struct Options {
     bool fullscreen;
     bool level_explicit;
     bool record_title;
+    bool iso_keys;
+    bool retro;
+    float mouse_sens;
     unsigned level_index;
     int arcade_preview_index;
     unsigned steps;
@@ -60,6 +63,9 @@ static void usage(FILE *stream, const char *program)
             "  --record-frames N   60 Hz frame count to record (default 300)\n"
             "  --record-title      record the animated title screen instead of gameplay\n"
             "  --fullscreen        use a borderless desktop fullscreen window\n"
+            "  --retro             use 1984 arcade pastel isometric style (toggle: V)\n"
+            "  --iso-keys          rotate keyboard arrows/WASD 45 deg to isometric grid (toggle: I)\n"
+            "  --mouse-sens F      mouse/trackball sensitivity 0.25-3.00 (default: 1.0)\n"
             "  --preset NAME       low, default, or high (default: default)\n"
             "  --camera NAME       arcade, wide, or legacy (default: arcade)\n"
             "  --bench             run the fixed offscreen GPU benchmark and exit\n"
@@ -109,10 +115,26 @@ static bool parse_unsigned(const char *text, unsigned *value)
     return true;
 }
 
+static bool parse_sensitivity(const char *text, float *value)
+{
+    char *end = NULL;
+    float parsed;
+    errno = 0;
+    if (text == NULL || *text == '\0') return false;
+    parsed = strtof(text, &end);
+    if (errno != 0 || end == text || *end != '\0' || !isfinite(parsed) ||
+        parsed < 0.25f || parsed > 3.00f) {
+        return false;
+    }
+    *value = parsed;
+    return true;
+}
+
 static bool parse_options(int argc, char **argv, Options *options)
 {
     int i;
     *options = (Options){
+        .mouse_sens = 1.0f,
         .steps = 1200,
         .benchmark_frames = 300,
         .record_frames = 300,
@@ -132,6 +154,17 @@ static bool parse_options(int argc, char **argv, Options *options)
             options->benchmark = true;
         } else if (strcmp(argv[i], "--fullscreen") == 0) {
             options->fullscreen = true;
+        } else if (strcmp(argv[i], "--retro") == 0) {
+            options->retro = true;
+        } else if (strcmp(argv[i], "--iso-keys") == 0) {
+            options->iso_keys = true;
+        } else if (strcmp(argv[i], "--mouse-sens") == 0 && i + 1 < argc) {
+            if (!parse_sensitivity(argv[++i], &options->mouse_sens)) {
+                fprintf(stderr,
+                        "invalid mouse sensitivity (expected 0.25-3.00): %s\n",
+                        argv[i]);
+                return false;
+            }
         } else if (strcmp(argv[i], "--level") == 0 && i + 1 < argc) {
             if (!parse_unsigned(argv[++i], &parsed) || parsed == 0 ||
                 parsed > native_level_count()) {
@@ -754,10 +787,13 @@ static NativeControls autoplay_arcade_controls(const NativeGame *game,
     control_x = (dx / distance) * desired_mag - game->marble_velocity.x * 1.15f;
     control_y = (dy / distance) * desired_mag - game->marble_velocity.y * 1.15f;
 
-    /* Counteract steep slopes so uphill climbs hold traction and descents brake. */
+    /* Counteract slope acceleration (inverted on Silly Race's reversed gravity). */
     if (game->grounded && have_cur_sample && cur_sample.normal.z > 0.25f) {
-        control_x += (-cur_sample.normal.x / cur_sample.normal.z) * 1.5f;
-        control_y += (-cur_sample.normal.y / cur_sample.normal.z) * 1.5f;
+        float slope_sign = (game->level->arcade_race == 4u) ? -1.0f : 1.0f;
+        control_x += (-cur_sample.normal.x / cur_sample.normal.z) * 1.5f *
+                     slope_sign;
+        control_y += (-cur_sample.normal.y / cur_sample.normal.z) * 1.5f *
+                     slope_sign;
     }
 
     for (size_t i = 0; i < game->hazard_count; ++i) {
@@ -837,8 +873,10 @@ static void step_autoplay_or_demo(const Options *options,
                 game, false, game->marble_position.x,
                 game->marble_position.y, &cur_sample) &&
             cur_sample.normal.z > 0.25f) {
-            float sx = -cur_sample.normal.x / cur_sample.normal.z;
-            float sy = -cur_sample.normal.y / cur_sample.normal.z;
+            float slope_sign =
+                (game->level->arcade_race == 4u) ? -1.0f : 1.0f;
+            float sx = (-cur_sample.normal.x / cur_sample.normal.z) * slope_sign;
+            float sy = (-cur_sample.normal.y / cur_sample.normal.z) * slope_sign;
             float up_dot = sx * controls.move_x + sy * controls.move_y;
             if (up_dot > 0.35f && game->arcade_body_time <= 0.000001f) {
                 int16_t extra_tx = (int16_t)lroundf(controls.move_x * 40.0f);
@@ -953,14 +991,19 @@ static float estimate_stage_progress_main(const NativeGame *game)
     return 0.0f;
 }
 
-static uint32_t race_finish_bonus_points(size_t level_index, float time_remaining)
+static uint32_t race_finish_bonus_points(size_t level_index,
+                                         float time_remaining,
+                                         uint32_t arcade_bonus_score,
+                                         unsigned falls)
 {
     static const uint32_t race_clear_bonus[6] = {
         2000u, 5000u, 10000u, 15000u, 20000u, 50000u,
     };
     size_t idx = level_index < 6u ? level_index : 5u;
     uint32_t secs = (uint32_t)floorf(fmaxf(0.0f, time_remaining));
-    return race_clear_bonus[idx] + secs * 1000u + 10000u;
+    uint32_t no_fall_bonus = falls == 0u ? 5000u : 0u;
+    return race_clear_bonus[idx] + secs * 1000u + 10000u + no_fall_bonus +
+           arcade_bonus_score;
 }
 
 static RenderView build_offscreen_render_view(const Options *options,
@@ -975,10 +1018,12 @@ static RenderView build_offscreen_render_view(const Options *options,
             native_level_by_index(options->level_index + 1)->time_limit;
     }
     if (game->mode == GAME_FINISHED) {
-        view.score = race_finish_bonus_points(options->level_index,
-                                              game->time_remaining);
+        view.score = race_finish_bonus_points(
+            options->level_index, game->time_remaining,
+            game->arcade_bonus_score, game->falls);
     } else {
-        view.score = (uint32_t)(best_progress * 100.0f + 0.5f) * 100u;
+        view.score = (uint32_t)(best_progress * 100.0f + 0.5f) * 100u +
+                     game->arcade_bonus_score;
     }
     return view;
 }
@@ -1253,15 +1298,35 @@ static SDL_Gamepad *open_first_gamepad(void)
     return gamepad;
 }
 
-static NativeControls legacy_controls(uint32_t keyboard, float pad_x,
-                                      float pad_y, float mouse_x,
+static void mapped_keyboard_axes(uint32_t keyboard, bool iso_keys,
+                                 float *key_right_out, float *key_down_out)
+{
+    float kx = arcade_key_axis(keyboard, INPUT_RIGHT, INPUT_LEFT);
+    float ky = arcade_key_axis(keyboard, INPUT_DOWN, INPUT_UP);
+    if (kx != 0.0f && ky != 0.0f) {
+        kx *= MARBLE_SCREEN_AXIS;
+        ky *= MARBLE_SCREEN_AXIS;
+    }
+    if (iso_keys) {
+        float rx = (kx - ky) * MARBLE_SCREEN_AXIS;
+        float ry = (kx + ky) * MARBLE_SCREEN_AXIS;
+        *key_right_out = rx;
+        *key_down_out = ry;
+    } else {
+        *key_right_out = kx;
+        *key_down_out = ky;
+    }
+}
+
+static NativeControls legacy_controls(uint32_t keyboard, bool iso_keys,
+                                      float pad_x, float pad_y, float mouse_x,
                                       float mouse_y, uint32_t actions)
 {
-    float screen_x = mouse_x + pad_x +
-                     arcade_key_axis(keyboard, INPUT_RIGHT, INPUT_LEFT);
-    float screen_y = mouse_y + pad_y +
-                     arcade_key_axis(keyboard, INPUT_DOWN, INPUT_UP);
-    return native_controls_from_screen(screen_x, screen_y, actions);
+    float kx = 0.0f;
+    float ky = 0.0f;
+    mapped_keyboard_axes(keyboard, iso_keys, &kx, &ky);
+    return native_controls_from_screen(mouse_x + pad_x + kx,
+                                       mouse_y + pad_y + ky, actions);
 }
 
 static void rumble_for_events(SDL_Gamepad *gamepad, const NativeGame *game)
@@ -1363,6 +1428,10 @@ static int run_interactive(const Options *options)
     NativeRecords records;
     char records_path[1024];
     HdCameraProfile camera_profile = options->camera_profile;
+    HdVisualStyle visual_style = options->retro ? HD_STYLE_RETRO_1984
+                                                : HD_STYLE_NEON_HD;
+    bool iso_keys = options->iso_keys;
+    float mouse_sens = options->mouse_sens;
     bool is_fullscreen = options->fullscreen;
     uint32_t campaign_score = 0;
     float best_progress = 0.0f;
@@ -1372,6 +1441,7 @@ static int run_interactive(const Options *options)
     bool prev_hidden_rumble = false;
     const char *hud_toast = NULL;
     double hud_toast_timer = 0.0;
+    char sens_toast_buf[48];
     uint64_t previous_time;
     double accumulator = 0;
     int result = 1;
@@ -1449,6 +1519,33 @@ static int run_interactive(const Options *options)
                                        ? "CAMERA: WIDE"
                                        : "CAMERA: ARCADE");
                     continue;
+                } else if (!event.key.repeat && event.key.key == SDLK_V) {
+                    visual_style = (visual_style == HD_STYLE_RETRO_1984)
+                                       ? HD_STYLE_NEON_HD
+                                       : HD_STYLE_RETRO_1984;
+                    hd_gpu_set_visual_style(visual_style);
+                    show_hud_toast(&hud_toast, &hud_toast_timer,
+                                   visual_style == HD_STYLE_RETRO_1984
+                                       ? "STYLE: RETRO 1984"
+                                       : "STYLE: NEON HD");
+                    continue;
+                } else if (!event.key.repeat && event.key.key == SDLK_I) {
+                    iso_keys = !iso_keys;
+                    show_hud_toast(&hud_toast, &hud_toast_timer,
+                                   iso_keys ? "CONTROLS: ISO 45"
+                                            : "CONTROLS: STANDARD");
+                    continue;
+                } else if (!event.key.repeat &&
+                           (event.key.key == SDLK_LEFTBRACKET ||
+                            event.key.key == SDLK_RIGHTBRACKET)) {
+                    float step_s =
+                        (event.key.key == SDLK_RIGHTBRACKET) ? 0.25f : -0.25f;
+                    mouse_sens = fmaxf(0.25f, fminf(3.00f, mouse_sens + step_s));
+                    snprintf(sens_toast_buf, sizeof(sens_toast_buf),
+                             "MOUSE SENS: %.2fX", mouse_sens);
+                    show_hud_toast(&hud_toast, &hud_toast_timer,
+                                   sens_toast_buf);
+                    continue;
                 } else if (!arcade_preview_selected(options) &&
                            selected >= 0 &&
                            (size_t)selected < native_level_count() &&
@@ -1479,7 +1576,16 @@ static int run_interactive(const Options *options)
                     input.keyboard = 0;
                 }
             }
-            if (native_input_handle_event(&input, &arcade_input, &game, &event)) {
+            if (event.type == SDL_EVENT_MOUSE_MOTION && mouse_sens != 1.0f) {
+                SDL_Event scaled_event = event;
+                scaled_event.motion.xrel *= mouse_sens;
+                scaled_event.motion.yrel *= mouse_sens;
+                if (native_input_handle_event(&input, &arcade_input, &game,
+                                              &scaled_event)) {
+                    continue;
+                }
+            } else if (native_input_handle_event(&input, &arcade_input, &game,
+                                                 &event)) {
                 continue;
             }
             if (native_input_handle_gamepad_connection(&gamepad, &arcade_input,
@@ -1502,6 +1608,16 @@ static int run_interactive(const Options *options)
                                    camera_profile == HD_CAMERA_WIDE
                                        ? "CAMERA: WIDE"
                                        : "CAMERA: ARCADE");
+                } else if (event.gbutton.button ==
+                           SDL_GAMEPAD_BUTTON_RIGHT_STICK) {
+                    visual_style = (visual_style == HD_STYLE_RETRO_1984)
+                                       ? HD_STYLE_NEON_HD
+                                       : HD_STYLE_RETRO_1984;
+                    hd_gpu_set_visual_style(visual_style);
+                    show_hud_toast(&hud_toast, &hud_toast_timer,
+                                   visual_style == HD_STYLE_RETRO_1984
+                                       ? "STYLE: RETRO 1984"
+                                       : "STYLE: NEON HD");
                 } else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST &&
                            (paused || game.mode != GAME_PLAYING)) {
                     paused = false;
@@ -1571,12 +1687,14 @@ static int run_interactive(const Options *options)
                 actions |= INPUT_RESTART;
             }
             if (game.level->arcade_physics_enabled) {
-                controls = arcade_interactive_tick(&arcade_input, &game,
-                                                   input.keyboard, pad_x, pad_y,
-                                                   actions);
+                float key_x = 0.0f;
+                float key_y = 0.0f;
+                mapped_keyboard_axes(input.keyboard, iso_keys, &key_x, &key_y);
+                controls = arcade_interactive_tick_axes(
+                    &arcade_input, &game, key_x, key_y, pad_x, pad_y, actions);
             } else {
-                controls = legacy_controls(input.keyboard, pad_x, pad_y,
-                                           input.legacy_mouse_x,
+                controls = legacy_controls(input.keyboard, iso_keys, pad_x,
+                                           pad_y, input.legacy_mouse_x,
                                            input.legacy_mouse_y, actions);
             }
             bool start_edge =
@@ -1631,7 +1749,8 @@ static int run_interactive(const Options *options)
                                   estimate_stage_progress_main(&game));
             if (game.mode == GAME_FINISHED && !finish_scored) {
                 uint32_t race_pts = race_finish_bonus_points(
-                    selected_level_index, game.time_remaining);
+                    selected_level_index, game.time_remaining,
+                    game.arcade_bonus_score, game.falls);
                 bool new_time = false;
                 bool new_score = false;
                 campaign_score += race_pts;
@@ -1681,7 +1800,8 @@ static int run_interactive(const Options *options)
                          (finish_scored
                               ? 0u
                               : (uint32_t)(best_progress * 100.0f + 0.5f) *
-                                    100u);
+                                    100u +
+                                    game.arcade_bonus_score);
             if (!arcade_preview_selected(options) &&
                 selected_level_index + 1 < native_level_count()) {
                 view.has_next_race = true;
@@ -1713,6 +1833,8 @@ int main(int argc, char **argv)
         return 2;
     }
     hd_gpu_set_camera_profile(options.camera_profile);
+    hd_gpu_set_visual_style(options.retro ? HD_STYLE_RETRO_1984
+                                          : HD_STYLE_NEON_HD);
     report_arcade_preview(&options);
     if (options.headless) return run_headless(&options);
     if (options.benchmark) return run_benchmark(&options);

@@ -3982,6 +3982,113 @@ static void test_respawn_stays_near_fall_without_screen_jumps(void)
     }
 }
 
+static void test_silly_reverse_slope_and_arcade_fixes(void)
+{
+    static const CourseSurface slope_surfaces[1] = {
+        {
+            .x0 = -10.0f,
+            .y0 = -10.0f,
+            .x1 = 10.0f,
+            .y1 = 10.0f,
+            .z = 0.0f,
+            .slope_x = 0.25f,
+            .slope_y = 0.0f,
+            .material = SURFACE_STONE,
+            .color = {180, 180, 200},
+        },
+    };
+    NativeLevel normal_lvl = {
+        .name = "SLOPE NORMAL",
+        .surfaces = slope_surfaces,
+        .surface_count = 1,
+        .spawn = {0.0f, 0.0f, 0.5f},
+        .goal = {8.0f, 0.0f, 2.0f},
+        .goal_radius = 1.0f,
+        .time_limit = 60.0f,
+        .marble_radius = 0.155f,
+        .arcade_physics_enabled = true,
+        .has_arcade_race = true,
+        .arcade_race = 1u,
+    };
+    NativeLevel silly_lvl = normal_lvl;
+    NativeGame normal_game;
+    NativeGame silly_game;
+    unsigned step;
+
+    puts("Silly Race reversed slope, popup arcade sync, and bonus score");
+    silly_lvl.arcade_race = 4u;
+    native_game_init(&normal_game, &normal_lvl);
+    native_game_init(&silly_game, &silly_lvl);
+    native_game_start(&normal_game);
+    native_game_start(&silly_game);
+    normal_game.countdown_time = 0.0f;
+    silly_game.countdown_time = 0.0f;
+
+    for (step = 0; step < 32; ++step) {
+        native_game_update_controls(&normal_game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+        native_game_update_controls(&silly_game, 1.0f / 120.0f,
+                                    (NativeControls){0, 0, 0});
+    }
+    CHECK(normal_game.marble_velocity.x < -0.1f &&
+              silly_game.marble_velocity.x > 0.1f,
+          "Silly Race accelerates uphill while normal races accelerate downhill "
+          "(normal=%.3f silly=%.3f)",
+          normal_game.marble_velocity.x, silly_game.marble_velocity.x);
+
+    {
+        static const NativeHazardSpec popup_spec[1] = {{
+            .type = HAZARD_POPUP_BUMPER,
+            .home = {0.5f, 0.0f, -1.0f},
+            .surface_index = 0,
+            .radius = 0.25f,
+            .path_end = {0.5f, 0.0f, 0.25f},
+            .hold_duration = 0.05f,
+            .windup_duration = 0.05f,
+            .flight_duration = 0.50f,
+            .recover_duration = 0.10f,
+            .impulse = 10.0f,
+        }};
+        static const CourseSurface flat_surface[1] = {{
+            .x0 = -10.0f,
+            .y0 = -10.0f,
+            .x1 = 10.0f,
+            .y1 = 10.0f,
+            .z = 0.0f,
+            .material = SURFACE_STONE,
+        }};
+        NativeLevel popup_lvl = normal_lvl;
+        NativeGame popup_game;
+        uint64_t h0;
+        uint64_t h1;
+        popup_lvl.surfaces = flat_surface;
+        popup_lvl.hazards = popup_spec;
+        popup_lvl.hazard_count = 1;
+        native_game_init(&popup_game, &popup_lvl);
+        native_game_start(&popup_game);
+        popup_game.countdown_time = 0.0f;
+        sync_test_arcade_pose(&popup_game, 0.20f, 0.0f, 0.0f, true);
+        popup_game.hazards[0].phase = HAZARD_MOVING;
+        popup_game.hazards[0].phase_time = 0.0f;
+        popup_game.hazards[0].position = popup_spec[0].path_end;
+        for (step = 0; step < 8; ++step) {
+            native_game_update_controls(&popup_game, 1.0f / 120.0f,
+                                        (NativeControls){0, 0, 0});
+        }
+        CHECK(popup_game.arcade_planar_body.velocity_x < 0 &&
+                  popup_game.marble_velocity.x < -0.5f,
+              "pop-up bumper impulse syncs into arcade planar velocity");
+        h0 = native_game_state_hash(&popup_game);
+        popup_game.arcade_bonus_score += 1000u;
+        h1 = native_game_state_hash(&popup_game);
+        CHECK(h0 != h1 && popup_game.arcade_bonus_score == 1000u,
+              "arcade bonus score participates in arcade race state hash");
+        native_game_start(&popup_game);
+        CHECK(popup_game.arcade_bonus_score == 0u,
+              "arcade bonus score resets on level start");
+    }
+}
+
 int main(void)
 {
     (void)0;
@@ -4016,6 +4123,7 @@ int main(void)
     test_silly_catapult_launches_to_upper_deck();
     test_intermediate_warp_tube_transports_to_lower_bridges();
     test_respawn_stays_near_fall_without_screen_jumps();
+    test_silly_reverse_slope_and_arcade_fixes();
     if (failures != 0) {
         fprintf(stderr, "%d native game test(s) failed\n", failures);
         return 1;

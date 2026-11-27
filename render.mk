@@ -7,7 +7,7 @@ CPPFLAGS += -I$(BUILD)
 
 SHADER_NAMES := \
 	shadow.vert shadow.frag \
-	course.vert course.frag \
+	course.vert course.frag course_retro.frag \
 	marble.vert marble.frag \
 	post.vert post.frag \
 	ui.vert ui.frag

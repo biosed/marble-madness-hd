@@ -5,11 +5,19 @@ program=${1:-./build/marble-hd}
 
 help=$($program --help)
 printf '%s\n' "$help" | grep -q -- '--fullscreen'
+printf '%s\n' "$help" | grep -q -- '--retro'
+printf '%s\n' "$help" | grep -q -- '--iso-keys'
+printf '%s\n' "$help" | grep -q -- '--mouse-sens'
 printf '%s\n' "$help" | grep -q -- '--bench-frames N'
 printf '%s\n' "$help" | grep -q -- '--arcade-preview practice|beginner'
 printf '%s\n' "$help" | grep -q -- '--camera NAME'
 if $program --headless --bench >/dev/null 2>&1; then
     printf 'mutually exclusive run modes were accepted\n' >&2
+    exit 1
+fi
+if $program --mouse-sens 0 >/dev/null 2>&1 ||
+   $program --mouse-sens 99 >/dev/null 2>&1; then
+    printf 'out-of-range mouse sensitivity was accepted\n' >&2
     exit 1
 fi
 if $program --preset invalid >/dev/null 2>&1; then
