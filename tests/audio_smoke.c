@@ -85,6 +85,19 @@ int main(void)
     native_audio_update(audio, &game);
     SDL_Delay(20);
 
+    native_audio_set_muted(audio, true);
+    if (!native_audio_is_muted(audio)) {
+        fprintf(stderr, "audio mute enable failed\n");
+        return 1;
+    }
+    native_audio_update(audio, &game);
+    SDL_Delay(10);
+    native_audio_set_muted(audio, false);
+    if (native_audio_is_muted(audio)) {
+        fprintf(stderr, "audio mute disable failed\n");
+        return 1;
+    }
+
     native_audio_destroy(audio);
     SDL_Quit();
     puts("audio smoke test passed");

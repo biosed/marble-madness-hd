@@ -65,8 +65,80 @@ float fbm3d(vec3 p) {
     return v;
 }
 
+/* Per-race deep-space backdrop and grid accent palettes (Practice preserves original reference palette). */
+void race_palette(out vec3 neb_lo, out vec3 neb_mid, out vec3 neb_hi,
+                  out vec3 planet_mid, out vec3 planet_hi, out vec3 planet_rim,
+                  out vec3 grid_accent, out float grid_mix) {
+    neb_lo      = vec3(0.010, 0.014, 0.085);
+    neb_mid     = vec3(0.014, 0.105, 0.190);
+    neb_hi      = vec3(0.240, 0.035, 0.200);
+    planet_mid  = vec3(0.070, 0.030, 0.170);
+    planet_hi   = vec3(0.380, 0.125, 0.210);
+    planet_rim  = vec3(0.220, 0.450, 1.000);
+    grid_accent = vec3(0.180, 0.720, 1.000);
+    grid_mix    = 0.0;
+
+    if (u_hazard_scene.z <= 0.5) return;
+    int race_idx = int(floor(u_hazard_scene.y + 0.5));
+    if (race_idx == 1) {
+        /* Beginner: Emerald-Teal Nebula & Jade Giant */
+        neb_lo      = vec3(0.006, 0.022, 0.075);
+        neb_mid     = vec3(0.012, 0.145, 0.140);
+        neb_hi      = vec3(0.045, 0.220, 0.160);
+        planet_mid  = vec3(0.018, 0.075, 0.140);
+        planet_hi   = vec3(0.085, 0.340, 0.280);
+        planet_rim  = vec3(0.200, 0.920, 0.780);
+        grid_accent = vec3(0.220, 0.960, 0.820);
+        grid_mix    = 0.26;
+    } else if (race_idx == 2) {
+        /* Intermediate: Deep Violet Nebula & Amethyst Gas Giant */
+        neb_lo      = vec3(0.020, 0.010, 0.095);
+        neb_mid     = vec3(0.080, 0.035, 0.200);
+        neb_hi      = vec3(0.280, 0.045, 0.240);
+        planet_mid  = vec3(0.095, 0.028, 0.185);
+        planet_hi   = vec3(0.360, 0.110, 0.340);
+        planet_rim  = vec3(0.450, 0.520, 1.000);
+        grid_accent = vec3(0.420, 0.740, 1.000);
+        grid_mix    = 0.22;
+    } else if (race_idx == 3) {
+        /* Aerial: High-Altitude Sapphire-Gold Dusk */
+        neb_lo      = vec3(0.008, 0.024, 0.095);
+        neb_mid     = vec3(0.022, 0.135, 0.240);
+        neb_hi      = vec3(0.240, 0.140, 0.045);
+        planet_mid  = vec3(0.045, 0.085, 0.210);
+        planet_hi   = vec3(0.390, 0.240, 0.115);
+        planet_rim  = vec3(0.320, 0.800, 1.000);
+        grid_accent = vec3(0.450, 0.880, 1.000);
+        grid_mix    = 0.20;
+    } else if (race_idx == 4) {
+        /* Silly: Turquoise-Coral Nebula & Teal-Amber Giant */
+        neb_lo      = vec3(0.008, 0.028, 0.080);
+        neb_mid     = vec3(0.018, 0.165, 0.195);
+        neb_hi      = vec3(0.275, 0.075, 0.155);
+        planet_mid  = vec3(0.028, 0.110, 0.160);
+        planet_hi   = vec3(0.370, 0.195, 0.150);
+        planet_rim  = vec3(0.280, 0.950, 0.840);
+        grid_accent = vec3(0.260, 0.960, 0.860);
+        grid_mix    = 0.24;
+    } else if (race_idx >= 5) {
+        /* Ultimate: Obsidian-Crimson Nebula & Molten Amber Gas Giant */
+        neb_lo      = vec3(0.026, 0.006, 0.048);
+        neb_mid     = vec3(0.145, 0.020, 0.085);
+        neb_hi      = vec3(0.340, 0.085, 0.032);
+        planet_mid  = vec3(0.140, 0.025, 0.060);
+        planet_hi   = vec3(0.460, 0.165, 0.065);
+        planet_rim  = vec3(1.000, 0.560, 0.220);
+        grid_accent = vec3(0.980, 0.720, 0.340);
+        grid_mix    = 0.20;
+    }
+}
+
 /* Deep Space Nebula & Voronoi Starfield (matches tools/look_target/space.py lines 157-164) */
 vec3 eval_space_nebula_and_stars(vec3 rd, bool include_stars) {
+    vec3 neb_lo, neb_mid, neb_hi, planet_mid, planet_hi, planet_rim, grid_accent;
+    float grid_mix;
+    race_palette(neb_lo, neb_mid, neb_hi, planet_mid, planet_hi, planet_rim, grid_accent, grid_mix);
+
     /*
      * Mirror x/y so procedural space coordinates match the arcade-mirrored
      * screen orientation (where screen-right is (-1, +1, 0)).
@@ -76,19 +148,18 @@ vec3 eval_space_nebula_and_stars(vec3 rd, bool include_stars) {
     float d0 = (fbm3d(p * 1.35 + vec3(3.1, 1.7, 0.5)) - 0.45) * 0.75;
     float fac = fbm3d(p + vec3(d0, -d0 * 0.8, d0 * 0.6));
 
-    /* Deep indigo / teal / purple space ramp matching practice_space_target_1080p.png */
     vec3 neb = vec3(0.0008, 0.0010, 0.0035);
     if (fac > 0.44) {
         float t1 = clamp((fac - 0.44) / 0.14, 0.0, 1.0);
-        neb = mix(vec3(0.0008, 0.0010, 0.0035), vec3(0.010, 0.014, 0.085), t1);
+        neb = mix(vec3(0.0008, 0.0010, 0.0035), neb_lo, t1);
     }
     if (fac > 0.58) {
         float t2 = clamp((fac - 0.58) / 0.11, 0.0, 1.0);
-        neb = mix(neb, vec3(0.014, 0.105, 0.190), t2);
+        neb = mix(neb, neb_mid, t2);
     }
     if (fac > 0.69) {
         float t3 = clamp((fac - 0.69) / 0.12, 0.0, 1.0);
-        neb = mix(neb, vec3(0.240, 0.035, 0.200), t3);
+        neb = mix(neb, neb_hi, t3);
     }
 
     if (!include_stars) {
@@ -166,21 +237,23 @@ vec3 eval_space_background(vec3 ro, vec3 rd, vec3 L, bool include_stars) {
             float d_turb = (fbm3d(band_p * 0.7) - 0.48) * 0.45;
             float n_fac = clamp(fbm3d(band_p + vec3(d_turb)) + 0.10 * sin(lat * 26.0 + d_turb * 4.0), 0.0, 1.0);
 
-            /* Color ramp: (.30 -> .012,.008,.05), (.50 -> .07,.03,.17), (.72 -> .42,.13,.22) */
+            vec3 neb_lo, neb_mid, neb_hi, planet_mid, planet_hi, planet_rim, grid_accent;
+            float grid_mix;
+            race_palette(neb_lo, neb_mid, neb_hi, planet_mid, planet_hi, planet_rim, grid_accent, grid_mix);
+
             vec3 p_col = vec3(0.012, 0.008, 0.050);
             if (n_fac > 0.30) {
-                p_col = mix(vec3(0.012, 0.008, 0.050), vec3(0.070, 0.030, 0.170), clamp((n_fac - 0.30) / 0.18, 0.0, 1.0));
+                p_col = mix(vec3(0.012, 0.008, 0.050), planet_mid, clamp((n_fac - 0.30) / 0.18, 0.0, 1.0));
             }
             if (n_fac > 0.48) {
-                p_col = mix(p_col, vec3(0.380, 0.125, 0.210), clamp((n_fac - 0.48) / 0.22, 0.0, 1.0));
+                p_col = mix(p_col, planet_hi, clamp((n_fac - 0.48) / 0.22, 0.0, 1.0));
             }
 
             vec3 L_planet = normalize(vec3(L.y, L.x, L.z));
             float ndotl = max(dot(Np, L_planet), 0.0);
             float ndotv = max(dot(Np, -rd), 0.0);
-            /* Subtle blue atmospheric Fresnel limb glow (space.py line 174) */
             float fresnel_rim = pow(clamp(1.0 - ndotv, 0.0, 1.0), 3.4) * 1.15;
-            vec3 planet_lit = p_col * (0.04 + 0.72 * ndotl) + vec3(0.22, 0.45, 1.0) * fresnel_rim * (0.20 + 0.80 * smoothstep(-0.25, 0.55, dot(Np, L_planet)));
+            vec3 planet_lit = p_col * (0.04 + 0.72 * ndotl) + planet_rim * fresnel_rim * (0.20 + 0.80 * smoothstep(-0.25, 0.55, dot(Np, L_planet)));
             return planet_lit;
         }
     }
@@ -270,6 +343,12 @@ void main() {
     }
 
     vec3 seg_col = v_color_mat.rgb;
+    if (mat_id <= 2 && u_hazard_scene.z > 0.5) {
+        vec3 neb_lo, neb_mid, neb_hi, planet_mid, planet_hi, planet_rim, grid_accent;
+        float grid_mix;
+        race_palette(neb_lo, neb_mid, neb_hi, planet_mid, planet_hi, planet_rim, grid_accent, grid_mix);
+        seg_col = mix(seg_col, grid_accent, grid_mix);
+    }
     vec3 base_color = seg_col;
     float roughness = 0.14;
     float metallic = 0.30;

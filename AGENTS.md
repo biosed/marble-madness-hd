@@ -49,6 +49,7 @@ Operational guide for AI coding agents working on **Marble Madness: Native HD**.
 | [`src/native_render.c`](src/native_render.c) | Fallback 2.5D vector renderer | Keep compiling cleanly with `-Werror` |
 | [`src/audio_engine.c`](src/audio_engine.c), [`src/audio.c`](src/audio.c) | Procedural 7.1.4 spatial synthesizer & SDL/offline audio bridge | Append new `AeEventType` values **after** existing ordinals; audio must not mutate `NativeGame` |
 | [`src/native_main.c`](src/native_main.c) | CLI parser, SDL3 host loop, autoplay controller, offline recording | Keep `--headless`, `--preview`, `--record-rgba`, `--bench` mutually exclusive |
+| [`src/records.c`](src/records.c) | Persistent high scores & personal best clear times (`records.txt`) | Standard C11 file I/O with Windows-safe atomic overwrite; verify via `records-test` |
 | [`data/courses/arcade/`](data/courses/arcade/) | Tracked ROM-free `marble-course` JSONs + dynamic sidecars | Compiled at build time into `build/generated/arcade/` via `tools/compile_courses.py` |
 | [`tests/`](tests/native_game_test.c) | C unit tests, Python compiler checks, `native_smoke.sh` | Update or add targeted unit tests for every new gameplay/audio/mesh invariant |
 

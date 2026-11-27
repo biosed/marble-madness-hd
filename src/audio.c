@@ -61,6 +61,7 @@ struct NativeAudio {
     bool tracking_primed;
     SDL_AtomicInt read_index;
     SDL_AtomicInt write_index;
+    SDL_AtomicInt muted;
     Message messages[MESSAGE_CAPACITY];
     float buffer[RENDER_CHUNK_FRAMES * AE_MAX_OUTPUT_CHANNELS];
 };
@@ -97,6 +98,7 @@ static void SDLCALL audio_callback(void *userdata, SDL_AudioStream *stream,
 {
     NativeAudio *audio = userdata;
     const int frame_bytes = audio->channels * (int)sizeof(float);
+    const bool muted = SDL_GetAtomicInt(&audio->muted) != 0;
     int frames = additional_amount / frame_bytes;
     (void)total_amount;
 
@@ -105,6 +107,10 @@ static void SDLCALL audio_callback(void *userdata, SDL_AudioStream *stream,
     while (frames > 0) {
         int take = frames < RENDER_CHUNK_FRAMES ? frames : RENDER_CHUNK_FRAMES;
         ae_render(audio->engine, audio->buffer, (size_t)take);
+        if (muted) {
+            memset(audio->buffer, 0,
+                   (size_t)(take * audio->channels) * sizeof(float));
+        }
         SDL_PutAudioStreamData(stream, audio->buffer, take * frame_bytes);
         frames -= take;
     }
@@ -583,6 +589,18 @@ void native_audio_render_offline(NativeAudio *audio, float *stereo_out,
     }
     drain_messages_to_engine(audio);
     ae_render(audio->engine, stereo_out, frames);
+}
+
+void native_audio_set_muted(NativeAudio *audio, bool muted)
+{
+    if (audio == NULL) return;
+    SDL_SetAtomicInt(&audio->muted, muted ? 1 : 0);
+}
+
+bool native_audio_is_muted(const NativeAudio *audio)
+{
+    if (audio == NULL) return false;
+    return SDL_GetAtomicInt((SDL_AtomicInt *)&audio->muted) != 0;
 }
 
 void native_audio_destroy(NativeAudio *audio)

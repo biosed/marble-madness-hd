@@ -112,8 +112,13 @@ make dist
 | **Select Race (on Title)** | `1` &ndash; `6` | &mdash; | `D-Pad Left/Right` or `LB`/`RB` |
 | **Pause / Resume** | `P` | &mdash; | `Y` (North) |
 | **Restart Race** | `R` | &mdash; | `X` (West) |
+| **Toggle Camera (`arcade` / `wide`)** | `C` | &mdash; | `L3` (Left Stick Press) |
+| **Toggle Mute** | `M` | &mdash; | &mdash; |
+| **Toggle Fullscreen** | `F11` / `Alt+Enter` | &mdash; | &mdash; |
 | **Return to Title (Paused / Clear)** | `Backspace` | &mdash; | `B` (East) |
 | **Quit** | `Escape` | &mdash; | &mdash; |
+
+Personal best clear times and high scores are saved automatically in the user preferences folder (`records.txt`).
 
 ---
 

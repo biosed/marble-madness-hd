@@ -55,7 +55,7 @@ ARCADE_RUNTIME_DATA_OBJECTS := $(BUILD)/native_arcade_progress.o \
 	$(BUILD)/native_arcade_dispatch_tables_data.o \
 	$(BUILD)/native_arcade_occupancy.o
 NATIVE_OBJECTS := $(BUILD)/native_main.o $(BUILD)/native_game.o $(BUILD)/native_render.o \
-	$(BUILD)/audio.o $(BUILD)/audio_engine.o \
+	$(BUILD)/audio.o $(BUILD)/audio_engine.o $(BUILD)/records.o \
 	$(BUILD)/levels.o \
 	$(ARCADE_COURSE_OBJECTS) \
 	$(BUILD)/levels_arcade_preview.o \
@@ -69,6 +69,7 @@ AUDIO_SMOKE_OBJECTS := $(BUILD)/audio_smoke_test.o $(BUILD)/audio.o \
 	$(BUILD)/native_course_dynamic.o $(BUILD)/arcade_physics.o \
 	$(ARCADE_RUNTIME_DATA_OBJECTS)
 AUDIO_ENGINE_TEST_OBJECTS := $(BUILD)/audio_engine_test.o $(BUILD)/audio_engine.o
+RECORDS_TEST_OBJECTS := $(BUILD)/records_test.o $(BUILD)/records.o
 NATIVE_GAME_TEST_OBJECTS := $(BUILD)/native_game_test.o $(BUILD)/native_game.o \
 	$(BUILD)/levels.o \
 	$(ARCADE_COURSE_OBJECTS) \
@@ -253,6 +254,12 @@ $(BUILD)/audio.o: src/audio.c src/audio.h src/audio_engine.h src/audio_listener.
 		src/native_game.h src/screen_basis.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/records.o: src/records.c src/records.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/records_test.o: tests/records_test.c src/records.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/audio_engine_test.o: tests/audio_engine_test.c src/audio_engine.h \
 		src/audio_listener.h src/screen_basis.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
@@ -316,7 +323,7 @@ $(ARCADE_DYNAMIC_C) $(ARCADE_DYNAMIC_H) &: \
 
 $(BUILD)/native_main.o: src/native_main.c src/levels_arcade_preview.h \
 		src/native_game.h src/native_course_dynamic.h src/screen_basis.h \
-		src/arcade_input_windup.h src/arcade_input_sdl.h | $(BUILD)
+		src/arcade_input_windup.h src/arcade_input_sdl.h src/records.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/levels_arcade_preview.o: src/levels_arcade_preview.c \
@@ -439,6 +446,9 @@ $(BUILD)/audio-smoke$(EXE): $(AUDIO_SMOKE_OBJECTS)
 $(BUILD)/audio-engine-test$(EXE): $(AUDIO_ENGINE_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
+$(BUILD)/records-test$(EXE): $(RECORDS_TEST_OBJECTS)
+	$(CC) $(LDFLAGS) $^ -lm -o $@
+
 $(BUILD)/native-game-test$(EXE): $(NATIVE_GAME_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
@@ -494,7 +504,7 @@ $(BUILD)/beginner-step-rule-test$(EXE): $(BEGINNER_STEP_RULE_TEST_OBJECTS)
 	$(CC) $(LDFLAGS) $^ -lm -o $@
 
 check: $(BUILD)/marble-hd$(EXE) $(BUILD)/audio-smoke$(EXE) $(BUILD)/audio-engine-test$(EXE) \
-	$(BUILD)/native-game-test$(EXE) $(BUILD)/native-course-test$(EXE) \
+	$(BUILD)/records-test$(EXE) $(BUILD)/native-game-test$(EXE) $(BUILD)/native-course-test$(EXE) \
 	$(BUILD)/native-course-dynamic-test$(EXE) $(BUILD)/arcade-physics-test$(EXE) \
 	$(BUILD)/native-arcade-stream-test$(EXE) $(BUILD)/native-arcade-actors-test$(EXE) \
 	$(BUILD)/native-arcade-dispatch-test$(EXE) \
@@ -539,6 +549,7 @@ check: $(BUILD)/marble-hd$(EXE) $(BUILD)/audio-smoke$(EXE) $(BUILD)/audio-engine
 	sh tests/native_smoke.sh ./$(BUILD)/marble-hd$(EXE)
 	SDL_AUDIODRIVER=dummy ./$(BUILD)/audio-smoke$(EXE)
 	./$(BUILD)/audio-engine-test$(EXE)
+	./$(BUILD)/records-test$(EXE)
 	./$(BUILD)/native-game-test$(EXE)
 	./$(BUILD)/native-course-test$(EXE)
 	./$(BUILD)/native-course-dynamic-test$(EXE)

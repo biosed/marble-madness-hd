@@ -93,7 +93,13 @@ typedef struct RenderView {
     unsigned falls;
     bool grounded;
     uint32_t score;
+    uint32_t best_score;
+    float best_race_time;
+    bool new_record;
     bool paused;
+    bool audio_muted;
+    const char *hud_toast;
+    float hud_toast_alpha;
 
     const NativeGameEvent *events;
     size_t event_count;

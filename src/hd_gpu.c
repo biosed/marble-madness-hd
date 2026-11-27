@@ -4165,9 +4165,25 @@ static void draw_splash_screen_ui(UiBatch *b, const RenderView *view,
         }
     }
 
-    /* --- 3. Minimal Arcade Credit Line & Race Selector --- */
+    /* --- 3. Minimal Arcade Credit Line, Personal Best & Race Selector --- */
     {
         float foot_y = (float)height - 48.0f * s;
+        if (view != NULL && (view->best_score > 0u || view->best_race_time > 0.0f)) {
+            char best_buf[128];
+            if (view->best_race_time > 0.0f && view->best_score > 0u) {
+                snprintf(best_buf, sizeof(best_buf),
+                         "BEST TIME %05.2fS   BEST SCORE %07u",
+                         view->best_race_time, view->best_score);
+            } else if (view->best_race_time > 0.0f) {
+                snprintf(best_buf, sizeof(best_buf), "BEST TIME %05.2fS",
+                         view->best_race_time);
+            } else {
+                snprintf(best_buf, sizeof(best_buf), "BEST SCORE %07u",
+                         view->best_score);
+            }
+            ui_text_centered(b, cx, (float)height - 190.0f * s, 1.45f * s,
+                             best_buf, 0.52f, 0.94f, 0.88f, 0.90f);
+        }
         if (view != NULL && view->level != NULL && view->level->has_arcade_race) {
             char race_buf[96];
             snprintf(race_buf, sizeof(race_buf), "<  RACE %u: %s  >",
@@ -4314,14 +4330,14 @@ static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
             0.68f, 0.86f, 0.96f, 0.92f);
 
     if (view->mode == GAME_PLAYING && view->paused) {
-        float mw = 560.0f * s, mh = 118.0f * s;
+        float mw = 610.0f * s, mh = 118.0f * s;
         float mx = (float)width * 0.5f - mw * 0.5f;
         float my = (float)height * 0.44f;
         ui_glass_panel(&b, mx, my, mw, mh, 20.0f * s, 0.34f, 0.82f, 0.98f, 0.97f);
         ui_text_centered(&b, (float)width * 0.5f, my + 24.0f * s, 3.0f * s,
                          "GAME  PAUSED", 0.98f, 0.94f, 0.62f, 1.0f);
-        ui_text_centered(&b, (float)width * 0.5f, my + 74.0f * s, 1.70f * s,
-                         "Y / P RESUME   BACK RESTART   B TITLE",
+        ui_text_centered(&b, (float)width * 0.5f, my + 74.0f * s, 1.55f * s,
+                         "P/Y RESUME  R/X RESTART  C CAM  M MUTE  B TITLE",
                          0.84f, 0.92f, 0.98f, 0.95f);
     } else if (view->mode == GAME_PLAYING && view->countdown_time > 0.0f) {
         bool has_carry = view->time_carried > 0.05f;
@@ -4347,7 +4363,7 @@ static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
         ui_text(&b, mx + 66.0f * s, my + 20.0f * s, 2.8f * s, "ROLL!",
                 0.76f, 1.0f, 0.86f, 1.0f);
     } else if (view->mode == GAME_FINISHED || view->mode == GAME_TIME_UP) {
-        float mw = 636.0f * s, mh = 124.0f * s;
+        float mw = 650.0f * s, mh = 124.0f * s;
         float mx = (float)width * 0.5f - mw * 0.5f;
         float my = (float)height * 0.75f;
         char sub[128];
@@ -4356,14 +4372,25 @@ static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
             int carry_s = (int)(fmaxf(0.0f, view->time_remaining) + 0.5f);
             snprintf(buf, sizeof(buf), "RACE CLEAR  %05.2fS   CARRY +%02dS",
                      view->finish_time, carry_s);
-            snprintf(sub, sizeof(sub),
-                     "SCORE %07u  -  PRESS START FOR NEXT RACE", view->score);
+            if (view->new_record) {
+                snprintf(sub, sizeof(sub),
+                         "NEW RECORD!  SCORE %07u  -  PRESS START", view->score);
+            } else {
+                snprintf(sub, sizeof(sub),
+                         "SCORE %07u  -  PRESS START FOR NEXT RACE", view->score);
+            }
         } else if (view->mode == GAME_FINISHED && view->level != NULL &&
                    view->level->has_arcade_race &&
                    view->level->arcade_race == 5u) {
             snprintf(buf, sizeof(buf), "ALL 6 RACES COMPLETE!   CHAMPION!");
-            snprintf(sub, sizeof(sub), "FINAL SCORE %07u  -  PRESS START",
-                     view->score);
+            if (view->new_record) {
+                snprintf(sub, sizeof(sub),
+                         "NEW RECORD!  FINAL SCORE %07u  -  PRESS START",
+                         view->score);
+            } else {
+                snprintf(sub, sizeof(sub), "FINAL SCORE %07u  -  PRESS START",
+                         view->score);
+            }
         } else if (view->mode == GAME_FINISHED) {
             snprintf(buf, sizeof(buf), "COURSE COMPLETE   %05.2f SEC",
                      view->finish_time);
@@ -4379,6 +4406,26 @@ static uint32_t build_hud_vertices(HdGpuState *st, const RenderView *view,
                          buf, 0.98f, 0.90f, 0.54f, 1.0f);
         ui_text_centered(&b, (float)width * 0.5f, my + 76.0f * s, 1.70f * s,
                          sub, 0.86f, 0.92f, 0.96f, 0.94f);
+    }
+
+    if ((view->hud_toast != NULL && view->hud_toast_alpha > 0.02f) ||
+        view->audio_muted) {
+        const char *pill =
+            (view->hud_toast != NULL && view->hud_toast_alpha > 0.02f)
+                ? view->hud_toast
+                : "MUTED (M)";
+        float pa =
+            (view->hud_toast != NULL && view->hud_toast_alpha > 0.02f)
+                ? view->hud_toast_alpha
+                : 0.78f;
+        float pw = 216.0f * s;
+        float ph = 34.0f * s;
+        float px = (float)width - margin - pw;
+        float py = (float)height - margin - ph;
+        ui_glass_panel(&b, px, py, pw, ph, 12.0f * s, 0.34f, 0.84f, 0.98f,
+                       0.92f * pa);
+        ui_text_centered(&b, px + pw * 0.5f, py + 11.0f * s, 1.45f * s, pill,
+                         0.88f, 0.96f, 1.0f, pa);
     }
 
     SDL_UnmapGPUTransferBuffer(st->device, st->tb_ui);
@@ -5822,6 +5869,10 @@ static bool execute_gpu_frame(HdGpuState *st, const RenderView *view,
             size_t visible_hazards = visible_authoritative_hazard_slots(
                 view, look_target_mode, splash_active);
             sf_ubo.hazard_scene[0] = (float)visible_hazards;
+            if (view->level != NULL && view->level->has_arcade_race) {
+                sf_ubo.hazard_scene[1] = (float)view->level->arcade_race;
+                sf_ubo.hazard_scene[2] = 1.0f;
+            }
             for (i = 0; i < visible_hazards; ++i) {
                 const NativeHazardState *hazard = &view->hazards[i];
                 NativeHazardSpec spec = view_hazard_spec(view, i);

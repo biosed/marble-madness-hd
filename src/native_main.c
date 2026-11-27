@@ -5,6 +5,7 @@
 #include "levels_arcade_preview.h"
 #include "arcade_input_sdl.h"
 #include "native_game.h"
+#include "records.h"
 
 #include <SDL3/SDL.h>
 
@@ -1331,6 +1332,25 @@ static void rumble_for_events(SDL_Gamepad *gamepad, const NativeGame *game)
     }
 }
 
+static void build_records_path(char *dst, size_t cap)
+{
+    char *pref;
+    if (dst == NULL || cap == 0) return;
+    dst[0] = '\0';
+    pref = SDL_GetPrefPath("marble-hd", "marble-hd");
+    if (pref == NULL) return;
+    snprintf(dst, cap, "%srecords.txt", pref);
+    SDL_free(pref);
+}
+
+static void show_hud_toast(const char **toast_out,
+                           double *timer_out,
+                           const char *msg)
+{
+    *toast_out = msg;
+    *timer_out = 2.0;
+}
+
 static int run_interactive(const Options *options)
 {
     SDL_Window *window = NULL;
@@ -1340,18 +1360,32 @@ static int run_interactive(const Options *options)
     NativeInputEvents input = {0, 0, 0, true};
     size_t selected_level_index = options->level_index;
     ArcadeInteractiveInput arcade_input;
+    NativeRecords records;
+    char records_path[1024];
+    HdCameraProfile camera_profile = options->camera_profile;
+    bool is_fullscreen = options->fullscreen;
     uint32_t campaign_score = 0;
     float best_progress = 0.0f;
     bool finish_scored = false;
+    bool run_new_record = false;
     bool paused = false;
     bool prev_hidden_rumble = false;
+    const char *hud_toast = NULL;
+    double hud_toast_timer = 0.0;
     uint64_t previous_time;
     double accumulator = 0;
     int result = 1;
 
+    native_records_init(&records);
+    records_path[0] = '\0';
+
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "SDL initialization failed: %s\n", SDL_GetError());
         return 1;
+    }
+    build_records_path(records_path, sizeof(records_path));
+    if (records_path[0] != '\0') {
+        (void)native_records_load(&records, records_path);
     }
     window = SDL_CreateWindow(
         arcade_preview_selected(options)
@@ -1386,13 +1420,44 @@ static int run_interactive(const Options *options)
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_KEY_DOWN) {
                 int selected = level_index_for_key(event.key.key);
-                if (!arcade_preview_selected(options) && selected >= 0 &&
-                    (size_t)selected < native_level_count() &&
-                    game.mode != GAME_PLAYING) {
+                if (!event.key.repeat &&
+                    (event.key.key == SDLK_F11 ||
+                     (event.key.key == SDLK_RETURN &&
+                      (event.key.mod & SDL_KMOD_ALT) != 0))) {
+                    is_fullscreen = !is_fullscreen;
+                    if (SDL_SetWindowFullscreen(window, is_fullscreen)) {
+                        show_hud_toast(&hud_toast, &hud_toast_timer,
+                                       is_fullscreen ? "FULLSCREEN ON"
+                                                     : "FULLSCREEN OFF");
+                    } else {
+                        is_fullscreen = !is_fullscreen;
+                    }
+                    continue;
+                } else if (!event.key.repeat && event.key.key == SDLK_M) {
+                    bool muted = !native_audio_is_muted(audio);
+                    native_audio_set_muted(audio, muted);
+                    show_hud_toast(&hud_toast, &hud_toast_timer,
+                                   muted ? "AUDIO MUTED" : "AUDIO ON");
+                    continue;
+                } else if (!event.key.repeat && event.key.key == SDLK_C) {
+                    camera_profile = (camera_profile == HD_CAMERA_WIDE)
+                                         ? HD_CAMERA_ARCADE
+                                         : HD_CAMERA_WIDE;
+                    hd_gpu_set_camera_profile(camera_profile);
+                    show_hud_toast(&hud_toast, &hud_toast_timer,
+                                   camera_profile == HD_CAMERA_WIDE
+                                       ? "CAMERA: WIDE"
+                                       : "CAMERA: ARCADE");
+                    continue;
+                } else if (!arcade_preview_selected(options) &&
+                           selected >= 0 &&
+                           (size_t)selected < native_level_count() &&
+                           game.mode != GAME_PLAYING) {
                     selected_level_index = (size_t)selected;
                     campaign_score = 0;
                     best_progress = 0.0f;
                     finish_scored = false;
+                    run_new_record = false;
                     paused = false;
                     native_game_init(
                         &game, native_level_by_index(selected_level_index));
@@ -1408,6 +1473,7 @@ static int run_interactive(const Options *options)
                     campaign_score = 0;
                     best_progress = 0.0f;
                     finish_scored = false;
+                    run_new_record = false;
                     native_game_init(
                         &game, native_level_by_index(selected_level_index));
                     input.keyboard = 0;
@@ -1427,12 +1493,22 @@ static int run_interactive(const Options *options)
                     game.mode == GAME_PLAYING) {
                     paused = !paused;
                     if (paused) input.keyboard = 0;
+                } else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK) {
+                    camera_profile = (camera_profile == HD_CAMERA_WIDE)
+                                         ? HD_CAMERA_ARCADE
+                                         : HD_CAMERA_WIDE;
+                    hd_gpu_set_camera_profile(camera_profile);
+                    show_hud_toast(&hud_toast, &hud_toast_timer,
+                                   camera_profile == HD_CAMERA_WIDE
+                                       ? "CAMERA: WIDE"
+                                       : "CAMERA: ARCADE");
                 } else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST &&
                            (paused || game.mode != GAME_PLAYING)) {
                     paused = false;
                     campaign_score = 0;
                     best_progress = 0.0f;
                     finish_scored = false;
+                    run_new_record = false;
                     native_game_init(
                         &game, native_level_by_index(selected_level_index));
                     input.keyboard = 0;
@@ -1447,6 +1523,7 @@ static int run_interactive(const Options *options)
                         campaign_score = 0;
                         best_progress = 0.0f;
                         finish_scored = false;
+                        run_new_record = false;
                         native_game_init(
                             &game, native_level_by_index(selected_level_index));
                     } else if (event.gbutton.button ==
@@ -1458,6 +1535,7 @@ static int run_interactive(const Options *options)
                         campaign_score = 0;
                         best_progress = 0.0f;
                         finish_scored = false;
+                        run_new_record = false;
                         native_game_init(
                             &game, native_level_by_index(selected_level_index));
                     }
@@ -1469,13 +1547,29 @@ static int run_interactive(const Options *options)
         previous_time = now;
         if (elapsed > 0.1) elapsed = 0.1;
         accumulator += elapsed;
-        arcade_input_reconcile_mouse(window, &game, &arcade_input);
+        if (hud_toast_timer > 0.0) {
+            hud_toast_timer = fmax(0.0, hud_toast_timer - elapsed);
+            if (hud_toast_timer <= 0.0) hud_toast = NULL;
+        }
+        if (paused && game.mode == GAME_PLAYING) {
+            if (SDL_GetWindowRelativeMouseMode(window)) {
+                (void)SDL_SetWindowRelativeMouseMode(window, false);
+                arcade_input.raw_mouse_x = 0;
+                arcade_input.raw_mouse_y = 0;
+            }
+        } else {
+            arcade_input_reconcile_mouse(window, &game, &arcade_input);
+        }
         while (accumulator >= 1.0 / 120.0) {
             float pad_x = 0;
             float pad_y = 0;
             uint32_t actions = input.keyboard & (INPUT_START | INPUT_RESTART);
             NativeControls controls;
             native_gamepad_screen_axes(gamepad, &pad_x, &pad_y, &actions);
+            if (gamepad != NULL &&
+                SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_WEST)) {
+                actions |= INPUT_RESTART;
+            }
             if (game.level->arcade_physics_enabled) {
                 controls = arcade_interactive_tick(&arcade_input, &game,
                                                    input.keyboard, pad_x, pad_y,
@@ -1496,6 +1590,7 @@ static int run_interactive(const Options *options)
                     paused = false;
                     best_progress = 0.0f;
                     finish_scored = false;
+                    run_new_record = false;
                     native_game_start_with_carry(&game, game.time_carried);
                     game.previous_input = controls.actions;
                 }
@@ -1515,6 +1610,7 @@ static int run_interactive(const Options *options)
                 }
                 best_progress = 0.0f;
                 finish_scored = false;
+                run_new_record = false;
                 prev_hidden_rumble = game.marble_hidden;
                 game.previous_input = controls.actions;
                 accumulator -= 1.0 / 120.0;
@@ -1528,14 +1624,28 @@ static int run_interactive(const Options *options)
                 }
                 best_progress = 0.0f;
                 finish_scored = false;
+                run_new_record = false;
             }
             native_game_update_controls(&game, 1.0f / 120.0f, controls);
             best_progress = fmaxf(best_progress,
                                   estimate_stage_progress_main(&game));
             if (game.mode == GAME_FINISHED && !finish_scored) {
-                campaign_score += race_finish_bonus_points(
+                uint32_t race_pts = race_finish_bonus_points(
                     selected_level_index, game.time_remaining);
+                bool new_time = false;
+                bool new_score = false;
+                campaign_score += race_pts;
                 finish_scored = true;
+                if (!arcade_preview_selected(options) &&
+                    native_records_update_race(&records, selected_level_index,
+                                               game.finish_time, race_pts,
+                                               campaign_score, &new_time,
+                                               &new_score)) {
+                    run_new_record = true;
+                    if (records_path[0] != '\0') {
+                        (void)native_records_save(&records, records_path);
+                    }
+                }
             }
             rumble_for_events(gamepad, &game);
             if (gamepad != NULL && game.marble_hidden != prev_hidden_rumble &&
@@ -1553,6 +1663,20 @@ static int run_interactive(const Options *options)
             RenderView view = native_game_render_view(
                 &game, (float)(accumulator / (1.0 / 120.0)));
             view.paused = paused;
+            view.audio_muted = native_audio_is_muted(audio);
+            view.hud_toast = hud_toast;
+            view.hud_toast_alpha =
+                hud_toast != NULL
+                    ? fminf(1.0f, (float)hud_toast_timer * 1.4f)
+                    : 0.0f;
+            if (!arcade_preview_selected(options) &&
+                selected_level_index < NATIVE_RECORDS_RACE_COUNT) {
+                view.best_score = records.best_campaign_score;
+                view.best_race_time =
+                    records.best_race_time[selected_level_index];
+                view.new_record =
+                    (game.mode == GAME_FINISHED && run_new_record);
+            }
             view.score = campaign_score +
                          (finish_scored
                               ? 0u
